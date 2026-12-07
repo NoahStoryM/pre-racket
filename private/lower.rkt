@@ -228,7 +228,7 @@
          [`(values ,args) (andmap expr-pure-memory? args)]
          [`(vector ,args) (andmap expr-pure-memory? args)]
          [`(vector->values ,arg) (expr-pure-memory? arg)]
-         [`(values-at ,_ ,args) (andmap expr-pure-memory? args)]
+         [`(values-at ,_ ,arg) (expr-pure-memory? arg)]
          [`(let-values ,_ ,rhs ,body)
           (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
          [`(if ,test ,yes ,no)
@@ -266,7 +266,8 @@
         [`(view ,frozen-pairs ,body)
          (or (ormap (λ (p) (eq? (cdr p) target)) frozen-pairs)
              (walk body))]
-        [(or `(values ,args) `(vector ,args) `(values-at ,_ ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
+        [`(values-at ,_ ,arg) (walk arg)]
+        [(or `(values ,args) `(vector ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
          (ormap walk args)]
         [`(let-values ,_ ,rhs ,body)
          (or (walk rhs) (walk body))]
@@ -416,14 +417,14 @@
          [`(values ,inner-args) (flatten-slot-items inner-args env)]
          [`(vector ,inner-args) (flatten-slot-items inner-args env)]
          [`(vector->values ,inner) (flatten-slot-items (list inner) env)]
-         [`(values-at ,tag ,inner-args)
+         [`(values-at ,tag ,inner-arg)
           #:when (match (hash-ref results e)
                    [`(,target)
                     (match (single-inhabited-sum-arm target)
                       [(cons inhabited-tag _) (= tag inhabited-tag)]
                       [_ #f])]
                    [_ #f])
-          (flatten-slot-items inner-args env)]
+          (flatten-slot-items (list inner-arg) env)]
          [`(var ,binder)
           (map (λ (loc) (cons 'var loc)) (hash-ref env binder))]
          [(or `(call ,c ,inner-args) `(inst-call ,c ,_ ,inner-args))
@@ -544,8 +545,9 @@
        code]
       [`(vector->values ,arg)
        (lower arg env facts)]
-      [`(values-at ,tag ,args)
-       (define-values (arg-code dead?) (lower-operands args env facts))
+      [`(values-at ,tag ,arg)
+       (define arg-code (lower arg env facts))
+       (define dead? (dead-expr? arg))
        (cond
          [dead? arg-code]
          [else
