@@ -1030,4 +1030,87 @@ SOURCE
            [results (hasheq mk (list empty-vec-ty))]
            [mod (checked-module (list (definition 'consume-frozen-slice '() scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
-      (check-equal? (eval-pre-racket-export mod 'consume-frozen-slice) (eval-trap 'ownership)))))
+      (check-equal? (eval-pre-racket-export mod 'consume-frozen-slice) (eval-trap 'ownership)))
+
+    ;; 5. Projected slice view from box-ref freezes owner while view token is live (even if view is never read again)
+    (let* ([v (binding 'v #f)]
+           [b (binding 'b #f)]
+           [vb (binding 'vb #f)]
+           [pv (binding 'pv #f)]
+           [eb (binding 'eb #f)]
+           [v-out (binding 'v-out #f)]
+           [empty0-ty `(Slice ,(prov-root) i32 ,(lin-const 0) ,(lin-const 0))]
+           [mk-v (expression '(call empty-vector ()) #f)]
+           [mk-b (expression `(call put (,(expression '(call ebox ()) #f) ,(expression `(var ,v) #f))) #f)]
+           [proj (expression `(call box-ref (,(expression `(var ,vb) #f))) #f)]
+           [tk (expression `(call take (,(expression `(var ,b) #f))) #f)]
+           [drop-v (expression `(call drop-empty-vector (,(expression `(var ,v-out) #f))) #f)]
+           [drop-eb (expression `(call debox (,(expression `(var ,eb) #f))) #f)]
+           [in-view
+            (expression `(view ((,vb . ,b))
+                           ,(expression `(let-values (,pv) ,proj
+                                           ,(expression `(let-values (,eb ,v-out) ,tk
+                                                           ,(expression `(let-values () ,drop-v
+                                                                           ,(expression `(let-values () ,drop-eb
+                                                                                           ,(expression '(const 42) #f)) #f)) #f)) #f)) #f)) #f)]
+           [body (expression `(let-values (,v) ,mk-v
+                                ,(expression `(let-values (,b) ,mk-b ,in-view) #f)) #f)]
+           [results (hasheq mk-v (list empty0-ty))]
+           [mod (checked-module (list (definition 'consume-projected-slice '() scheme0 body #f))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'consume-projected-slice) (eval-trap 'ownership)))
+
+    ;; 6. Executable second-operand side-effect/divergence preservation for ZST vector-split-at and vector-append
+    (define exec-second-op-prog
+      '((: diverge (→ Nothing))
+        (define (diverge) (diverge))
+        (: zst-split-exec (→ Boolean (Empty-Vectorof Void 2147483647) i32))
+        (define (zst-split-exec trigger v)
+          (if trigger
+              (let*-values ([(l r) (vector-split-at v (absurd (diverge)))]
+                            [(v2) (vector-append l r)])
+                (drop-empty-vector v2)
+                0)
+              (let*-values ([(l r) (vector-split-at v 1000)]
+                            [(v2) (vector-append l r)])
+                (drop-empty-vector v2)
+                55)))
+        (: append-rhs-exec (→ Boolean (Vectorof i32 2 0) i32))
+        (define (append-rhs-exec trigger v)
+          (if trigger
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(v2) (vector-append l (absurd (diverge)))]
+                            [(v1 _b) (vector-pop v2 2)]
+                            [(v0 _a) (vector-pop v1 1)])
+                (drop-empty-vector v0)
+                0)
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(v2) (vector-append l r)]
+                            [(v1 _b) (vector-pop v2 2)]
+                            [(v0 _a) (vector-pop v1 1)])
+                (drop-empty-vector v0)
+                66)))
+        (: safe-split (→ i32))
+        (define (safe-split)
+          (zst-split-exec #f (ann (empty-vector) (Empty-Vectorof Void 2147483647))))
+        (: div-split (→ i32))
+        (define (div-split)
+          (zst-split-exec #t (ann (empty-vector) (Empty-Vectorof Void 2147483647))))
+        (: safe-append (→ i32))
+        (define (safe-append)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 1)]
+                 [v2 (vector-push v1 1 2)])
+            (append-rhs-exec #f v2)))
+        (: div-append (→ i32))
+        (define (div-append)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 1)]
+                 [v2 (vector-push v1 1 2)])
+            (append-rhs-exec #t v2)))))
+    (define exec-checked (compile-datums-checked exec-second-op-prog))
+    (check-equal? (eval-pre-racket-export exec-checked 'safe-split) (eval-ok '(55)))
+    (check-equal? (eval-pre-racket-export exec-checked 'div-split #:fuel 200) (eval-limit 'fuel))
+    (check-equal? (eval-pre-racket-export exec-checked 'safe-append) (eval-ok '(66)))
+    (check-equal? (eval-pre-racket-export exec-checked 'div-append #:fuel 200) (eval-limit 'fuel))
+    (check-not-exn (λ () (lower-to-wasm exec-checked)))))

@@ -135,20 +135,20 @@
       (unless (hash-has-key? active-tokens tok)
         (trap! 'ownership)))
 
-    (define (project-view-val val token [track-freeze? #f])
+    (define (project-view-val val token)
       (match val
         [(box-val id gen) (view-box-val id gen token)]
         [(ebox-val id gen) (view-ebox-val id gen token)]
         [(view-box-val id gen tok) (view-box-val id gen tok)]
         [(view-ebox-val id gen tok) (view-ebox-val id gen tok)]
         [(vec-val id gen)
-         (when track-freeze? (freeze-vec! id token))
+         (freeze-vec! id token)
          (view-vec-val id gen token)]
         [(view-vec-val id gen tok) (view-vec-val id gen tok)]
         [(struct-val vname fields)
-         (struct-val vname (map (λ (f) (project-view-val f token track-freeze?)) fields))]
+         (struct-val vname (map (λ (f) (project-view-val f token)) fields))]
         [(sum-val tag payload)
-         (sum-val tag (map (λ (v) (project-view-val v token track-freeze?)) payload))]
+         (sum-val tag (map (λ (v) (project-view-val v token)) payload))]
         [_ val]))
 
     (define (trap! kind)
@@ -573,7 +573,7 @@
          (define body-env
            (for/fold ([e env]) ([pair (in-list frozen-pairs)])
              (match-define (cons inner outer) pair)
-             (hash-set e inner (project-view-val (hash-ref env outer) tok #t))))
+             (hash-set e inner (project-view-val (hash-ref env outer) tok))))
          (define res (eval-expr body body-env))
          (revoke-token! tok)
          res]
