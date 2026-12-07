@@ -55,6 +55,19 @@ and outputs are all `i32` scalars, including functions with zero inputs or
 multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 `nested-demo`.
 
+Each file below can replace `examples/demo.rkt` in the commands above.
+
+| Example | What it demonstrates |
+| :--- | :--- |
+| [Boxes and ownership](examples/demo.rkt) | The box lifecycle, polymorphic helpers, and nested ownership |
+| [Struct fields](examples/struct-fields.rkt) | Reading and overwriting a copyable field, swapping an owned box, and freeing both boxes |
+| [Finite types](examples/finite-types.rkt) | A three-way tag-only sum and matching with explicit tags or in tag order |
+| [Kernel core](examples/kernel-core.rkt) | Explicit core forms, positional instantiation, and signed and unsigned comparisons |
+| [Views and borrowing](examples/views-and-borrowing.rkt) | Read-only traversal, returned subviews, and nested borrowing |
+| [In-place reuse](examples/in-place-reuse-and-macros.rkt) | Allocation-free list reversal, writeback elision, and a hygienic macro |
+| [Niche layouts and zero-size values](examples/niche-and-zst.rkt) | Tag elision, zero-size boxes, and logical arity |
+| [TLV decoder](examples/tlv-decoder.rkt) | Consuming and read-only decoders for valid and truncated input |
+
 ## Core Model (v0.1.0)
 
 Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), built-in
