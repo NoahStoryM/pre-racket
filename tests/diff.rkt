@@ -1438,7 +1438,8 @@ SOURCE
                   `(("bucket-probe" . ,(eval-ok '(41 72 101 102)))
                     ("point-probe" . ,(eval-ok '(10 14 19 39 10)))
                     ("pair-probe" . ,(eval-ok '(7 31 42)))
-                    ("node-probe" . ,(eval-ok '(77)))))
+                    ("node-probe" . ,(eval-ok '(77)))
+                    ("recycle-point-probe" . ,(eval-ok '()))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked struct-match-program))
                   `(("point-match-probe" . ,(eval-ok '(10 20 31 42)))
                     ("pair-match-probe" . ,(eval-ok '(7 31 9 42)))
@@ -1724,13 +1725,14 @@ SOURCE
 
      (for ([fixture (in-list diff-fixtures)])
        (match-define (cons label checked) fixture)
-       (test-case (format "A ↔ C differential agreement: ~a" label)
-         (define mod (lower-to-wasm checked))
-         (define-values (agree? a-res c-res)
-           (compare-a-vs-c checked mod wat2wasm wasm-validate wasm-interp))
-         (check-true agree?
-                     (format "A ↔ C mismatch on ~a:\n  Path A: ~s\n  Path C: ~s"
-                             label a-res c-res))))
+       (for ([opt? (in-list '(#f #t))])
+         (test-case (format "A ↔ C differential agreement (~a): ~a" (if opt? "opt" "unopt") label)
+           (define mod (lower-to-wasm checked #:opt? opt?))
+           (define-values (agree? a-res c-res)
+             (compare-a-vs-c checked mod wat2wasm wasm-validate wasm-interp))
+           (check-true agree?
+                       (format "A ↔ C mismatch (~a) on ~a:\n  Path A: ~s\n  Path C: ~s"
+                               (if opt? "opt" "unopt") label a-res c-res)))))
 
      (test-case "A ↔ C differential harness catches a deliberate spec-valid return-slot mutation"
        (define checked
