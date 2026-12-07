@@ -1248,13 +1248,14 @@
                                                tag n n)
                                        source))
                  (define got (infer-single arg (format "values-at ~a payload 1" tag) '(Vector) reachable? gamma))
+                 (unless (eq? got 'dead)
+                   (check-subtype! '(Vector) got arg gamma reachable? (expression-source arg)
+                                   (format "values-at ~a payload 1" tag)))
                  (cond
                    [(or (eq? got 'dead) (dead-expr? arg))
                     (hash-set! dead expr #t)
                     'dead]
                    [else
-                    (check-subtype! '(Vector) got arg gamma reachable? (expression-source arg)
-                                    (format "values-at ~a payload 1" tag))
                     (list n)]))]
            [(and (= (length expected) 1)
                  (match (resolve (car expected)) [`(⊕ ,arms ...) arms] [_ #f]))
@@ -1268,12 +1269,13 @@
                  (define want (list-ref arms tag))
                  (define context (format "values-at ~a payload 1" tag))
                  (define got (infer-single arg context want reachable? gamma))
+                 (unless (eq? got 'dead)
+                   (check-subtype! want got arg gamma reachable? (expression-source arg) context))
                  (cond
                    [(or (eq? got 'dead) (dead-expr? arg))
                     (hash-set! dead expr #t)
                     'dead]
                    [else
-                    (check-subtype! want got arg gamma reachable? (expression-source arg) context)
                     (list target)]))]
            [else
             (define target-types (map resolve expected))
@@ -1290,12 +1292,13 @@
             (define want (car target-types))
             (define context "values-at 0 payload 1")
             (define got (infer-single arg context want reachable? gamma))
+            (unless (eq? got 'dead)
+              (check-subtype! want got arg gamma reachable? (expression-source arg) context))
             (cond
               [(or (eq? got 'dead) (dead-expr? arg))
                (hash-set! dead expr #t)
                'dead]
               [else
-               (check-subtype! want got arg gamma reachable? (expression-source arg) context)
                (list (if (and (refine-type? (walk-norm want))
                               (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
                          want
