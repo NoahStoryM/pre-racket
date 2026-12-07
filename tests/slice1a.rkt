@@ -449,4 +449,39 @@
   (reject "begin rejects (Values) as intermediate expression"
           #rx"void->values argument 1: expected 1 value, got 0"
           '((: bad (→ i32))
-            (define (bad) (begin (values) 1)))))
+            (define (bad) (begin (values) 1))))
+
+  ;; Dead-operand explicit type evidence in values-at
+  (test-case "values-at preserves explicit type evidence from dead operands for earlier polymorphic arguments"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: stop (→ 0))
+          (define (stop) (stop))
+          (: keep (∀ (a) (→ (EBox a) (⊕ a 1) (⊕ a 1))))
+          (define (keep eb s) (debox eb) s)
+          (: f (→ i32))
+          (define (f)
+            (let-values ([(s) (keep (ebox) (values-at 0 (ann (absurd (stop)) i32)))])
+              42)))))))
+
+  (reject "values-at rejects mismatched explicit type annotation on dead operand in sum arm"
+          #rx"values-at 0 payload 1: expected i32, got Boolean"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ (⊕ i32 1)))
+            (define (bad) (values-at 0 (ann (absurd (stop)) Boolean)))))
+
+  (reject "values-at rejects mismatched explicit type annotation on dead operand in 1-arm type"
+          #rx"values-at 0 payload 1: expected i32, got Boolean"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad) (values-at 0 (ann (absurd (stop)) Boolean)))))
+
+  (reject "values-at rejects mismatched explicit type annotation on dead operand in finite type"
+          #rx"values-at 0 payload 1: expected [(]Vector[)], got Boolean"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ 2))
+            (define (bad) (values-at 0 (ann (absurd (stop)) Boolean))))))

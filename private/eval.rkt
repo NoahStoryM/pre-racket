@@ -153,7 +153,7 @@
         [(struct-val vname fields)
          (struct-val vname (map (λ (f) (project-view-val f token)) fields))]
         [(sum-val tag payload)
-         (sum-val tag (map (λ (v) (project-view-val v token)) payload))]
+         (sum-val tag (project-view-val payload token))]
         [_ val]))
 
     (define (trap! kind)
@@ -600,7 +600,9 @@
          (if (and (list? expr-types)
                   (= (length expr-types) 1)
                   (sum-result-type? (car expr-types)))
-             (list (sum-val tag arg-vals))
+             (match arg-vals
+               [(list v) (list (sum-val tag v))]
+               [_ (trap! 'arity)])
              arg-vals)]
         [`(let-values ,bindings ,rhs ,body)
          (define rhs-vals (eval-expr rhs env))
@@ -633,14 +635,12 @@
          (cond
            [(null? resolved-arms) (trap! 'unreachable)]
            [(and (= (length svals) 1) (sum-val? (car svals)))
-            (match-define (sum-val tag payload-vals) (car svals))
+            (match-define (sum-val tag payload-val) (car svals))
             (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) resolved-arms))
             (unless arm (trap! 'unreachable))
             (define pats (variant-arm-binders arm))
-            (unless (= (length pats) (length payload-vals)) (trap! 'arity))
-            (define arm-env
-              (for/fold ([e env]) ([pat (in-list pats)] [val (in-list payload-vals)])
-                (bind-pattern-val pat val e)))
+            (unless (= (length pats) 1) (trap! 'arity))
+            (define arm-env (bind-pattern-val (car pats) payload-val env))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
             (define arm (car resolved-arms))
