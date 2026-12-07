@@ -129,8 +129,8 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Word` (default for bare `t`) | `i32`, `Boolean`, `Box`/`EBox`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
-| `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
+| `Word` (default for bare `t`) | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
+| `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine [x : i32] P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 | `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
 
 Five predicates remain strictly distinct across the type system and host boundary—slot
@@ -291,6 +291,25 @@ Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`,
 `match/values`, and `match/values-at` bodies desugar like `begin`.
+
+### Scalar Refinement Types (`Refine`)
+
+PreRacket supports erased scalar refinement types `(Refine [x : i32] P)` in `pre-racket/kernel` (re-exported via `base` and `main`), where `x` is decoded as a **signed 32-bit integer** (`s32`, in `[-2147483648, 2147483647]`):
+
+- **Predicate grammar**: exact integer literals, `x`, immutable in-scope `i32`/`Refine` local variables (in `ann`), `+`, `-`, constant-factor `*`, comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`), and boolean connectives (`and`, `or`, `not`, `#t`, `#f`).
+- **Erased representation & ABI red line**: `(Refine [x : i32] P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine [x : i32] #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine [x : i32] #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
+- **Sound 3-valued solver (`private/refine.rkt`)**: checks obligations using intervals, difference constraints (`x - y <= c`), and known-equality substitution, returning `'proved`, `'refuted`, or `'unknown`. Only `'proved` passes statically; both `'refuted` and `'unknown` are rejected with distinct diagnostics.
+- **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `values-at`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
+
+```racket
+(define-type ASCII (Refine [c : i32] (and (>= c 0) (< c 128))))
+
+(: to-lower (-> ASCII ASCII))
+(define (to-lower c)
+  (if (and (s32>= c 65) (s32<= c 90))
+      (i32+ c 32)
+      c))
+```
 
 ### Read-Only Borrowing (`View`, `view`, `box-ref`)
 

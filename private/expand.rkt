@@ -94,7 +94,7 @@
     (define name (binding id ctx))
     (unless (symbol? name) (raise-syntax-error 'pre-racket "unbound variable" site))
     (datum->syntax id name site))
-  (define (walk-inst-at form call)
+  (define (walk-inst-at form ctx call)
     (define site (or (syntax-property form source-key) call form))
     (syntax-parse form
       #:datum-literals (inst-at)
@@ -106,11 +106,60 @@
        (define callee*
          (cond
            [(identifier? #'callee) #'callee]
-           [(inst-at-head? #'callee) (walk-inst-at #'callee call)]
+           [(inst-at-head? #'callee) (walk-inst-at #'callee ctx call)]
            [else (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
        (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
-       (datum->syntax form (list #'inst-at callee* k* #'type) site)]
+       (datum->syntax form (list #'inst-at callee* k* (rewrite-refine-type #'type ctx call)) site)]
       [_ (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
+  ;; Hygienically introduce the Refine binder in a child definition context and
+  ;; resolve value-position identifiers by syntax identity, keeping operator heads intact.
+  (define (rewrite-refine-type type-stx ctx [call #f])
+    (define site (or (syntax-property type-stx source-key) call type-stx))
+    (define (rewrite-pred p-stx pred-ctx)
+      (define psite (or (syntax-property p-stx source-key) call p-stx))
+      (cond
+        [(identifier? p-stx)
+         (define renamed (binding p-stx pred-ctx))
+         (unless (symbol? renamed)
+           (raise-syntax-error 'pre-racket
+                               (format "Refine predicate: unbound variable ~a" (syntax-e p-stx))
+                               psite))
+         (datum->syntax p-stx renamed psite)]
+        [(syntax->list p-stx)
+         => (λ (parts)
+              (match parts
+                [(cons head args)
+                 (datum->syntax p-stx
+                                (cons head (map (λ (sub) (rewrite-pred sub pred-ctx)) args))
+                                psite)]
+                ['() p-stx]))]
+        [else p-stx]))
+    (cond
+      [(syntax->list type-stx)
+       => (λ (parts)
+            (match parts
+              [(list (? identifier? kw) bspec pred)
+               #:when (eq? (syntax-e kw) 'Refine)
+               (match (syntax->list bspec)
+                 [(list (? identifier? x-stx) colon ty)
+                  #:when (not (reserved-name? (syntax-e x-stx)))
+                  (define refine-ctx (syntax-local-make-definition-context ctx))
+                  (define x-in (internal-definition-context-add-scopes refine-ctx x-stx))
+                  (define pred-in (internal-definition-context-add-scopes refine-ctx pred))
+                  (define x-renamed (car (bind-group! (list x-in) refine-ctx call)))
+                  (define bspec*
+                    (datum->syntax bspec
+                                   (list x-renamed colon ty)
+                                   (or (syntax-property bspec source-key) call bspec)))
+                  (datum->syntax type-stx
+                                 (list kw bspec* (rewrite-pred pred-in refine-ctx))
+                                 site)]
+                 [_ type-stx])]
+              [_
+               (datum->syntax type-stx
+                              (map (λ (sub) (rewrite-refine-type sub ctx call)) parts)
+                              site)]))]
+      [else type-stx]))
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
@@ -178,7 +227,7 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
-                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
+                              begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
@@ -208,7 +257,7 @@
             [(if test yes no)
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
-             (rebuild (list #'ann (sub #'value) #'type))]
+             (rebuild (list #'ann (sub #'value) (rewrite-refine-type #'type ctx call)))]
             [(view parts ...)
              (syntax-parse #'(parts ...)
                [((x ...) body ...)
@@ -307,7 +356,7 @@
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
             [_ (raise-syntax-error 'pre-racket "invalid expression" site)])])]
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
-       (rebuild (cons (walk-inst-at #'head-form call) (map sub (syntax->list #'(arg ...)))))]
+       (rebuild (cons (walk-inst-at #'head-form ctx call) (map sub (syntax->list #'(arg ...)))))]
       [_ (raise-syntax-error 'pre-racket "invalid expression" site)]))
   (define ctx (syntax-local-make-definition-context))
   (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))

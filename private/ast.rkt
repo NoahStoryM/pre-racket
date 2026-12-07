@@ -180,7 +180,9 @@
     [`(,head ,_ ...) #:when (eq? (syntax-e head) 'inst-at)
      (raise-syntax-error 'pre-racket "inst-at is only allowed in call-head position" source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
-     (expression `(ann ,(subexpression value) ,(normalize-stack-type type type-bindings nominals aliases))
+     (expression `(ann ,(subexpression value)
+                       ,(parameterize ([current-refine-var-scope scope])
+                          (normalize-stack-type type type-bindings nominals aliases)))
                  source)]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'view)
      (match parts

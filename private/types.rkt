@@ -8,7 +8,8 @@
          scheme-parts signature-parts substitute-type instantiate-signature
          (struct-out unknown) (struct-out rigid) (struct-out layout)
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
-         current-pre-racket-tier reserved-forms reserved-name?
+         current-pre-racket-tier current-refine-var-scope reserved-forms reserved-name?
+         (struct-out refine-self) (struct-out refine-var) refine-type? refine-alpha-equal? refine-pred-bindings
          word-type? stack-type? zero-factor? uninhabited-type? single-inhabited-sum-arm copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
          type-layout zero-slot-object? fixed-slot-layout? type-slots unpack-channel-type type-datum)
@@ -42,6 +43,32 @@
 (struct type-alias (name params body source) #:transparent)
 
 (define current-pre-racket-tier (make-parameter 'main))
+(define current-refine-var-scope (make-parameter #f))
+
+;; Reference to an immutable in-scope local variable inside a Refine predicate.
+;; key is the AST binding struct (compared by eq?/equal?); name is for printing.
+(struct refine-self () #:transparent)
+(struct refine-var (name key) #:transparent)
+
+(define (refine-type? type)
+  (match type
+    [`(Refine ,_ ,_) #t]
+    [_ #f]))
+
+(define (refine-pred-bindings pred)
+  (let loop ([p pred] [acc '()])
+    (match p
+      [(refine-var _ key) (cons key acc)]
+      [(cons a d) (loop d (loop a acc))]
+      [_ acc])))
+
+;; Value-position references to the refined binder are canonicalized to (refine-self)
+;; during normalization, keeping operator symbols intact for alpha-equivalence.
+(define (refine-alpha-equal? t1 t2)
+  (match* (t1 t2)
+    [(`(Refine ,_ ,p1) `(Refine ,_ ,p2))
+     (equal? p1 p2)]
+    [(_ _) #f]))
 
 (define reserved-forms
   '(let let* let-values let*-values values begin if cond and or ann ⊗ ⊕ :
@@ -51,7 +78,7 @@
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof View Struct Values U ⊎ Void Nothing
+      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof View Refine Struct Values U ⊎ Void Nothing
                    → -> ⊸ ∀ All Type Word Copy void not ebox debox put take swap peek box-ref
                    i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
                    s32shr s32< s32<= s32> s32>=
@@ -66,7 +93,7 @@
 ;; Additive zero 0, finite sums, and multi-branch sums (⊕ ...) are not Word types.
 (define (word-type? type [names '()] [seen '()])
   (match type
-    [(or 'i32 'Boolean `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
+    [(or 'i32 'Boolean `(Refine ,_ ,_) `(Box ,_) `(EBox ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -159,7 +186,7 @@
 ;; A nominal struct is copyable iff all of its instantiated fields are copyable.
 (define (copyable-type? type [seen '()])
   (match type
-    [(or 'i32 'Boolean (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(⊗ ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (copyable-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -173,7 +200,7 @@
 (define (unrestricted-type? type [seen '()])
   (match type
     [`(View ,_) #t]
-    [(or 'i32 'Boolean (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(⊗ ,parts ...) (andmap (λ (p) (unrestricted-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (unrestricted-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -192,7 +219,7 @@
 (define (view-project type [kind-env '()])
   (match type
     [`(View ,_) type]
-    [(or 'i32 'Boolean (? exact-nonnegative-integer?) (rigid _ 'Copy)) type]
+    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) type]
     [(? symbol? name)
      (define entry (assq name kind-env))
      (if (and entry (eq? (caddr entry) 'Copy)) name `(View ,name))]
@@ -219,6 +246,7 @@
                     (values name (rigid name kind)))])
         (let loop ([t type])
           (match t
+            [`(Refine ,_ ,_) t]
             [(? symbol? name) (hash-ref subs name name)]
             [`(,head ,args ...) `(,head ,@(map loop args))]
             [_ t])))))
@@ -242,8 +270,16 @@
            (and (word-type? type) (copyable-type? type))
            (word-type? type))))
 
+(define (refine-pred->datum pred binder)
+  (match pred
+    [(refine-self) binder]
+    [(refine-var name _) name]
+    [(cons a d) (cons (refine-pred->datum a binder) (refine-pred->datum d binder))]
+    [_ pred]))
+
 (define (type-datum type)
   (match type
+    [`(Refine ,x ,pred) `(Refine [,x : i32] ,(refine-pred->datum pred x))]
     [(rigid name _) name]
     [(? unknown?) '?]
     [`(,(? nominal? head)) (nominal-name head)]
@@ -469,6 +505,64 @@
 
 ;; --- Normalization ---
 
+(define (refine-term-constant? term)
+  (match term
+    [(? exact-integer?) #t]
+    [`(+ ,a ,b) (and (refine-term-constant? a) (refine-term-constant? b))]
+    [`(- ,a) (refine-term-constant? a)]
+    [`(- ,a ,b) (and (refine-term-constant? a) (refine-term-constant? b))]
+    [`(* ,a ,b) (and (refine-term-constant? a) (refine-term-constant? b))]
+    [_ #f]))
+
+(define (normalize-refine-datum binder-spec pred-datum source)
+  (define x
+    (match binder-spec
+      [`(,(? symbol? name) : i32)
+       (when (reserved-name? name)
+         (raise-syntax-error 'pre-racket (format "Refine: reserved binder name: ~a" name) source))
+       name]
+      [_ (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]))
+  (define var-scope (current-refine-var-scope))
+  (define (norm-term t)
+    (match t
+      [(? exact-integer? n) n]
+      [(? symbol? s)
+       (cond
+         [(eq? s x) (refine-self)]
+         [(and var-scope (hash-has-key? var-scope s))
+          (refine-var s (hash-ref var-scope s))]
+         [else
+          (raise-syntax-error 'pre-racket (format "Refine predicate: unbound variable ~a" s) source)])]
+      [`(+ ,e1 ,e2 ,rest ...)
+       (for/fold ([acc `(+ ,(norm-term e1) ,(norm-term e2))]) ([e (in-list rest)])
+         `(+ ,acc ,(norm-term e)))]
+      [`(- ,e) `(- ,(norm-term e))]
+      [`(- ,e1 ,e2) `(- ,(norm-term e1) ,(norm-term e2))]
+      [`(* ,e1 ,e2)
+       (define n1 (norm-term e1))
+       (define n2 (norm-term e2))
+       (unless (or (refine-term-constant? n1) (refine-term-constant? n2))
+         (raise-syntax-error 'pre-racket
+                             "Refine predicate: non-linear multiplication is not supported"
+                             source))
+       `(* ,n1 ,n2)]
+      [_ (raise-syntax-error 'pre-racket
+                             (format "Refine predicate: invalid linear term ~s" t)
+                             source)]))
+  (define (norm-pred p)
+    (match p
+      [#t #t]
+      [#f #f]
+      [`(not ,sub) `(not ,(norm-pred sub))]
+      [`(and ,subs ...) `(and ,@(map norm-pred subs))]
+      [`(or ,subs ...) `(or ,@(map norm-pred subs))]
+      [`(,op ,e1 ,e2) #:when (memq op '(= != < <= > >=))
+       `(,op ,(norm-term e1) ,(norm-term e2))]
+      [_ (raise-syntax-error 'pre-racket
+                             (format "Refine predicate: invalid predicate ~s" p)
+                             source)]))
+  `(Refine ,x ,(norm-pred pred-datum)))
+
 (define (normalize-value-type datum type-env kind-env nominals aliases source [active '()]
                               #:defer-checks? [defer-checks? #f])
   (define (normalize d [te type-env] [act active])
@@ -492,6 +586,10 @@
   (match datum
     ['i32 'i32]
     ['Boolean 'Boolean]
+    [`(Refine ,binder-spec ,pred-datum)
+     (normalize-refine-datum binder-spec pred-datum source)]
+    [`(Refine ,_ ...)
+     (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (hash-ref type-env name)]
     [(? symbol? name) #:when (hash-has-key? aliases name)
@@ -697,7 +795,7 @@
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
-      [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? rigid?)) type]
+      [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (? unknown?) (? rigid?)) type]
       [(? symbol? name)
        (hash-ref substitutions name
                  (λ ()

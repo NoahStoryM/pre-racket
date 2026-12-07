@@ -1531,4 +1531,17 @@
       (check-equal? (kind-allows? 'Word ty) allow-word?)
       (check-equal? (kind-allows? 'Copy ty) allow-copy?)
       (check-equal? (scalar-export-scheme? `(∀ () (→ (⊕ (⊗ ,ty)) (⊕ (⊗ i32))))) export?)
-      (check-equal? (scalar-export-scheme? `(∀ () (→ (⊕ (⊗)) (⊕ (⊗ ,ty))))) export?))))
+      (check-equal? (scalar-export-scheme? `(∀ () (→ (⊕ (⊗)) (⊕ (⊗ ,ty))))) export?)))
+
+  (test-case "Scalar Refine preserves Word/Copy erasure, ABI red line (never uninhabited), and non-exportability"
+    (define false-ref (normalize-stack-type #'(Refine [x : i32] #f)))
+    (check-false (uninhabited-type? false-ref))
+    (check-false (zero-factor? false-ref))
+    (check-equal? (type-slots false-ref) 1)
+    (check-equal? (type-slots `(⊕ ,false-ref i32)) 2)
+    (check-true (word-type? false-ref))
+    (check-true (copyable-type? false-ref))
+    (check-equal? (view-project false-ref) false-ref)
+    (check-false (scalar-export-scheme? `(∀ () (→ (⊕ (⊗ ,false-ref)) (⊕ (⊗ i32))))))
+    (check-exn #rx"reserved type name"
+               (λ () (normalize-scheme #'(∀ (Refine) (→ i32)))))))

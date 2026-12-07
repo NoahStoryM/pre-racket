@@ -1109,6 +1109,66 @@ SOURCE
                     [(n1) (sum-nested (values-at 1 (values-at 1 (put (ebox) 23))))])
         (values v-i32 v-unit v-box v-zst bp-view bp-final v-wrap (i32+ n0 n1))))))
 
+
+(define refine-diff-program
+  '((define-type ASCII (Refine [c : i32] (and (>= c 0) (< c 128))))
+    (define-type Byte  (Refine [b : i32] (and (>= b 0) (< b 256))))
+    (define-type NonZero (Refine [d : i32] (!= d 0)))
+    (struct ascii ([code : ASCII]) #:type-name AsciiChar)
+
+    (: id-word (∀ ([t : Word]) (→ t t)))
+    (define (id-word x) x)
+
+    (: dup-copy (∀ ([t : Copy]) (→ t (Values t t))))
+    (define (dup-copy x) (values x x))
+
+    (: to-lower (→ ASCII ASCII))
+    (define (to-lower c)
+      (if (and (s32>= c 65) (s32<= c 90))
+          (i32+ c 32)
+          c))
+
+    (: parse-ascii (→ i32 (⊕ Void ASCII)))
+    (define (parse-ascii x)
+      (if (or (s32< x 0) (s32>= x 128))
+          (values-at 0)
+          (values-at 1 x)))
+
+    (: parse-byte (→ i32 (⊕ Void Byte)))
+    (define (parse-byte x)
+      (cond
+        [(not (and (s32>= x 0) (s32< x 256))) (values-at 0)]
+        [else (values-at 1 x)]))
+
+    (: unwrap-ascii (→ (⊕ Void ASCII) i32 i32))
+    (define (unwrap-ascii r fallback)
+      (match/values-at r [(0) fallback] [(1 c) (to-lower c)]))
+
+    (: unwrap-byte (→ (⊕ Void Byte) i32 i32))
+    (define (unwrap-byte r fallback)
+      (match/values-at r [(0) fallback] [(1 b) b]))
+
+    (: use-nz (→ NonZero i32))
+    (define (use-nz d) d)
+
+    (: mk-five (→ (Refine [x : i32] (= x 5))))
+    (define (mk-five) 5)
+
+    (: refine-probe (→ (Values i32 i32 i32 i32 i32 i32 i32)))
+    (define (refine-probe)
+      (let*-values ([(a1 a2) (dup-copy (id-word (ascii 65)))]
+                    [(b) (put (ann (ebox) (EBox Byte)) (id-word (ann 200 Byte)))]
+                    [(bv) (view (b) (box-ref b))]
+                    [(eb bout) (take b)]
+                    [() (debox eb)])
+        (values (unwrap-ascii (parse-ascii 65) -1)
+                (unwrap-ascii (parse-ascii 90) -1)
+                (unwrap-ascii (parse-ascii 127) -1)
+                (unwrap-ascii (parse-ascii 128) -1)
+                (unwrap-byte (parse-byte 255) -1)
+                (i32+ (ascii->values a1) (ascii->values a2))
+                (i32+ (i32+ bv bout) (i32+ (use-nz -7) (mk-five))))))))
+
 (define (non-returning-box-operand-program arm)
   `((: boom (→ (⊕ 0 i32) i32))
     (define (boom s)
@@ -1199,6 +1259,8 @@ SOURCE
                   `(("idempotent-view-probe" . ,(eval-ok '(29 29 30 30 7 14 11 111 200)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked single-inhabited-sum-diff-program))
                   `(("single-inhabited-probe" . ,(eval-ok '(42 7 31 11 30 33 28 123)))))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked refine-diff-program))
+                  `(("refine-probe" . ,(eval-ok '(97 122 127 -1 255 130 398)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1410,6 +1472,8 @@ SOURCE
                    (compile-datums-checked idempotent-view-diff-program))
              (cons "single-inhabited-sum-diff-program"
                    (compile-datums-checked single-inhabited-sum-diff-program))
+             (cons "refine-diff-program"
+                   (compile-datums-checked refine-diff-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list non-returning-box-operand-fixtures)])
