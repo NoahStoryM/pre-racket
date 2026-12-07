@@ -1248,7 +1248,34 @@ SOURCE
                     ;; s1=100, s2=370, old2+x3+x2+x1+x0 = 30+40+300+20+10 = 400, ps+a+b = 18+7 = 25, br+ov+nv = 77+77+88 = 242
                     (values s1 s2 (i32+ old2 (i32+ x3 (i32+ x2 (i32+ x1 x0))))
                             (i32+ ps (i32+ a b))
-                            (i32+ br (i32+ ov nv)))))))))))))
+                            (i32+ br (i32+ ov nv)))))))))))
+
+    ;; 5. Locally proved f = 0 for drop-empty-vector (both i32 and Void elements)
+    (: drop-if-empty-i32 (∀ ([f : Nat])
+                            (→ (Vectorof i32 f 1) (Refine [k : i32] (= k f))
+                               (⊕ Void (Vectorof i32 f 1)))))
+    (define (drop-if-empty-i32 v k)
+      (if (i32= k 0)
+          (begin (drop-empty-vector v) (values-at 0))
+          (values-at 1 v)))
+
+    (: drop-if-empty-void (∀ ([f : Nat])
+                             (→ (Vectorof Void f 1) (Refine [k : i32] (= k f))
+                                (⊕ Void (Vectorof Void f 1)))))
+    (define (drop-if-empty-void v k)
+      (if (i32= k 0)
+          (begin (drop-empty-vector v) (values-at 0))
+          (values-at 1 v)))
+
+    (: drop-if-empty-probe (→ (Values i32 i32)))
+    (define (drop-if-empty-probe)
+      (let* ([r1 (match/values-at (drop-if-empty-i32 (ann (empty-vector) (Empty-Vectorof i32 1)) 0)
+                   [(0) 42]
+                   [(1 v) (drop-empty-vector v) 0])]
+             [r2 (match/values-at (drop-if-empty-void (ann (empty-vector) (Empty-Vectorof Void 1)) 0)
+                   [(0) 99]
+                   [(1 v) (drop-empty-vector v) 0])])
+        (values r1 r2)))))
 
 (module+ test
   (for ([fixture (in-list non-returning-box-operand-fixtures)])
@@ -1327,7 +1354,8 @@ SOURCE
     (check-equal? (eval-pre-racket-exports (compile-datums-checked refine-diff-program))
                   `(("refine-probe" . ,(eval-ok '(97 122 127 -1 255 130 398)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked vector-diff-program))
-                  `(("vector-probe" . ,(eval-ok '(100 370 400 25 242)))))
+                  `(("vector-probe" . ,(eval-ok '(100 370 400 25 242)))
+                    ("drop-if-empty-probe" . ,(eval-ok '(42 99)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1364,7 +1392,7 @@ SOURCE
                                 ,(expression '(const 7) #f))
                    #f)
                   #f))
-    (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define leak-mod (checked-module (list leak-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export leak-mod 'leak) (eval-trap 'leak))
 
     ;; 4. Dynamic ownership oracle detects double-debox in a synthetic unchecked module.
@@ -1386,7 +1414,7 @@ SOURCE
                                   #f))
                    #f)
                   #f))
-    (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define dbl-free-mod (checked-module (list dbl-free-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export dbl-free-mod 'double-free) (eval-trap 'ownership))
 
     ;; 5. Retired handle after full → empty → full cycle must still trap 'ownership.
@@ -1426,7 +1454,7 @@ SOURCE
                    #f)
                   #f))
     (define retired-cycle-mod
-      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+      (checked-module (list retired-cycle-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export retired-cycle-mod 'retired-cycle) (eval-trap 'ownership))
 
     ;; 6. Retired handle after peek (same handle kind) must also trap 'ownership.
@@ -1457,7 +1485,7 @@ SOURCE
                    #f)
                   #f))
     (define retired-peek-mod
-      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+      (checked-module (list retired-peek-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export retired-peek-mod 'retired-peek) (eval-trap 'ownership))
 
     ;; 7. Direct 0-arm match/values-at traps with 'unreachable.
@@ -1466,7 +1494,7 @@ SOURCE
                   '(∀ () (→ (⊕ (⊗)) (⊕ (⊗ i32))))
                   (expression `(match/values-at ,(expression '(values ()) #f) ()) #f)
                   #f))
-    (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq)))
+    (define absurd-mod (checked-module (list absurd-def) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
     (check-equal? (eval-pre-racket-export absurd-mod 'hit-absurd) (eval-trap 'unreachable)))
 
   (test-case "eval-pre-racket-export enforces monomorphic i32-only host-export contract"
@@ -1611,14 +1639,14 @@ SOURCE
                 (debox eb)
                 y)))))
        ;; Mutate point-y's byte offset from 4 to 0 while keeping declaration field-index = 1.
-       (match-define (checked-module defs ops results dead resolved-matches) checked)
+       (match-define (checked-module defs ops results dead resolved-matches vector-sizes) checked)
        (match-define (nominal-operation scheme action storage _offset field-index vname fslots)
          (hash-ref ops 'point-y))
        (define mutated-ops
          (hash-set (for/hasheq ([(k v) (in-hash ops)]) (values k v))
                    'point-y
                    (nominal-operation scheme action storage 0 field-index vname fslots)))
-       (define mutated-checked (checked-module defs mutated-ops results dead resolved-matches))
+       (define mutated-checked (checked-module defs mutated-ops results dead resolved-matches vector-sizes))
        (define mutated-mod (lower-to-wasm mutated-checked))
        (define-values (agree? a-res c-res)
          (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
