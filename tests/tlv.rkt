@@ -102,7 +102,7 @@
     (: make-cons (→ i32 ByteList ByteList))
     (define (make-cons b rest) (put (ebox) (values-at 1 (bcons b rest))))
 
-    (: free-bytes (→ ByteList 1))
+    (: free-bytes (→ ByteList Void))
     (define (free-bytes xs)
       (let-values ([(eb val) (take xs)]) (match val [(bnil) (debox eb)]
         [(bcons _ rest) (debox eb) (free-bytes rest)])))

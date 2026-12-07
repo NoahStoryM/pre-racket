@@ -32,8 +32,11 @@
 (struct view-ebox-val (id gen token) #:transparent)
 (struct vec-val (id gen) #:transparent)
 (struct view-vec-val (id gen token) #:transparent)
+(struct vec-tuple-val (elements) #:transparent)
 (struct sum-val (tag payload) #:transparent)
 (struct struct-val (variant fields) #:transparent)
+
+(define void-val (struct-val 'void '()))
 
 ;; Abstract linear heap cell with generation counter and state:
 ;;   state : 'empty | (full payload) | 'freed
@@ -42,7 +45,7 @@
 ;;   state  : 'live | 'freed
 ;;   cap    : immutable logical capacity (exact-nonnegative-integer?)
 ;;   filled : current element count (0 <= filled <= cap)
-;;   elems  : sparse hasheqv mapping 0 <= idx < filled to payload value list
+;;   elems  : sparse hasheqv mapping 0 <= idx < filled to single payload value
 (struct vec-split (point left-id right-id) #:transparent)
 ;;   state      : 'live | 'split | 'freed
 ;;   parent-id  : #f for root allocation, or direct parent cell id for a slice
@@ -51,7 +54,7 @@
 ;;   split-info : #f when not split, or (vec-split point left-id right-id)
 (struct vec-cell (gen state cap filled elems parent-id side offset split-info) #:transparent)
 (struct full (payload) #:transparent)
-(struct stack-payload (values) #:transparent)
+(struct stack-payload (value) #:transparent)
 (struct nominal-payload (variant fields) #:transparent)
 
 (define default-fuel 500000)
@@ -145,10 +148,12 @@
          (freeze-vec! id token)
          (view-vec-val id gen token)]
         [(view-vec-val id gen tok) (view-vec-val id gen tok)]
+        [(vec-tuple-val elems)
+         (vec-tuple-val (map (λ (e) (project-view-val e token)) elems))]
         [(struct-val vname fields)
          (struct-val vname (map (λ (f) (project-view-val f token)) fields))]
         [(sum-val tag payload)
-         (sum-val tag (map (λ (v) (project-view-val v token)) payload))]
+         (sum-val tag (project-view-val payload token))]
         [_ val]))
 
     (define (trap! kind)
@@ -213,22 +218,28 @@
         (trap! 'ownership))
       (values id cell))
 
-    ;; Convert between stack values and box payloads so generic put/take/swap/peek
+    ;; Convert between single stack values and box payloads so generic put/take/swap/peek
     ;; interoperate seamlessly with nominal struct constructors, field ops, and match.
-    (define (pack-box-payload vals)
-      (match vals
-        [(list (struct-val vname fields)) (nominal-payload vname fields)]
-        [_ (stack-payload vals)]))
+    (define (pack-box-payload val)
+      (match val
+        [(struct-val vname fields) (nominal-payload vname fields)]
+        [_ (stack-payload val)]))
 
     (define (unpack-box-payload payload)
       (match payload
-        [(stack-payload vals) vals]
-        [(nominal-payload vname fields) (list (struct-val vname fields))]
+        [(stack-payload val) val]
+        [(nominal-payload vname fields) (struct-val vname fields)]
         [_ (trap! 'ownership)]))
 
     (define (eval-operands exprs env)
       (for/fold ([acc '()]) ([e (in-list exprs)])
         (append acc (eval-expr e env))))
+
+    (define (eval-single-operands exprs env)
+      (for/list ([e (in-list exprs)])
+        (match (eval-expr e env)
+          [(list v) v]
+          [_ (trap! 'arity)])))
 
     (define (apply-primitive callee arg-vals expr)
       (define (bin2 f)
@@ -236,8 +247,6 @@
           [(list a b) (list (f a b))]
           [_ (trap! 'arity)]))
       (case callee
-        [(void)
-         (if (null? arg-vals) '() (trap! 'arity))]
         [(not)
          (match arg-vals
            [(list b)
@@ -271,38 +280,38 @@
            [(list eb)
             (define-values (id gen) (require-empty! eb))
             (advance-cell! id gen 'freed)
-            '()]
+            (list void-val)]
            [_ (trap! 'arity)])]
         [(put)
          (match arg-vals
-           [(cons eb payload-vals)
+           [(list eb payload-val)
             (define-values (id gen) (require-empty! eb))
-            (define next-gen (advance-cell! id gen (full (pack-box-payload payload-vals))))
+            (define next-gen (advance-cell! id gen (full (pack-box-payload payload-val))))
             (list (box-val id next-gen))]
            [_ (trap! 'arity)])]
         [(take)
          (match arg-vals
            [(list b)
             (define-values (id gen payload) (require-full! b))
-            (define out-vals (unpack-box-payload payload))
+            (define out-val (unpack-box-payload payload))
             (define next-gen (advance-cell! id gen 'empty))
-            (cons (ebox-val id next-gen) out-vals)]
+            (list (ebox-val id next-gen) out-val)]
            [_ (trap! 'arity)])]
         [(swap)
          (match arg-vals
-           [(cons b new-vals)
+           [(list b new-val)
             (define-values (id gen payload) (require-full! b))
-            (define old-vals (unpack-box-payload payload))
-            (define next-gen (advance-cell! id gen (full (pack-box-payload new-vals))))
-            (cons (box-val id next-gen) old-vals)]
+            (define old-val (unpack-box-payload payload))
+            (define next-gen (advance-cell! id gen (full (pack-box-payload new-val))))
+            (list (box-val id next-gen) old-val)]
            [_ (trap! 'arity)])]
         [(peek)
          (match arg-vals
            [(list b)
             (define-values (id gen payload) (require-full! b))
-            (define out-vals (unpack-box-payload payload))
+            (define out-val (unpack-box-payload payload))
             (define next-gen (advance-cell! id gen (full payload)))
-            (cons (box-val id next-gen) out-vals)]
+            (list (box-val id next-gen) out-val)]
            [_ (trap! 'arity)])]
         [(box-ref)
          (match arg-vals
@@ -316,8 +325,8 @@
                          (= (heap-cell-gen cell) (view-box-val-gen vb))
                          (full? (heap-cell-state cell)))
               (trap! 'ownership))
-            (define out-vals (unpack-box-payload (full-payload (heap-cell-state cell))))
-            (map (λ (v) (project-view-val v tok)) out-vals)]
+            (define out-val (unpack-box-payload (full-payload (heap-cell-state cell))))
+            (list (project-view-val out-val tok))]
            [_ (trap! 'arity)])]
         [(empty-vector)
          (unless (null? arg-vals) (trap! 'arity))
@@ -340,18 +349,18 @@
                                             [state 'freed]
                                             [filled 0]
                                             [elems (hasheqv)]))
-            '()]
+            (list void-val)]
            [_ (trap! 'arity)])]
         [(vector-push)
          (match arg-vals
-           [(list* v k payload-vals)
+           [(list v k payload-val)
             (define-values (id cell) (require-live-vec! v))
             (define filled (vec-cell-filled cell))
             (define cap (vec-cell-cap cell))
             (unless (and (exact-integer? k) (= k filled) (< filled cap))
               (trap! 'ownership))
             (define next-gen (add1 (vec-cell-gen cell)))
-            (define next-elems (hash-set (vec-cell-elems cell) k payload-vals))
+            (define next-elems (hash-set (vec-cell-elems cell) k payload-val))
             (hash-set! heap id (struct-copy vec-cell cell
                                             [gen next-gen]
                                             [filled (add1 filled)]
@@ -375,24 +384,24 @@
                                             [gen next-gen]
                                             [filled idx]
                                             [elems next-elems]))
-            (cons (vec-val id next-gen) popped)]
+            (list (vec-val id next-gen) popped)]
            [_ (trap! 'arity)])]
         [(vector-swap)
          (match arg-vals
-           [(list* v i new-vals)
+           [(list v i new-val)
             (define-values (id cell) (require-live-vec! v))
             (define filled (vec-cell-filled cell))
             (unless (and (exact-integer? i) (<= 0 i) (< i filled))
               (trap! 'ownership))
             (define elems (vec-cell-elems cell))
             (unless (hash-has-key? elems i) (trap! 'ownership))
-            (define old-vals (hash-ref elems i))
-            (define next-elems (hash-set elems i new-vals))
+            (define old-val (hash-ref elems i))
+            (define next-elems (hash-set elems i new-val))
             (define next-gen (add1 (vec-cell-gen cell)))
             (hash-set! heap id (struct-copy vec-cell cell
                                             [gen next-gen]
                                             [elems next-elems]))
-            (cons (vec-val id next-gen) old-vals)]
+            (list (vec-val id next-gen) old-val)]
            [_ (trap! 'arity)])]
         [(vector-split-at)
          (match arg-vals
@@ -490,7 +499,7 @@
               (trap! 'ownership))
             (define elems (vec-cell-elems cell))
             (unless (hash-has-key? elems i) (trap! 'ownership))
-            (map (λ (val) (project-view-val val tok)) (hash-ref elems i))]
+            (list (project-view-val (hash-ref elems i) tok))]
            [_ (trap! 'arity)])]
         [else #f]))
 
@@ -501,7 +510,9 @@
          (list (struct-val vname arg-vals))]
         [(unpack)
          (match arg-vals
-           [(list (struct-val _ fields)) fields]
+           [(list (struct-val vname fields))
+            #:when (eq? vname (nominal-operation-variant-name op))
+            fields]
            [_ (trap! 'ownership)])]
         [(put)
          (match arg-vals
@@ -578,13 +589,20 @@
          (revoke-token! tok)
          res]
         [`(values ,args) (eval-operands args env)]
-        [`(values-at ,tag ,args)
-         (define arg-vals (eval-operands args env))
+        [`(vector ,args) (list (vec-tuple-val (eval-single-operands args env)))]
+        [`(vector->values ,arg)
+         (match (eval-expr arg env)
+           [(list (vec-tuple-val elems)) elems]
+           [_ (trap! 'ownership)])]
+        [`(values-at ,tag ,arg)
+         (define arg-vals (eval-expr arg env))
          (define expr-types (hash-ref results expr))
          (if (and (list? expr-types)
                   (= (length expr-types) 1)
                   (sum-result-type? (car expr-types)))
-             (list (sum-val tag arg-vals))
+             (match arg-vals
+               [(list v) (list (sum-val tag v))]
+               [_ (trap! 'arity)])
              arg-vals)]
         [`(let-values ,bindings ,rhs ,body)
          (define rhs-vals (eval-expr rhs env))
@@ -617,14 +635,12 @@
          (cond
            [(null? resolved-arms) (trap! 'unreachable)]
            [(and (= (length svals) 1) (sum-val? (car svals)))
-            (match-define (sum-val tag payload-vals) (car svals))
+            (match-define (sum-val tag payload-val) (car svals))
             (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) resolved-arms))
             (unless arm (trap! 'unreachable))
             (define pats (variant-arm-binders arm))
-            (unless (= (length pats) (length payload-vals)) (trap! 'arity))
-            (define arm-env
-              (for/fold ([e env]) ([pat (in-list pats)] [val (in-list payload-vals)])
-                (bind-pattern-val pat val e)))
+            (unless (= (length pats) 1) (trap! 'arity))
+            (define arm-env (bind-pattern-val (car pats) payload-val env))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
             (define arm (car resolved-arms))

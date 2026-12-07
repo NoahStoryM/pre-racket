@@ -67,7 +67,7 @@
            (let-values ([(b) (put (ann (ebox) (EBox i32)) 21)])
              (let-values ([(s) (view (b) (read-twice b))])
                (let-values ([(eb v) (take b)])
-                 (let-values ([() (debox eb)])
+                 (let-values ([(_) (debox eb)])
                    (i32+ s v)))))))))
     (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(63)))
     (check-true (wasm-module? (lower-to-wasm checked))))
@@ -76,7 +76,7 @@
     (define checked
       (compile-datums-checked
        (append list-defs
-               '((: probe (→ (⊗ i32 i32 i32)))
+               '((: probe (→ (Values i32 i32 i32)))
                  (define (probe)
                    (let*-values ([(xs) (mk-cons 10 (mk-cons 20 (mk-cons 30 (mk-nil))))]
                                  [(s1 s2) (view (xs) (values (sum-list xs) (sum-list xs)))]
@@ -88,7 +88,7 @@
     (define checked
       (compile-datums-checked
        (append list-defs
-               '((: probe (→ (⊗ i32 i32 i32 i32)))
+               '((: probe (→ (Values i32 i32 i32 i32)))
                  (define (probe)
                    (let*-values ([(xs) (mk-cons 7 (mk-cons 11 (mk-cons 23 (mk-nil))))]
                                  [(empty) (mk-nil)]
@@ -108,7 +108,7 @@
        (append list-defs
                '((: pick (→ Boolean (View (Listof i32)) (View (Listof i32)) (View (Listof i32))))
                  (define (pick flag a b) (if flag a b))
-                 (: probe (→ (⊗ i32 i32 i32 i32)))
+                 (: probe (→ (Values i32 i32 i32 i32)))
                  (define (probe)
                    (let*-values ([(xs) (mk-cons 1 (mk-cons 2 (mk-nil)))]
                                  [(ys) (mk-cons 10 (mk-cons 20 (mk-nil)))]
@@ -128,7 +128,7 @@
        (append list-defs
                '((: sum-pair (→ (View (Listof i32)) (View (Listof i32)) i32))
                  (define (sum-pair a b) (i32+ (sum-list a) (sum-list b)))
-                 (: probe (→ (⊗ i32 i32)))
+                 (: probe (→ (Values i32 i32)))
                  (define (probe)
                    (let* ([xs (mk-cons 4 (mk-cons 5 (mk-nil)))]
                           [doubled (view (xs) (sum-pair xs xs))]
@@ -139,7 +139,7 @@
   (test-case "view body can consume an unrelated owned Box while restoring only the frozen binding"
     (define checked
       (compile-datums-checked
-       '((: probe (→ (⊗ i32 i32)))
+       '((: probe (→ (Values i32 i32)))
          (define (probe)
            (let* ([kept (put (ann (ebox) (Empty-Boxof i32)) 10)]
                   [gone (put (ann (ebox) (Empty-Boxof i32)) 32)]
@@ -166,7 +166,7 @@
          (define (read-bundle-unpack bnd)
            (let-values ([(_u _eb vb) (bundle->values bnd)])
              (box-ref vb)))
-         (: probe (→ (⊗ i32 i32 i32)))
+         (: probe (→ (Values i32 i32 i32)))
          (define (probe)
            (let*-values ([(bnd) (bundle (unit) (ann (ebox) (Empty-Boxof i32)) (put (ann (ebox) (Empty-Boxof i32)) 77))]
                          [(v1 v2) (view (bnd) (values (read-bundle-match bnd) (read-bundle-unpack bnd)))])
@@ -202,11 +202,11 @@
       (compile-datums-checked
        '((: ignore-view (∀ ([a : Word]) (→ (View a) i32)))
          (define (ignore-view _x) 11)
-         (: dup-view (∀ ([a : Word]) (→ (View a) (⊗ (View a) (View a)))))
+         (: dup-view (∀ ([a : Word]) (→ (View a) (Values (View a) (View a)))))
          (define (dup-view x) (values x x))
          (: copy-view (∀ ([a : Copy]) (→ (View a) a)))
          (define (copy-view x) x)
-         (: probe (→ (⊗ i32 i32)))
+         (: probe (→ (Values i32 i32)))
          (define (probe)
            (let* ([b (put (ann (ebox) (Empty-Boxof i32)) 9)]
                   [r (view (b)
@@ -371,7 +371,7 @@
     ;; 1. Nested (view (x) (view (x) (box-ref x))) on an owned Box, then consume x afterward.
     (define checked-nested
       (compile-datums-checked
-       '((: probe (→ (⊗ i32 i32)))
+       '((: probe (→ (Values i32 i32)))
          (define (probe)
            (let* ([x (put (ann (ebox) (Empty-Boxof i32)) 29)]
                   [r (view (x) (view (x) (box-ref x)))])
@@ -390,7 +390,7 @@
                  (: sum-via-review (→ (View (Listof i32)) i32))
                  (define (sum-via-review xs)
                    (view (xs) (sum-list xs)))
-                 (: probe (→ (⊗ i32 i32 i32 i32)))
+                 (: probe (→ (Values i32 i32 i32 i32)))
                  (define (probe)
                    (let* ([xs (mk-cons 10 (mk-cons 20 (mk-nil)))]
                           [b (put (ann (ebox) (Empty-Boxof i32)) 7)]
@@ -417,7 +417,7 @@
            (match/values-at m
              [(0 b) (let*-values ([(eb v) (take b)]) (debox eb) v)]
              [(1 vb) (box-ref vb)]))
-         (: probe (→ (⊗ i32 i32 i32 i32 i32)))
+         (: probe (→ (Values i32 i32 i32 i32 i32)))
          (define (probe)
            (let* ([outer (put (ann (ebox) (Empty-Boxof i32)) 100)]
                   [owned1 (put (ann (ebox) (Empty-Boxof i32)) 11)]
@@ -491,9 +491,9 @@
                 (define (bad x)
                   (let-values ([(r) (view ([x.1 x])
                                       (let-values ([(eb v) (take x)])
-                                        (let-values ([() (debox eb)]) v)))])
+                                        (let-values ([(_) (debox eb)]) v)))])
                     (let-values ([(eb v) (take x)])
-                      (let-values ([() (debox eb)]) (i32+ r v))))))))))))
+                      (let-values ([(_) (debox eb)]) (i32+ r v))))))))))))
 
   (test-case "Rejects box-ref on owned Box, EBox, and (View (EBox U))"
     (check-rejected
@@ -567,7 +567,7 @@
          (let*-values ([(eb _) (take b)])
            (debox eb)
            0)))
-     #rx"expected i32, Boolean")
+     #rx"Nest requires a Word type argument")
     ;; Direct predicate check: contains-view? terminates on non-regular Nest(a)
     ;; and still detects a View hidden in an explicit type argument.
     (let ([nest-head (nominal 'Nest '((a : Word)) #f 'struct #f)])

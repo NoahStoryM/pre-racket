@@ -102,7 +102,7 @@
             (define (bad) (false))))
 
   (reject "0-field struct Nil is distinct from unit 1"
-          #rx"bad return: expected 0 value[(]s[)], got 1"
+          #rx"bad return: expected [(]Vector[)], got Nil"
           '((struct nil () #:type-name Nil)
             (: bad (→ 1))
             (define (bad) (nil))))
@@ -128,7 +128,7 @@
       (compile-datums-wasm
        '((struct ascii ([code : i32]) #:type-name ASCII)
          (struct owner ([ptr : (Box i32)]) #:type-name Owner)
-         (: keep-copy (∀ ([t : Copy]) (→ t (⊗ t t))))
+         (: keep-copy (∀ ([t : Copy]) (→ t (Values t t))))
          (define (keep-copy x) (values x x))
          (: keep-word (∀ (t) (→ t t)))
          (define (keep-word x) x)
@@ -173,7 +173,7 @@
   (reject "Owner(Box i32) cannot be duplicated"
           #rx"linear binding already consumed: o"
           '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
-            (: bad (→ Owner (⊗ Owner Owner)))
+            (: bad (→ Owner (Values Owner Owner)))
             (define (bad o) (values o o))))
 
   (reject "Finite type 2 remains non-Word (not equated with type-slots = 1)"
@@ -260,7 +260,7 @@
           (: unwrap-dw (∀ (a) (→ (DoubleWrap a) a)))
           (define (unwrap-dw d)
             (wrap->values (wrap->values (double-wrap->values d))))
-          (: copy-dcw (∀ ([a : Copy]) (→ (Box (DoubleCWrap a)) (⊗ (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
+          (: copy-dcw (∀ ([a : Copy]) (→ (Box (DoubleCWrap a)) (Values (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
           (define (copy-dcw b) (double-cwrap-v b))
           (: probe (→ i32))
           (define (probe)
@@ -273,13 +273,20 @@
             (struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
             (struct (a) bad-wrap ([v : (CWrap (Wrap a))]) #:type-name BadWrap)))
 
-  (reject "Direct tensor field in struct is rejected"
-          #rx"struct field must be a single-value type, got [(]⊗ i32 i32[)]"
-          '((struct bundle ([components : (⊗ i32 i32)]) #:type-name Bundle)))
+  (reject "Values channel field in struct is rejected"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((struct bundle ([components : (Values i32 i32)]) #:type-name Bundle)))
 
-  (reject "Direct unit 1 field in struct is rejected"
-          #rx"struct field must be a single-value type, got 1"
-          '((struct marker ([u : 1]) #:type-name Marker)))
+  (test-case "First-class Vector (⊗) and unit 1 fields are valid single-value struct fields"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct bundle ([components : (⊗ i32 i32)] [u : 1]) #:type-name Bundle)
+          (: probe (→ i32))
+          (define (probe)
+            (let*-values ([(p _u) (bundle->values (bundle (vector 19 23) (vector)))]
+                          [(a b) (vector->values p)])
+              (i32+ a b))))))))
 
   (test-case "Unboxed sum fields containing 1 and ⊗ arms remain valid single-value struct fields"
     (check-not-exn
@@ -288,9 +295,9 @@
         '((struct holder ([s : (⊕ 1 (⊗ i32 i32))]) #:type-name Holder)
           (: probe (→ i32))
           (define (probe)
-            (match/values-at (holder->values (holder (values-at 1 19 23)))
-              [(0) 0]
-              [(1 a b) (i32+ a b)])))))))
+            (match/values-at (holder->values (holder (values-at 1 (vector 19 23))))
+              [(0 _) 0]
+              [(1 p) (let-values ([(a b) (vector->values p)]) (i32+ a b))])))))))
 
   (reject "Struct field validates Box inhabitedness even inside an unused alias argument"
           #rx"Box and EBox cannot contain uninhabited type 0"
@@ -397,7 +404,7 @@
   (reject "Nested struct pattern forbids duplicating a linear leaf binder"
           #rx"linear binding already consumed: b"
           '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
-            (: bad (→ Owner (⊗ (Box i32) (Box i32))))
+            (: bad (→ Owner (Values (Box i32) (Box i32))))
             (define (bad o) (match/values-at o [(0 (owner b)) (values b b)]))))
   (test-case "Struct patterns contribute type constraints via unification regardless of arm order"
     (check-not-exn
@@ -619,7 +626,7 @@
           (: empty-clauses (→ i32))
           (define (empty-clauses)
             (match-let* ()
-              (values)
+              (void)
               42))
 
           (: nested-and-sequential (→ Segment Owner i32))
@@ -627,7 +634,7 @@
             (match-let* ([(segment (nil) (point x y) end) seg]
                          [(point ex ey) end]
                          [(owner b) own])
-              (values)
+              (void)
               (let*-values ([(eb v) (take b)])
                 (debox eb)
                 (i32+ (i32+ x y) (i32+ (i32+ ex ey) v))))))))))
@@ -640,7 +647,7 @@
           (: box-point-sum (→ (Box Point) i32))
           (define (box-point-sum p)
             (match-let*-values ([(eb (point x y)) (take p)]
-                                [() (debox eb)]
+                                [(_) (debox eb)]
                                 [(sum diff) (values (i32+ x y) (i32- y x))])
               (i32+ sum diff))))))))
 
@@ -709,10 +716,10 @@
 
   (test-case "uninhabited-type? identifies 0, zero-factor products, and all-0 sums"
     (check-true (uninhabited-type? '0))
-    (check-true (uninhabited-type? '(⊗ 0 i32)))
+    (check-true (uninhabited-type? '(Vector 0 i32)))
     (check-true (uninhabited-type? '(⊕ 0 0)))
-    (check-true (uninhabited-type? '(⊕ 0 (⊗ 0 i32))))
-    (check-false (uninhabited-type? '1))
+    (check-true (uninhabited-type? '(⊕ 0 (Vector 0 i32))))
+    (check-false (uninhabited-type? '(Vector)))
     (check-false (uninhabited-type? 2))
     (check-false (uninhabited-type? 'i32))
     (check-false (uninhabited-type? '(⊕ 0 i32)))
@@ -802,10 +809,11 @@
     (define Nil (list (hash-ref nominals 'Nil)))
     (define PairNil (list (hash-ref nominals 'PairNil)))
     (define Point (list (hash-ref nominals 'Point)))
-    (check-true (zero-slot-object? '1))
+    (check-true (zero-slot-object? '(Vector)))
+    (check-true (zero-slot-object? void-type))
     (check-true (zero-slot-object? Nil))
     (check-true (zero-slot-object? PairNil))
-    (check-true (zero-slot-object? `(⊗ ,Nil ,Nil)))
+    (check-true (zero-slot-object? `(Vector ,Nil ,Nil)))
     (check-false (zero-slot-object? 'i32))
     (check-false (zero-slot-object? 2))
     (check-false (zero-slot-object? Point))
@@ -822,17 +830,17 @@
          (define (id x) x)
          (: zst-poly-probe (→ i32))
          (define (zst-poly-probe)
-           (let*-values ([(b1) (id (put (ann (ebox) (EBox 1))))]
-                         [(eb1) (id (take b1))]
-                         [() (debox eb1)]
+           (let*-values ([(b1) (id (put (ann (ebox) (EBox 1)) (vector)))]
+                         [(eb1 _u) (take b1)]
+                         [(_) (debox (id eb1))]
                          [(bn) (id (put (ebox) (nil)))]
                          [(ebn _n) (take bn)]
-                         [() (debox ebn)]
+                         [(_) (debox ebn)]
                          [(bp) (id (pair-nil-put (ebox) (nil) (nil)))]
                          [(bp _a) (pair-nil-a bp)]
                          [(bp) (pair-nil-set-b bp (nil))]
                          [(ebp _a2 _b2) (pair-nil-take bp)]
-                         [() (debox ebp)]
+                         [(_) (debox ebp)]
                          [(bu) (id (put (ebox) (unit)))])
              (let-values ([(ebu uv) (take bu)])
                (match uv
@@ -860,7 +868,7 @@
        '((struct flag ([active : Boolean] [code : i32]) #:type-name Flag)
          (: keep-word (∀ (t) (→ t t)))
          (define (keep-word x) x)
-         (: dup-copy (∀ ([t : Copy]) (→ t (⊗ t t))))
+         (: dup-copy (∀ ([t : Copy]) (→ t (Values t t))))
          (define (dup-copy x) (values x x))
          (: bool-id (→ Boolean Boolean))
          (define (bool-id b)
@@ -871,7 +879,7 @@
            (let*-values ([(bb) (put (ebox) (bool-id #t))]
                          [(bb p) (peek bb)]
                          [(eb v) (take bb)]
-                         [() (debox eb)]
+                         [(_) (debox eb)]
                          [(f) (flag p 40)]
                          [(act c) (flag->values f)])
              (cond
@@ -971,11 +979,13 @@
   ;; --- Typed Racket–aligned arrows (→ / ->), built-in type aliases, and not/and/or ---
 
   (test-case "Typed Racket–aligned aliases normalize to canonical internal types and interoperate seamlessly"
-    (check-equal? (normalize-stack-type #'Void) '1)
+    (check-equal? (normalize-stack-type #'Void) void-type)
     (check-equal? (normalize-stack-type #'Nothing) '0)
-    (check-equal? (normalize-stack-type #'(Values)) '1)
-    (check-equal? (normalize-stack-type #'(Values i32)) 'i32)
-    (check-equal? (normalize-stack-type #'(Values i32 Boolean)) '(⊗ i32 Boolean))
+    (check-equal? (normalize-stack-type #'1) '(Vector))
+    (check-equal? (normalize-signature #'(→ (Values))) '(→ () (Values)))
+    (check-equal? (normalize-signature #'(→ (Values i32))) '(→ () i32))
+    (check-equal? (normalize-signature #'(→ (Values i32 Boolean))) '(→ () (Values i32 Boolean)))
+    (check-equal? (normalize-stack-type #'(⊗ i32 Boolean)) '(Vector i32 Boolean))
     (check-equal? (normalize-stack-type #'(U)) '0)
     (check-equal? (normalize-stack-type #'(⊎)) '0)
     (check-equal? (normalize-stack-type #'(U i32)) 'i32)
@@ -984,17 +994,17 @@
     (check-equal? (normalize-stack-type #'(⊎ 1 1)) 2)
     (check-equal? (normalize-stack-type #'(U i32 i32)) '(⊕ i32 i32))
     (check-equal? (normalize-stack-type #'(⊎ i32 Boolean)) '(⊕ i32 Boolean))
-    (check-equal? (normalize-stack-type #'(U (U i32 1) i32)) '(⊕ (⊕ i32 1) i32))
+    (check-equal? (normalize-stack-type #'(U (U i32 1) i32)) '(⊕ (⊕ i32 (Vector)) i32))
     (check-equal? (normalize-stack-type #'(Boxof i32)) '(Box i32))
     (check-equal? (normalize-stack-type #'(Empty-Boxof i32)) '(EBox i32))
     (check-equal? (normalize-scheme #'(All (t) (-> t (Boxof t))))
                   (normalize-scheme #'(∀ (t) (→ t (Box t)))))
     (check-equal? (normalize-signature #'(-> (Empty-Boxof Void) Void))
-                  (normalize-signature #'(→ (EBox 1) 1)))
+                  (normalize-signature #'(→ (EBox Void) Void)))
     (check-equal? (normalize-signature #'(-> (U Nothing i32) (Values i32 i32)))
-                  (normalize-signature #'(→ (⊕ 0 i32) (⊗ i32 i32))))
+                  (normalize-signature #'(→ (⊕ 0 i32) (Values i32 i32))))
     (check-equal? (normalize-signature #'(-> (⊎ Nothing i32) (Values i32 i32)))
-                  (normalize-signature #'(→ (⊕ 0 i32) (⊗ i32 i32))))
+                  (normalize-signature #'(→ (⊕ 0 i32) (Values i32 i32))))
 
     (define wat
       (compile-datums

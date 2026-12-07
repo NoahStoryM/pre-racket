@@ -25,14 +25,18 @@
 (: unwrap-niche-unit (→ (⊕ 0 1) i32))
 (define (unwrap-niche-unit s)
   (match/values-at s
-    [(1) 7]))
+    [(1 _) 7]))
 
-;; Zero-slot logical arity contrast: Void (0 args/results) vs Unit (1 arg/result).
+;; Zero-slot logical arity contrast: (Values) (0 results) vs Void (1 value) vs Unit (1 value).
+(: ret-empty (→ (Values)))
+(define (ret-empty) (values))
+
 (: ret-void (→ Void))
-(define (ret-void) (values))
+(define (ret-void) (void))
 
 (: take-void (→ Void i32))
-(define (take-void) 13)
+(define (take-void v)
+  (let-values ([() (void->values v)]) 13))
 
 (: ret-unit (→ Unit))
 (define (ret-unit) (unit))
@@ -52,13 +56,13 @@
 (: niche-zst-demo (→ (Values i32 i32 i32 i32 i32 i32 i32)))
 (define (niche-zst-demo)
   (let*-values ([(v-i32) (unwrap-niche-i32 (values-at 1 42))]
-                [(v-unit) (unwrap-niche-unit (values-at 1))]
+                [(v-unit) (unwrap-niche-unit (values-at 1 (vector)))]
                 ;; (Box (⊕ 0 1)) collapses to a 0-slot ZST box (0 allocator calls).
-                [(bz) (put (ann (ebox) (Empty-Boxof (⊕ 0 1))) (values-at 1))]
-                [(bz-view) (view (bz) (match/values-at (box-ref bz) [(1) 5]))]
+                [(bz) (put (ann (ebox) (Empty-Boxof (⊕ 0 1))) (values-at 1 (vector)))]
+                [(bz-view) (view (bz) (match/values-at (box-ref bz) [(1 _) 5]))]
                 [(ebz vz) (take bz)]
-                [() (debox ebz)]
-                [(v-zst) (i32+ bz-view (match/values-at vz [(1) 6]))]
+                [(_) (debox ebz)]
+                [(v-zst) (i32+ bz-view (match/values-at vz [(1 _) 6]))]
                 ;; (Box (⊕ 0 Point)): 2 payload loads at offset 0/4, no tag or br_table.
                 [(bp) (put (ann (ebox) (Empty-Boxof (⊕ 0 Point))) (values-at 1 (point 10 20)))]
                 [(bp2) (let-values ([(eb pv) (take bp)])
@@ -72,12 +76,13 @@
                 [(bw rs) (wrap-s bw)]
                 [(bw) (wrap-set-y bw 12)]
                 [(ebw ws wy) (wrap-take bw)]
-                [() (debox ebw)]
+                [(_) (debox ebw)]
                 [(v-wrap) (i32+ (match rs [a a]) (i32+ (match ws [b b]) wy))]
-                ;; Void vs Unit logical arities.
-                [() (ret-void)]
+                ;; (Values) vs Void vs Unit logical arities.
+                [() (ret-empty)]
+                [(vd) (ret-void)]
                 [(u) (ret-unit)]
-                [(v-arity) (i32+ (take-void) (take-unit u))]
+                [(v-arity) (i32+ (take-void vd) (take-unit u))]
                 ;; Nested niche sums.
                 [(n0) (sum-nested (values-at 0 (values-at 1 100)))]
                 [(n1) (sum-nested (values-at 1 (values-at 1 (put (ebox) 23))))])

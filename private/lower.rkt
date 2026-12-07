@@ -226,15 +226,16 @@
          [(or `(const ,_) `(bool ,_) `(var ,_)) #t]
          [`(ann ,v ,_) (expr-pure-memory? v)]
          [`(values ,args) (andmap expr-pure-memory? args)]
-         [`(values-at ,_ ,args) (andmap expr-pure-memory? args)]
+         [`(vector ,args) (andmap expr-pure-memory? args)]
+         [`(vector->values ,arg) (expr-pure-memory? arg)]
+         [`(values-at ,_ ,arg) (expr-pure-memory? arg)]
          [`(let-values ,_ ,rhs ,body)
           (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
          [`(if ,test ,yes ,no)
           (and (expr-pure-memory? test) (expr-pure-memory? yes) (expr-pure-memory? no))]
          [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
           (and (andmap expr-pure-memory? args)
-               (or (eq? callee 'void)
-                   (and (assq callee scalar-ops) #t)
+               (or (and (assq callee scalar-ops) #t)
                    (match (hash-ref operations callee #f)
                      [(nominal-operation _ action _ _ _ _ _) (memq action '(pack unpack))]
                      [_ #f])))]
@@ -261,10 +262,12 @@
       (match (expression-form e)
         [`(var ,b) (eq? b target)]
         [`(ann ,inner ,_) (walk inner)]
+        [`(vector->values ,inner) (walk inner)]
         [`(view ,frozen-pairs ,body)
          (or (ormap (λ (p) (eq? (cdr p) target)) frozen-pairs)
              (walk body))]
-        [(or `(values ,args) `(values-at ,_ ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
+        [`(values-at ,_ ,arg) (walk arg)]
+        [(or `(values ,args) `(vector ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
          (ormap walk args)]
         [`(let-values ,_ ,rhs ,body)
          (or (walk rhs) (walk body))]
@@ -323,18 +326,13 @@
        (define result (if dead-result? '() (result-clause expr-types type-names)))
        (define (lower-arm arm arm-type)
          (match-define (variant-arm _ binders body _) arm)
-         (define field-types (unpack-channel-type arm-type))
-         (define arm-slot-count
-           (for/sum ([ft (in-list field-types)]) (type-slots ft type-names)))
+         (define arm-slot-count (type-slots arm-type type-names))
          (define arm-payload-locals (new-locals! arm-slot-count))
          (define arm-loads
            (append*
             (for/list ([loc (in-list arm-payload-locals)] [i (in-naturals 1)])
               `((local.get ,ptr-local) ,(memory-instruction 'i32.load (* 4 i)) (local.set ,loc)))))
-         (define groups (slice-locals arm-payload-locals field-types))
-         (define arm-env
-           (for/fold ([e base-env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-             (bind-pattern-locals pat group ft e)))
+         (define arm-env (bind-pattern-locals (car binders) arm-payload-locals arm-type base-env))
          (append arm-loads (lower body arm-env arm-facts)))
        (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
        (define dispatched
@@ -403,23 +401,25 @@
         0
         (for/sum ([t (in-list ts)]) (type-slots t type-names))))
 
-  ;; Flatten pure structural wrappers (ann, values, struct pack) into per-slot
-  ;; var references or arbitrary expressions while preserving exact left-to-right
-  ;; evaluation order of all non-var and 0-slot side-effecting expressions.
+  ;; Flatten pure structural wrappers (ann, values, vector, vector->values, struct pack)
+  ;; into per-slot var references or arbitrary expressions while preserving exact
+  ;; left-to-right evaluation order of all non-var and 0-slot side-effecting expressions.
   (define (flatten-slot-items es env)
     (append-map
      (λ (e)
        (match (expression-form e)
          [`(ann ,inner ,_) (flatten-slot-items (list inner) env)]
          [`(values ,inner-args) (flatten-slot-items inner-args env)]
-         [`(values-at ,tag ,inner-args)
+         [`(vector ,inner-args) (flatten-slot-items inner-args env)]
+         [`(vector->values ,inner) (flatten-slot-items (list inner) env)]
+         [`(values-at ,tag ,inner-arg)
           #:when (match (hash-ref results e)
                    [`(,target)
                     (match (single-inhabited-sum-arm target)
                       [(cons inhabited-tag _) (= tag inhabited-tag)]
                       [_ #f])]
                    [_ #f])
-          (flatten-slot-items inner-args env)]
+          (flatten-slot-items (list inner-arg) env)]
          [`(var ,binder)
           (map (λ (loc) (cons 'var loc)) (hash-ref env binder))]
          [(or `(call ,c ,inner-args) `(inst-call ,c ,_ ,inner-args))
@@ -535,8 +535,14 @@
       [`(values ,args)
        (define-values (code _) (lower-operands args env facts))
        code]
-      [`(values-at ,tag ,args)
-       (define-values (arg-code dead?) (lower-operands args env facts))
+      [`(vector ,args)
+       (define-values (code _) (lower-operands args env facts))
+       code]
+      [`(vector->values ,arg)
+       (lower arg env facts)]
+      [`(values-at ,tag ,arg)
+       (define arg-code (lower arg env facts))
+       (define dead? (dead-expr? arg))
        (cond
          [dead? arg-code]
          [else
@@ -553,7 +559,7 @@
                 (define pad (- total-payload arm-slots))
                 `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))])]
             [`(,(? exact-nonnegative-integer?))
-             `((i32.const ,tag))]
+             `(,@arg-code (i32.const ,tag))]
             [_ arg-code])])]
       [`(let-values ,bindings ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
@@ -702,21 +708,14 @@
          [(not arm) `(,@scrutinee-code (unreachable))]
          [else
           (match-define (variant-arm _ binders body _) arm)
-          (define field-types (unpack-channel-type inhabited-arm-type))
           (cond
             [single-var-fast?
              (define payload-locals (hash-ref env scrutinee-var))
-             (define groups (slice-locals payload-locals field-types))
-             (define arm-env
-               (for/fold ([e env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-                 (bind-pattern-locals pat group ft e)))
+             (define arm-env (bind-pattern-locals (car binders) payload-locals inhabited-arm-type env))
              (lower body arm-env arm-facts)]
             [else
              (define payload-locals (new-locals! (type-slots inhabited-arm-type type-names)))
-             (define groups (slice-locals payload-locals field-types))
-             (define arm-env
-               (for/fold ([e env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-                 (bind-pattern-locals pat group ft e)))
+             (define arm-env (bind-pattern-locals (car binders) payload-locals inhabited-arm-type env))
              (append scrutinee-code (local-sets payload-locals) (lower body arm-env arm-facts))])])]
       [tagged-sum-info
        => (λ (sum-info)
@@ -744,11 +743,8 @@
             (define result (if dead-result? '() (result-clause expr-types type-names)))
             (define (lower-arm arm arm-type)
               (match-define (variant-arm _ binders body _) arm)
-              (define field-types (unpack-channel-type arm-type))
-              (define groups (slice-locals payload-locals field-types))
-              (define arm-env
-                (for/fold ([env env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-                  (bind-pattern-locals pat group ft env)))
+              (define arm-locals (take payload-locals (type-slots arm-type type-names)))
+              (define arm-env (bind-pattern-locals (car binders) arm-locals arm-type env))
               (lower body arm-env arm-facts))
             (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
             (define dispatched
@@ -757,7 +753,7 @@
                 (define label (hash-ref label-by-tag tag))
                 (define arm (hash-ref arm-by-tag tag))
                 `((block ,label ,@body)
-                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '1))
+                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '(Vector)))
                   (br ,done-label))))
             `(,@scrutinee-code
               ,@(local-sets (cons tag-local payload-locals))
@@ -1093,7 +1089,6 @@
          [(ebox)
           (define size (ebox-size expr))
           (if (zero? size) '((i32.const 1)) (list (allocator-call 'alloc size)))]
-         [(void) '()]
          [(debox)
           (define size (ebox-size (car args)))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]

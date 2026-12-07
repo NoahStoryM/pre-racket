@@ -226,13 +226,15 @@
          [_ (syntax-property (datum->syntax type-stx (syntax-e type-stx) site)
                              unbound-prov-key #t)])]
       [else type-stx]))
+  ;; Multi-expression bodies require Void intermediate expressions in PR 1 (erased via void->values).
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
        (datum->syntax first
-                      (list #'let-values (list (list '() (walk first ctx call)))
+                      (list #'let-values
+                            (list (list '() (datum->syntax first (list #'void->values (walk first ctx call)) site)))
                             (walk-body rest ctx call))
                       site)]))
   (define (expand-pattern-arm pats-raw bodies ctx call)
@@ -292,7 +294,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
+            #:datum-literals (let-values values vector vector->values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
                                begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
@@ -320,6 +322,15 @@
                                       site)])]
             [(values arg ...)
              (rebuild (cons #'values (map sub (syntax->list #'(arg ...)))))]
+            [(vector arg ...)
+             (rebuild (cons #'vector (map sub (syntax->list #'(arg ...)))))]
+            [(vector->values arg)
+             (rebuild (list #'vector->values (sub #'arg)))]
+            [(vector->values arg ...)
+             (raise-syntax-error 'pre-racket
+                                 (format "vector->values: expected 1 argument(s), got ~a"
+                                         (length (syntax->list #'(arg ...))))
+                                 site)]
             [(if test yes no)
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
@@ -356,15 +367,15 @@
              (raise-syntax-error 'pre-racket "inst-at is only allowed in call-head position" site)]
             [(values-at parts ...)
              (syntax-parse #'(parts ...)
-               [(k arg ...)
+               [(k arg)
                 (define tag (syntax-e #'k))
                 (unless (exact-nonnegative-integer? tag)
                   (raise-syntax-error 'pre-racket "values-at requires a non-negative integer literal tag"
                                       (or (syntax-property #'k source-key) call #'k)))
-                (rebuild (list* #'values-at
-                                (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
-                                (map sub (syntax->list #'(arg ...)))))]
-               [_ (raise-syntax-error 'pre-racket "expected (values-at k expr ...)" site)])]
+                (rebuild (list #'values-at
+                               (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
+                               (sub #'arg)))]
+               [_ (raise-syntax-error 'pre-racket "expected (values-at k expr)" site)])]
             [(match/values parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
@@ -397,7 +408,7 @@
                   (for/list ([arm (in-list (syntax->list #'(arm ...)))])
                     (define arm-site (or (syntax-property arm source-key) call arm))
                     (syntax-parse arm
-                      [((k field ...) body ...)
+                      [((k field) body ...)
                        (define tag (syntax-e #'k))
                        (unless (exact-nonnegative-integer? tag)
                          (raise-syntax-error 'pre-racket "match/values-at tag must be a non-negative integer literal"
@@ -406,17 +417,21 @@
                        (when (null? bodies)
                          (raise-syntax-error 'pre-racket "match/values-at branch requires at least one body expression" arm-site))
                        (define-values (pats* body*)
-                         (expand-pattern-arm (syntax->list #'(field ...)) bodies ctx call))
+                         (expand-pattern-arm (list #'field) bodies ctx call))
                        (define k* (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k)))
                        (datum->syntax arm
                                       (list (datum->syntax #'k (cons k* pats*) arm-site) body*)
                                       arm-site)]
+                      [((k _ ...) body ...)
+                       #:when (not (exact-nonnegative-integer? (syntax-e #'k)))
+                       (raise-syntax-error 'pre-racket "match/values-at tag must be a non-negative integer literal"
+                                           (or (syntax-property #'k source-key) call #'k))]
                       [(pattern body ...)
-                       (raise-syntax-error 'pre-racket "expected (tag field ...)"
+                       (raise-syntax-error 'pre-racket "expected (tag pattern)"
                                            (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'pre-racket "expected [(tag field ...) body ...+]" arm-site)])))
+                      [_ (raise-syntax-error 'pre-racket "expected [(tag pattern) body ...+]" arm-site)])))
                 (rebuild (list* #'match/values-at scrutinee* arms*))]
-               [_ (raise-syntax-error 'pre-racket "expected (match/values-at expr [(tag field ...) body ...+] ...)"
+               [_ (raise-syntax-error 'pre-racket "expected (match/values-at expr [(tag pattern) body ...+] ...)"
                                       site)])]
             [(_ arg ...)
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]

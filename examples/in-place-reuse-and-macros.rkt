@@ -75,7 +75,7 @@
 (define (reuse-demo)
   (let*-values ([(b) (roundtrip (put (ann (ebox) (Empty-Boxof i32)) 73))]
                 [(eb v) (take b)]
-                [() (debox eb)]
+                [(_) (debox eb)]
                 [(xs) (mk-cons 1 (mk-cons 2 (mk-cons 3 (mk-nil))))]
                 [(rev-digits) (fold-digits (rev-onto xs (mk-nil)) 0)]
                 [(q) (put (ann (ebox) (Empty-Boxof (⊕ Empty Quad)))

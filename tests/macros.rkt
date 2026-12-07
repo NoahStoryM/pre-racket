@@ -252,11 +252,11 @@ SOURCE
     [(_ expr fallback)
      (match/values-at expr
        [(0 v) v]
-       [(1) fallback])]))
+       [(1 _) fallback])]))
 
 (: test-macros (→ i32 i32))
 (define (test-macros v)
-  (let ([s (ann (values-at 1) (⊕ i32 1))])
+  (let ([s (ann (values-at 1 (vector)) (⊕ i32 1))])
     (unwrap-or s (i32+ v 1))))
 
 (: test-absurd (→ (⊕ 0 i32) i32))
@@ -285,7 +285,7 @@ SOURCE
                 [(b) (put eb (values-at 0 42))]
                 [(eb2 s) (take b)])
     (debox eb2)
-    (match/values-at s [(0 n) n] [(1) 0])))
+    (match/values-at s [(0 n) n] [(1 _) 0])))
 SOURCE
        ))
     (check-regexp-match #rx"probe" wat)
@@ -438,7 +438,7 @@ SOURCE
   (syntax-rules ()
     [(_ bp x-id body)
      (match-let*-values ([(eb (point x-id tmp)) (take bp)]
-                         [() (debox eb)])
+                         [(_) (debox eb)])
        (i32+ body tmp))]))
 
 (define-syntax shift-point-sum
@@ -518,7 +518,7 @@ SOURCE
 (define-syntax-rule (add-with-box x body)
   (let ([tmp (put (ebox) x)])
     (match-let*-values ([(eb v) (take tmp)]
-                        [() (debox eb)])
+                        [(_) (debox eb)])
       (i32+ v (double-it body)))))
 
 (define-syntax-rule (double-it y)
@@ -586,7 +586,7 @@ SOURCE
 SOURCE
         )))
     (check-exn
-     #rx"cannot redefine a primitive"
+     #rx"function name conflicts with a nominal operation"
      (λ ()
        (compile-pre-racket-source
         #<<SOURCE

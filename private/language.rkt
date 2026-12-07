@@ -24,7 +24,7 @@
    (syntax-rules ()
      [(_ e) e]
      [(_ e1 e2 ...)
-      (let-values ([() e1]) (begin e2 ...))])))
+      (let-values ([() (void->values e1)]) (begin e2 ...))])))
 
 (define-syntax let
   (pre-racket-rule
