@@ -572,4 +572,62 @@ SOURCE
 SOURCE
       )
     (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Nat variable \\+" (exn-message e))))
-               (λ () (compile-pre-racket-checked (read-forms plus-binder-free-src))))))
+               (λ () (compile-pre-racket-checked (read-forms plus-binder-free-src)))))
+
+  ;; =========================================================================
+  ;; Category 6: Scoped Nat Inference (No Branch-Local Leak) & Dead Negative Index
+  ;; =========================================================================
+  (test-case "branch-local Nat evidence cannot leak to outer nat-unknown, while guarded inner inference works"
+    ;; Negative 1: outer `seed` before `(if (s32> k 0) ...)` must NOT solve m = n - 1 from then-branch
+    (check-rejects '((define-type Positive (Refine [z : i32] (> z 0)))
+                     (: seed (All ([m : Nat])
+                               (-> (Values (EBox (Vectorof i32 (+ m 1) 0))
+                                           (Refine [z : i32] (or (>= m 0) (> z 0)))))))
+                     (define (seed) (values (ebox) 0))
+                     (: bad (All ([n : Nat]) (-> (Refine [k : i32] (= k n)) Positive)))
+                     (define (bad k)
+                       (let-values ([(b x) (seed)])
+                         (if (s32> k 0)
+                             (begin (debox (ann b (EBox (Vectorof i32 n 0)))) 1)
+                             (begin (debox b) (ann x Positive)))))
+                     (: probe (-> i32))
+                     (define (probe) ((inst-at bad 0 0) 0)))
+                   #rx"Nat index mismatch|cannot be proved non-negative|refinement failed")
+    ;; Negative 2: outer `seed` before literal-false untaken arm + coercion after join must NOT leak
+    (check-rejects '((define-type Positive (Refine [z : i32] (> z 0)))
+                     (: seed (All ([m : Nat])
+                               (-> (Values (EBox (Vectorof i32 (+ m 1) 0))
+                                           (Refine [z : i32] (or (>= m 0) (> z 0)))))))
+                     (define (seed) (values (ebox) 0))
+                     (: bad-dead (All ([n : Nat]) (-> (Refine [k : i32] (= k n)) Positive)))
+                     (define (bad-dead k)
+                       (let*-values ([(b x) (seed)])
+                         (if #f
+                             (debox (ann b (EBox (Vectorof i32 n 0))))
+                             (debox b))
+                         (ann x Positive)))
+                     (: probe (-> i32))
+                     (define (probe) ((inst-at bad-dead 0 0) 0)))
+                   #rx"refinement failed|cannot infer Nat|Nat index mismatch")
+    ;; Positive: predecessor inferred wholly inside its guard `(if (s32> k 0) ...)` is valid
+    (define inner-ok
+      (compile-datums-checked
+       '((: seed (All ([m : Nat])
+                   (-> (Values (EBox (Vectorof i32 (+ m 1) 0))
+                               (Refine [z : i32] (or (>= m 0) (> z 0)))))))
+         (define (seed) (values (ebox) 0))
+         (: good (All ([n : Nat]) (-> (Refine [k : i32] (= k n)) i32)))
+         (define (good k)
+           (if (s32> k 0)
+               (let*-values ([(b x) (seed)])
+                 (debox (ann b (EBox (Vectorof i32 n 0))))
+                 (i32+ x 1))
+               0))
+         (: probe (-> i32))
+         (define (probe) (i32+ ((inst-at good 0 2) 2) ((inst-at good 0 0) 0))))))
+    (check-equal? (eval-pre-racket-export inner-ok 'probe) (eval-ok '(1)))
+    (check-not-exn (λ () (lower-to-wasm inner-ok)))
+    ;; Live negative control for constant negative index on vector-ref
+    (check-rejects '((: read-bad (-> (View (Vectorof i32 1 0)) i32))
+                     (define (read-bad v) (vector-ref v -1)))
+                   #rx"refinement failed")))
