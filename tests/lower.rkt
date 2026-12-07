@@ -432,4 +432,81 @@
       (check-false (regexp-match? #rx"i32[.]load offset=8" body-str)))
 
     (check-equal? (length (wasm-func-params (func-by-id mod '$f7))) 2)
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f8))) 2)))
+    (check-equal? (length (wasm-func-params (func-by-id mod '$f8))) 2))
+  (test-case "Headerless Vectorof lowering: zero bounds checks, zero header loads, zero stores on vector-ref, zero alloc for ZST/cap=0"
+    (define (count-ops instrs op)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(,head ,_ ...) #:when (eq? head op) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...)) (+ (count-ops t op) (count-ops e op))]
+          [`(if ,_ ... (then ,t ...)) (count-ops t op)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(block ,_ ,body ...) (count-ops body op)]
+          [_ 0])))
+    (define (count-allocator-calls instrs rx)
+      (for/sum ([ins (in-list instrs)])
+        (match ins
+          [`(call ,target) #:when (regexp-match? rx (symbol->string target)) 1]
+          [`(if ,_ ... (then ,t ...) (else ,e ...))
+           (+ (count-allocator-calls t rx) (count-allocator-calls e rx))]
+          [`(if ,_ ... (then ,t ...)) (count-allocator-calls t rx)]
+          [`(block ,_ (result ,_ ...) ,body ...) (count-allocator-calls body rx)]
+          [`(block ,_ ,body ...) (count-allocator-calls body rx)]
+          [_ 0])))
+    (define (func-body-by-id mod id)
+      (wasm-func-body
+       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod))))
+
+    (define mod
+      (compile-datums-wasm
+       '((: dyn-ref (∀ ([f : Nat] [e : Nat])
+                       (→ (View (Vectorof i32 f e))
+                          (Refine [i : i32] (and (>= i 0) (< i f)))
+                          i32)))
+         (define (dyn-ref v i) (vector-ref v i))
+
+         (: const-ref (→ (View (Vectorof i32 4 0)) i32))
+         (define (const-ref v) (vector-ref v 2))
+
+         (: headerless-alloc (→ i32))
+         (define (headerless-alloc)
+           (let ([v (ann (empty-vector) (Empty-Vectorof i32 4))])
+             (begin (drop-empty-vector v) 0)))
+
+         (: zst-and-zero-cap (→ i32))
+         (define (zst-and-zero-cap)
+           (let* ([v0 (ann (empty-vector) (Empty-Vectorof Void 2147483647))]
+                  [v1 (vector-push v0 0)]
+                  [v2 (vector-pop v1 1)]
+                  [vz (ann (empty-vector) (Empty-Vectorof i32 0))])
+             (begin
+               (drop-empty-vector v2)
+               (drop-empty-vector vz)
+               1))))))
+
+    ;; $f0: dynamic vector-ref -> 1 load, 0 stores, 0 branches
+    (define f0 (func-body-by-id mod '$f0))
+    (check-equal? (count-ops f0 'i32.load) 1)
+    (check-equal? (count-ops f0 'i32.store) 0)
+    (check-equal? (count-ops f0 'if) 0)
+    (check-equal? (count-ops f0 'br_if) 0)
+    (check-equal? (count-ops f0 'br_table) 0)
+
+    ;; $f1: constant vector-ref at index 2 -> 1 load with offset=8, 0 mul/add/store/branches
+    (define f1 (func-body-by-id mod '$f1))
+    (check-equal? (count-ops f1 'i32.load) 1)
+    (check-equal? (count-ops f1 'i32.mul) 0)
+    (check-equal? (count-ops f1 'i32.add) 0)
+    (check-equal? (count-ops f1 'i32.store) 0)
+    (check-regexp-match #rx"i32[.]load offset=8" (format "~s" f1))
+
+    ;; $f2: headerless 4 x i32 = 16 bytes -> $alloc-16 and $free-16
+    (define f2 (func-body-by-id mod '$f2))
+    (check-equal? (count-allocator-calls f2 #rx"^[$]alloc-16$") 1)
+    (check-equal? (count-allocator-calls f2 #rx"^[$]free-16$") 1)
+
+    ;; $f3: ZST + cap=0 -> 0 allocator calls, 0 loads, 0 stores
+    (define f3 (func-body-by-id mod '$f3))
+    (check-equal? (count-allocator-calls f3 #rx"^[$](alloc|free)-") 0)
+    (check-equal? (count-ops f3 'i32.load) 0)
+    (check-equal? (count-ops f3 'i32.store) 0)))
