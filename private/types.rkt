@@ -2,7 +2,7 @@
 
 (require racket/list racket/match)
 
-(provide normalize-type normalize-stack-type normalize-inst-type normalize-signature normalize-scheme
+(provide normalize-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-signature normalize-scheme
          normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
          scheme-parts signature-parts substitute-type substitute-nat-expr instantiate-signature
@@ -919,6 +919,9 @@
 
 (define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (normalize-inst-datum (syntax->datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source))
+
+(define (normalize-nat-arg source [bindings '()])
+  (normalize-nat-datum (syntax->datum source) (bindings->nat-env bindings) source))
 
 (define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (define type-env (bindings->type-env bindings))

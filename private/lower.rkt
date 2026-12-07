@@ -139,7 +139,7 @@
 (define (lower-to-wasm checked)
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
-  (match-define (checked-module definitions operations results dead resolved-matches) checked)
+  (match-define (checked-module definitions operations results dead resolved-matches vector-sizes) checked)
   (define names
     (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
       (values (definition-name def) (string->symbol (format "$f~a" index)))))
@@ -149,7 +149,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations results dead resolved-matches allocator-call)))
+      (lower-function def names operations results dead resolved-matches vector-sizes allocator-call)))
   ;; Automatic Wasm host exports are restricted to monomorphic scalar (i32) signatures.
   ;; Export names are stored as raw Racket strings; WAT serialization handles escaping.
   (define exports
@@ -166,7 +166,7 @@
   (define all-functions (append bucket-funcs functions))
   (wasm-module (wasm-memory 1 1) all-globals all-functions exports))
 
-(define (lower-function def names operations results dead resolved-matches allocator-call)
+(define (lower-function def names operations results dead resolved-matches vector-sizes allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names
@@ -882,8 +882,9 @@
   (define (vector-total-size expr)
     (define-values (elem f e) (vector-expr-info expr))
     (define cap (lin-constant? (lin-add f e)))
-    (define stride (layout-size (type-layout elem type-names)))
-    (* cap stride))
+    (if cap
+        (* cap (layout-size (type-layout elem type-names)))
+        0))
 
   (define (expr-const-i32 expr)
     (match (expression-form (unwrap-ann expr))
@@ -1031,10 +1032,10 @@
           (define size (ebox-size (car args)))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
          [(empty-vector)
-          (define size (vector-total-size expr))
+          (define size (hash-ref vector-sizes expr (λ () (vector-total-size expr))))
           (if (zero? size) '((i32.const 1)) (list (allocator-call 'alloc size)))]
          [(drop-empty-vector)
-          (define size (vector-total-size (car args)))
+          (define size (hash-ref vector-sizes expr (λ () (vector-total-size (car args)))))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
          [(take peek) (take-slots (slot-offsets (box-payload (car args))))]
          [(box-ref) (box-ref-slots (slot-offsets (view-box-payload (car args))))]
