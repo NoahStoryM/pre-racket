@@ -95,7 +95,15 @@
   (for/list ([pair (in-list pairs)])
     (cons (car pair) (normalize-outcome (cdr pair)))))
 
-(define (run-wasm-exports wat2wasm wasm-validate wasm-interp mod)
+(define (wasm-interp-supports-run-export? wasm-interp)
+  (define out (open-output-string))
+  (parameterize ([current-output-port out] [current-error-port out])
+    (system* wasm-interp "--help"))
+  (regexp-match? #rx"--run-export" (get-output-string out)))
+
+(define (run-wasm-exports wat2wasm wasm-validate wasm-interp mod
+                          #:use-run-export? [use-run-export?
+                                             (wasm-interp-supports-run-export? wasm-interp)])
   (define func-by
     (for/hasheq ([fn (in-list (wasm-module-functions mod))])
       (values (wasm-func-id fn) fn)))
@@ -113,13 +121,31 @@
       (display-to-file (wasm-module->wat mod) text-path)
       (run-tool wat2wasm text-path "-o" binary-path)
       (when wasm-validate (run-tool wasm-validate binary-path))
-      (for/list ([exp (in-list zero-arg-exports)])
-        (define name (wasm-export-name exp))
-        (define output (run-tool wasm-interp "-V" "200000" "-r" name binary-path))
-        (define lines (filter non-empty-string? (string-split output "\n")))
-        (unless (= (length lines) 1)
-          (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
-        (parse-wabt-line name (car lines))))
+      (cond
+        [use-run-export?
+         (for/list ([exp (in-list zero-arg-exports)])
+           (define name (wasm-export-name exp))
+           (define output (run-tool wasm-interp "-V" "200000" "-r" name binary-path))
+           (define lines (filter non-empty-string? (string-split output "\n")))
+           (unless (= (length lines) 1)
+             (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
+           (parse-wabt-line name (car lines)))]
+        [else
+         ;; Fallback for older WABT (e.g. 1.0.32) lacking --run-export:
+         ;; emit a single-export module per export to preserve fresh instances.
+         (match-define (wasm-module mem globs funcs _exps) mod)
+         (for/list ([exp (in-list zero-arg-exports)] [idx (in-naturals)])
+           (define name (wasm-export-name exp))
+           (define single-wat (build-path dir (format "single-~a.wat" idx)))
+           (define single-wasm (build-path dir (format "single-~a.wasm" idx)))
+           (display-to-file (wasm-module->wat (wasm-module mem globs funcs (list exp))) single-wat)
+           (run-tool wat2wasm single-wat "-o" single-wasm)
+           (when wasm-validate (run-tool wasm-validate single-wasm))
+           (define output (run-tool wasm-interp "-V" "200000" "--run-all-exports" single-wasm))
+           (define lines (filter non-empty-string? (string-split output "\n")))
+           (unless (= (length lines) 1)
+             (fail-check (format "expected 1 output line for export ~a, got: ~s" name lines)))
+           (parse-wabt-line name (car lines)))]))
     (λ () (delete-directory/files dir))))
 
 (define tail-and-nontail-forms
@@ -260,6 +286,70 @@
                 (fact 6)
                 (is-even 12))))))
 
+;; Direct IR regression: trailing block with smaller result arity than the enclosing function.
+;; f(n) -> (i32, i32) pushes n, then enters (block $done (result i32)) where (call $f) (br $done)
+;; drops $f's first result and keeps the outer caller's n as the first result.
+(define partial-result-block-ir-mod
+  (wasm-module
+   (wasm-memory 1 1)
+   '()
+   (list
+    (wasm-func '$f
+               '([$n i32])
+               '(i32 i32)
+               '()
+               '((local.get $n)
+                 (block $done (result i32)
+                   (local.get $n)
+                   (i32.eqz)
+                   (if (then (i32.const 42) (br $done)))
+                   (local.get $n)
+                   (i32.const 1)
+                   (i32.sub)
+                   (call $f)
+                   (br $done))))
+    (wasm-func '$probe
+               '()
+               '(i32 i32)
+               '()
+               '((i32.const 3) (call $f))))
+   (list (wasm-export "probe" 'func '$probe))))
+
+;; Direct IR regression: non-parameter local read before assignment relies on Wasm's
+;; zero-initialization on entry and must be reset on the tail-loop backedge.
+(define uninit-local-ir-mod
+  (wasm-module
+   (wasm-memory 1 1)
+   '()
+   (list
+    (wasm-func '$g
+               '([$n i32])
+               '(i32)
+               '([$scratch i32])
+               '((local.get $n)
+                 (i32.eqz)
+                 (if (result i32)
+                     (then (local.get $scratch))
+                     (else
+                      (local.get $n)
+                      (local.set $scratch)
+                      (local.get $n)
+                      (i32.const 1)
+                      (i32.sub)
+                      (call $g)))))
+    (wasm-func '$probe3
+               '()
+               '(i32)
+               '()
+               '((i32.const 3) (call $g)))
+    (wasm-func '$probe20000
+               '()
+               '(i32)
+               '()
+               '((i32.const 20000) (call $g))))
+   (list (wasm-export "probe3" 'func '$probe3)
+         (wasm-export "probe20000" 'func '$probe20000))))
+
 (module+ test
   (test-case "Pass 1 (Issue #46): self-tail-recursion lowers to Wasm MVP loop + br while preserving non-tail and mutual calls"
     (check-exn exn:fail:contract? (λ () (optimize-wasm-module 'not-a-wasm-module)))
@@ -299,7 +389,7 @@
     (check-equal? (count-loops (wasm-func-body (func-by-id opt-mod '$f7))) 0)
     (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$f7)) '$f6) 1)
 
-    ;; Direct IR soundness check: (call $f0) followed by (unreachable) is NOT tail
+    ;; Direct IR soundness check 1: (call $f0) followed by (unreachable) is NOT tail
     ;; (if $f0 returns Void, the unreachable trap must still execute).
     (define trap-after-call-mod
       (wasm-module (wasm-memory 1 1)
@@ -311,6 +401,20 @@
                                                 (unreachable))))))
                    '()))
     (check-equal? (optimize-wasm-module trap-after-call-mod) trap-after-call-mod)
+
+    ;; Direct IR soundness check 2: trailing block with smaller result arity than function
+    ;; is NOT tail-forwarding, so (call $f) (br $done) must stay a real call.
+    (define partial-opt (optimize-wasm-module partial-result-block-ir-mod))
+    (check-equal? partial-opt partial-result-block-ir-mod)
+    (check-equal? (count-loops (wasm-func-body (func-by-id partial-opt '$f))) 0)
+    (check-equal? (count-calls-to (wasm-func-body (func-by-id partial-opt '$f)) '$f) 1)
+
+    ;; Direct IR soundness check 3: non-parameter local read before assignment is reset to 0
+    ;; on the tail-loop backedge.
+    (define uninit-opt (optimize-wasm-module uninit-local-ir-mod))
+    (define g-body (wasm-func-body (func-by-id uninit-opt '$g)))
+    (check-equal? (count-loops g-body) 1)
+    (check-equal? (count-calls-to g-body '$g) 0)
 
     ;; $f8 diverge: (→ Nothing) -> 0 results, exact body ((loop $tail (br $tail))).
     (define diverge-fn (func-by-id opt-mod '$f8))
@@ -337,7 +441,31 @@
            (run-tool wasm-validate wasm-path))
          (λ () (delete-directory/files dir))))
 
-     (test-case "Pass 1 (Issue #46): deep self-tail-recursion (N = 20000) completes in constant stack space under WABT"
+     (test-case "Pass 1 (Issue #46): IR soundness regressions preserve exact WABT semantics (partial-result block and uninit local reset)"
+       ;; Partial-result trailing block: f(3) must return (3, 42) both before and after opt.
+       (define partial-unopt-res
+         (run-wasm-exports wat2wasm wasm-validate wasm-interp partial-result-block-ir-mod))
+       (define partial-opt-res
+         (run-wasm-exports wat2wasm wasm-validate wasm-interp
+                           (optimize-wasm-module partial-result-block-ir-mod)))
+       (check-equal? partial-unopt-res `(("probe" . ,(eval-ok '(3 42)))))
+       (check-equal? partial-opt-res partial-unopt-res)
+
+       ;; Uninitialized non-parameter local: g(3) must return 0 both before and after opt,
+       ;; and g(20000) must complete with 0 in constant stack space after opt.
+       (define uninit-opt-mod (optimize-wasm-module uninit-local-ir-mod))
+       (define probe3-only-unopt
+         (wasm-module (wasm-module-memory uninit-local-ir-mod)
+                      (wasm-module-globals uninit-local-ir-mod)
+                      (wasm-module-functions uninit-local-ir-mod)
+                      (list (wasm-export "probe3" 'func '$probe3))))
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp probe3-only-unopt)
+                     `(("probe3" . ,(eval-ok '(0)))))
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp uninit-opt-mod)
+                     `(("probe3" . ,(eval-ok '(0)))
+                       ("probe20000" . ,(eval-ok '(0))))))
+
+     (test-case "Pass 1 (Issue #46): deep self-tail-recursion (N = 20000) completes in constant stack space under WABT (including single-export fallback)"
        (define deep-checked
          (compile-datums-checked
           '((: sum-to (→ i32 i32 i32))
@@ -349,6 +477,10 @@
             (define (sum-20000) (sum-to 20000 0)))))
        (define deep-mod (lower-to-wasm deep-checked #:opt? #t))
        (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp deep-mod)
+                     `(("sum-20000" . ,(eval-ok '(200010000)))))
+       ;; Verify older-WABT (--run-all-exports) single-export fallback path as well.
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp deep-mod
+                                       #:use-run-export? #f)
                      `(("sum-20000" . ,(eval-ok '(200010000))))))
 
      (test-case "Pass 1 (Issue #46): A ↔ C (opt=#t) ↔ C (opt=#f) differential agreement on tail-recursive fixtures"
