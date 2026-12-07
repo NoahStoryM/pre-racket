@@ -10,7 +10,7 @@
          (struct-out lin-expr)
          lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant? lin-subst lin-eval lin-expr->datum
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
-         current-pre-racket-tier current-refine-var-scope reserved-forms reserved-name?
+         current-pre-racket-tier current-refine-var-scope unbound-nat-key reserved-forms reserved-name?
          (struct-out refine-self) (struct-out refine-var) (struct-out refine-nat) (struct-out refine-idx)
          refine-type? refine-alpha-equal? refine-pred-bindings
          vector-type?
@@ -126,6 +126,26 @@
 
 (define current-pre-racket-tier (make-parameter 'main))
 (define current-refine-var-scope (make-parameter #f))
+(define unbound-nat-key 'pre-racket-unbound-nat)
+(struct unbound-nat-id (name) #:transparent)
+
+;; Convert type/index syntax to datum while preserving lexical Nat hygiene markers
+;; so normalization can reject macro-introduced free Nat identifiers in Nat positions
+;; while still resolving same-spelled type aliases/nominals in Type positions.
+(define (stx->type-datum stx)
+  (cond
+    [(and (identifier? stx) (syntax-property stx unbound-nat-key))
+     (unbound-nat-id (syntax-e stx))]
+    [(syntax? stx)
+     (define d (syntax-e stx))
+     (if (pair? d)
+         (let loop ([p d])
+           (cond
+             [(pair? p) (cons (stx->type-datum (car p)) (loop (cdr p)))]
+             [(null? p) '()]
+             [else (stx->type-datum p)]))
+         d)]
+    [else stx]))
 
 ;; Reference to an immutable in-scope local variable inside a Refine predicate.
 ;; key is the AST binding struct (compared by eq?/equal?); name is for printing.
@@ -658,6 +678,10 @@
      (raise-syntax-error 'pre-racket
                          (format "Nat index expression cannot be negative: ~a" n)
                          source)]
+    [(unbound-nat-id s)
+     (raise-syntax-error 'pre-racket
+                         (format "Nat index expression: unbound Nat variable ~a" s)
+                         source)]
     [(? symbol? s)
      (hash-ref nat-env s
                (λ ()
@@ -750,6 +774,10 @@
                               source))))
     (cons head args))
   (match datum
+    [(unbound-nat-id name)
+     (normalize name)]
+    [`(,(unbound-nat-id name) ,args ...)
+     (normalize (cons name args))]
     ['i32 'i32]
     ['Boolean 'Boolean]
     [`(Refine ,binder-spec ,pred-datum)
@@ -809,6 +837,10 @@
   (define (norm d [te type-env] [ne nat-env] [act active])
     (normalize-channel-datum d te ne kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
+    [(unbound-nat-id name)
+     (norm name)]
+    [`(,(unbound-nat-id name) ,args ...)
+     (norm (cons name args))]
     [(? exact-nonnegative-integer? n)
      (when (and (eq? (current-pre-racket-tier) 'kernel) (>= n 2))
        (raise-syntax-error 'pre-racket
@@ -867,6 +899,13 @@
   (define (norm d [te type-env] [ne nat-env] [act active])
     (normalize-inst-datum d te ne kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
+    [(unbound-nat-id name)
+     ;; Lexically NOT a Nat variable: resolve only in Type/alias/nominal namespaces.
+     (normalize-channel-datum name type-env nat-env kind-env nominals aliases source active
+                              #:defer-checks? defer-checks?)]
+    [`(,(unbound-nat-id name) ,args ...)
+     (normalize-channel-datum (cons name args) type-env nat-env kind-env nominals aliases source active
+                              #:defer-checks? defer-checks?)]
     [`(+ ,_ ...) (normalize-nat-datum datum nat-env source)]
     [`(- ,_ ...) (normalize-nat-datum datum nat-env source)]
     [(? symbol? name) #:when (hash-has-key? nat-env name)
@@ -914,14 +953,14 @@
 
 (define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
                               #:defer-checks? [defer-checks? #f])
-  (normalize-channel-datum (syntax->datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source
+  (normalize-channel-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source
                            #:defer-checks? defer-checks?))
 
 (define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
-  (normalize-inst-datum (syntax->datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source))
+  (normalize-inst-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source))
 
 (define (normalize-nat-arg source [bindings '()])
-  (normalize-nat-datum (syntax->datum source) (bindings->nat-env bindings) source))
+  (normalize-nat-datum (stx->type-datum source) (bindings->nat-env bindings) source))
 
 (define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (define type-env (bindings->type-env bindings))

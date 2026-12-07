@@ -498,4 +498,47 @@ SOURCE
       )
     (define nat-macro-checked (compile-pre-racket-checked (read-forms nat-macro-name-src)))
     (check-equal? (eval-pre-racket-export nat-macro-checked 'probe) (eval-ok '(42)))
-    (check-not-exn (λ () (lower-to-wasm nat-macro-checked)))))
+    (check-not-exn (λ () (lower-to-wasm nat-macro-checked)))
+    ;; Negative: macro-introduced free `n` in inst-at stays unbound even when `(define-type n i32)` exists
+    (define alias-inst-free-src
+      #<<SOURCE
+(define-type n i32)
+(: ignore-index (∀ ([k : Nat]) (→ i32)))
+(define (ignore-index) 42)
+(define-syntax-rule (call-free) ((inst-at ignore-index 0 n)))
+(: call (∀ ([n : Nat]) (→ i32)))
+(define (call) (call-free))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2)))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Nat variable n" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms alias-inst-free-src))))
+    ;; Negative: macro-introduced free `n` in Vectorof stays unbound even when `(define-type n i32)` exists
+    (define alias-vec-free-src
+      #<<SOURCE
+(define-type n i32)
+(define-syntax-rule (ann-free-vec v) (ann v (Vectorof i32 n 0)))
+(: id-vec (∀ ([n : Nat]) (→ (Vectorof i32 n 0) (Vectorof i32 n 0))))
+(define (id-vec v) (ann-free-vec v))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Nat variable n" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms alias-vec-free-src))))
+    ;; Positive: `(define-type n i32)` works in value-type position `(ann 7 n)` alongside lexically bound Nat `n`
+    (define alias-and-nat-ok-src
+      #<<SOURCE
+(define-type n i32)
+(: ignore-index (∀ ([k : Nat]) (→ i32)))
+(define (ignore-index) 42)
+(define-syntax-rule (as-n x) (ann x n))
+(define-syntax-rule (call-with-idx idx) ((inst-at ignore-index 0 idx)))
+(: call (∀ ([n : Nat]) (→ i32)))
+(define (call) (i32+ (as-n 7) (call-with-idx n)))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2)))
+SOURCE
+      )
+    (define alias-and-nat-checked (compile-pre-racket-checked (read-forms alias-and-nat-ok-src)))
+    (check-equal? (eval-pre-racket-export alias-and-nat-checked 'probe) (eval-ok '(49)))
+    (check-not-exn (λ () (lower-to-wasm alias-and-nat-checked)))))

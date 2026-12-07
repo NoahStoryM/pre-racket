@@ -25,18 +25,6 @@
       [_ (void)]))
   names)
 
-(define (collect-top-level-type-names forms)
-  (define names (make-hasheq))
-  (for ([form (in-list forms)])
-    (match (syntax->datum form)
-      [`(define-type ,(? symbol? name) ,_) (hash-set! names name #t)]
-      [`(define-type (,(? symbol? name) ,_ ...) ,_) (hash-set! names name #t)]
-      [`(struct ,_ ... ,(? symbol? ctor) (,_ ...)) (hash-set! names ctor #t)]
-      [`(struct ,_ ... ,(? symbol? _ctor) (,_ ...) #:type-name ,(? symbol? type-name))
-       (hash-set! names type-name #t)]
-      [_ (void)]))
-  names)
-
 (define (inst-at-head? stx)
   (syntax-parse stx
     #:datum-literals (inst-at)
@@ -63,7 +51,7 @@
       [_ (void)]))
   table)
 
-(define (expand-definition def top-level-names top-level-type-names sig-nat-ids tier)
+(define (expand-definition def top-level-names sig-nat-ids tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -218,11 +206,11 @@
                               (map (λ (sub) (rewrite-refine-type sub ctx call)) parts)
                               site)]))]
       [(and (identifier? type-stx)
-            (hash-has-key? def-nat-name-set (syntax-e type-stx))
-            (not (hash-has-key? top-level-type-names (syntax-e type-stx))))
+            (hash-has-key? def-nat-name-set (syntax-e type-stx)))
        (match (binding type-stx nat-ctx)
          [(cons 'nat nat-sym) (datum->syntax type-stx nat-sym site)]
-         [_ (datum->syntax type-stx (string->unreadable-symbol (symbol->string (syntax-e type-stx))) site)])]
+         [_ (syntax-property (datum->syntax type-stx (syntax-e type-stx) site)
+                             unbound-nat-key #t)])]
       [else type-stx]))
   (define (walk-body bodies ctx call)
     (match bodies
@@ -291,7 +279,7 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
-                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
+                              begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
@@ -436,9 +424,8 @@
 
 (define (expand-module forms #:tier [tier (current-pre-racket-tier)])
   (define top-level-names (collect-top-level-names forms))
-  (define top-level-type-names (collect-top-level-type-names forms))
   (define sig-nat-ids (collect-sig-nat-ids forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names top-level-type-names sig-nat-ids tier)]
+      [((~datum define) . _) (expand-definition form top-level-names sig-nat-ids tier)]
       [_ form])))
