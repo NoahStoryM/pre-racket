@@ -220,6 +220,14 @@
        [_ (raise-syntax-error 'pre-racket "expected (view (id ...+) body ...+)" source)])]
     [`(,head ,args ...) #:when (eq? (syntax-e head) 'values)
      (expression `(values ,(map subexpression args)) source)]
+    [`(,head ,args ...) #:when (eq? (syntax-e head) 'vector)
+     (expression `(vector ,(map subexpression args)) source)]
+    [`(,head ,args ...) #:when (eq? (syntax-e head) 'vector->values)
+     (match args
+       [(list arg) (expression `(vector->values ,(subexpression arg)) source)]
+       [_ (raise-syntax-error 'pre-racket
+                              (format "vector->values: expected 1 argument(s), got ~a" (length args))
+                              source)])]
     [`(,head-form ,args ...) #:when (inst-at-form? head-form)
      (define-values (callee insts) (parse-inst-head head-form type-bindings nominals aliases))
      (expression `(inst-call ,callee ,insts ,(map subexpression args)) source)]

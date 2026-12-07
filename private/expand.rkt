@@ -226,13 +226,15 @@
          [_ (syntax-property (datum->syntax type-stx (syntax-e type-stx) site)
                              unbound-prov-key #t)])]
       [else type-stx]))
+  ;; Multi-expression bodies require Void intermediate expressions in PR 1 (erased via void->values).
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
        (datum->syntax first
-                      (list #'let-values (list (list '() (walk first ctx call)))
+                      (list #'let-values
+                            (list (list '() (datum->syntax first (list #'void->values (walk first ctx call)) site)))
                             (walk-body rest ctx call))
                       site)]))
   (define (expand-pattern-arm pats-raw bodies ctx call)
@@ -292,7 +294,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
+            #:datum-literals (let-values values vector vector->values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
                                begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
@@ -320,6 +322,15 @@
                                       site)])]
             [(values arg ...)
              (rebuild (cons #'values (map sub (syntax->list #'(arg ...)))))]
+            [(vector arg ...)
+             (rebuild (cons #'vector (map sub (syntax->list #'(arg ...)))))]
+            [(vector->values arg)
+             (rebuild (list #'vector->values (sub #'arg)))]
+            [(vector->values arg ...)
+             (raise-syntax-error 'pre-racket
+                                 (format "vector->values: expected 1 argument(s), got ~a"
+                                         (length (syntax->list #'(arg ...))))
+                                 site)]
             [(if test yes no)
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
