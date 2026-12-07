@@ -169,7 +169,9 @@
 (define (lower-function def names operations results dead resolved-matches allocator-call)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
-  (define type-names (map car type-bindings))
+  (define type-names
+    (for/list ([b (in-list type-bindings)] #:when (kind? (caddr b)))
+      (car b)))
   (define-values (inputs outputs) (signature-parts arrow))
   (define next-local 0)
   (define (fresh-local!)
@@ -624,6 +626,9 @@
        ;; A non-returning call may have the enclosing context's result type.
        (or (and (not (dead-expr? expr))
                 (try-lower-elided-put callee expr args env facts))
+           (and (not (dead-expr? expr))
+                (memq callee '(vector-push vector-pop vector-swap vector-ref))
+                (lower-vector-indexed-op callee expr args env facts))
            (let ()
              (define-values (operands dead?) (lower-operands args env facts))
              (if dead? operands (append operands (lower-call callee expr args)))))]))
@@ -866,6 +871,145 @@
          ,@(append-map (λ (offset) `((local.get ,ptr) ,(memory-instruction 'i32.load offset)))
                        offsets))]))
 
+  (define (vector-type-parts t)
+    (match t
+      [`(Vectorof ,elem ,f ,e) (values elem f e)]
+      [`(View (Vectorof ,elem ,f ,e)) (values elem f e)]))
+
+  (define (vector-expr-info expr)
+    (vector-type-parts (car (hash-ref results expr))))
+
+  (define (vector-total-size expr)
+    (define-values (elem f e) (vector-expr-info expr))
+    (define cap (lin-constant? (lin-add f e)))
+    (define stride (layout-size (type-layout elem type-names)))
+    (* cap stride))
+
+  (define (expr-const-i32 expr)
+    (match (expression-form (unwrap-ann expr))
+      [`(const ,n) n]
+      [_ #f]))
+
+  (define (lower-vector-indexed-op callee expr args env facts)
+    (define handle-arg (car args))
+    (define idx-arg (cadr args))
+    (define payload-args (cddr args))
+    (define-values (elem _f _e) (vector-expr-info handle-arg))
+    (define slots (type-slots elem type-names))
+    (define stride (* 4 slots))
+    (define const-k (expr-const-i32 idx-arg))
+    (cond
+      [(zero? stride)
+       ;; ZST element: evaluate all operands left-to-right, zero memory traffic.
+       (define-values (operands dead?) (lower-operands args env facts))
+       (cond
+         [dead? operands]
+         [(eq? callee 'vector-ref) (append operands '((drop) (drop)))]
+         [else (append operands '((drop)))])]
+      [(and const-k (not (dead-expr? idx-arg)))
+       ;; Constant index: fold byte offset directly into memarg offset (0 i32.mul/i32.add).
+       (define k-eff (if (eq? callee 'vector-pop) (sub1 const-k) const-k))
+       (define base-off (* k-eff stride))
+       (define slot-offs (for/list ([j (in-range slots)])
+                           (define off (+ base-off (* 4 j)))
+                           (if (zero? off) #f off)))
+       (define eval-args (cons handle-arg payload-args))
+       (define-values (operands dead?) (lower-operands eval-args env facts))
+       (cond
+         [dead? operands]
+         [(eq? callee 'vector-push)
+          (append operands (put-slots slot-offs))]
+         [(eq? callee 'vector-pop)
+          (append operands (load-fields slot-offs))]
+         [(eq? callee 'vector-swap)
+          (append operands (swap-slots slot-offs))]
+         [(eq? callee 'vector-ref)
+          (append operands (box-ref-slots slot-offs))])]
+      [else
+       ;; Dynamic index: compute elem-ptr = base + k-eff * stride, no bounds check or header load.
+       (define-values (operands dead?) (lower-operands args env facts))
+       (cond
+         [dead? operands]
+         [else
+          (define slot-offs (for/list ([j (in-range slots)]) (if (zero? j) #f (* 4 j))))
+          (define (addr-code ptr idx)
+            (define idx-eff
+              (if (eq? callee 'vector-pop)
+                  `((local.get ,idx) (i32.const 1) (i32.sub))
+                  `((local.get ,idx))))
+            `((local.get ,ptr)
+              ,@idx-eff
+              (i32.const ,stride)
+              (i32.mul)
+              (i32.add)))
+          (case callee
+            [(vector-push)
+             (define vals (new-locals! slots))
+             (define idx (new-local!))
+             (define ptr (new-local!))
+             (define ep (new-local!))
+             `(,@operands
+               ,@(local-sets vals)
+               (local.set ,idx)
+               (local.set ,ptr)
+               ,@(addr-code ptr idx)
+               (local.set ,ep)
+               ,@(append*
+                  (for/list ([off (in-list slot-offs)] [val (in-list vals)])
+                    `((local.get ,ep) (local.get ,val) ,(memory-instruction 'i32.store off))))
+               (local.get ,ptr))]
+            [(vector-pop)
+             (define idx (new-local!))
+             (define ptr (new-local!))
+             (define ep (new-local!))
+             `(,@operands
+               (local.set ,idx)
+               (local.set ,ptr)
+               ,@(addr-code ptr idx)
+               (local.set ,ep)
+               (local.get ,ptr)
+               ,@(append*
+                  (for/list ([off (in-list slot-offs)])
+                    `((local.get ,ep) ,(memory-instruction 'i32.load off)))))]
+            [(vector-swap)
+             (define new-vals (new-locals! slots))
+             (define idx (new-local!))
+             (define ptr (new-local!))
+             (define ep (new-local!))
+             (define old-vals (new-locals! slots))
+             `(,@operands
+               ,@(local-sets new-vals)
+               (local.set ,idx)
+               (local.set ,ptr)
+               ,@(addr-code ptr idx)
+               (local.set ,ep)
+               ,@(append*
+                  (for/list ([off (in-list slot-offs)] [old (in-list old-vals)])
+                    `((local.get ,ep) ,(memory-instruction 'i32.load off) (local.set ,old))))
+               ,@(append*
+                  (for/list ([off (in-list slot-offs)] [val (in-list new-vals)])
+                    `((local.get ,ep) (local.get ,val) ,(memory-instruction 'i32.store off))))
+               (local.get ,ptr)
+               ,@(map (λ (old) `(local.get ,old)) old-vals))]
+            [(vector-ref)
+             (define idx (new-local!))
+             (define ptr (new-local!))
+             (if (= slots 1)
+                 `(,@operands
+                   (local.set ,idx)
+                   (local.set ,ptr)
+                   ,@(addr-code ptr idx)
+                   (i32.load))
+                 (let ([ep (new-local!)])
+                   `(,@operands
+                     (local.set ,idx)
+                     (local.set ,ptr)
+                     ,@(addr-code ptr idx)
+                     (local.set ,ep)
+                     ,@(append*
+                        (for/list ([off (in-list slot-offs)])
+                          `((local.get ,ep) ,(memory-instruction 'i32.load off)))))))])])]))
+
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)
       [(nominal-operation _ action storage offset _field-index _variant-name field-slots)
@@ -885,6 +1029,12 @@
          [(void) '()]
          [(debox)
           (define size (ebox-size (car args)))
+          (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
+         [(empty-vector)
+          (define size (vector-total-size expr))
+          (if (zero? size) '((i32.const 1)) (list (allocator-call 'alloc size)))]
+         [(drop-empty-vector)
+          (define size (vector-total-size (car args)))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
          [(take peek) (take-slots (slot-offsets (box-payload (car args))))]
          [(box-ref) (box-ref-slots (slot-offsets (view-box-payload (car args))))]
