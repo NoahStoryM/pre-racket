@@ -594,8 +594,8 @@
          (match (eval-expr arg env)
            [(list (vec-tuple-val elems)) elems]
            [_ (trap! 'ownership)])]
-        [`(values-at ,tag ,args)
-         (define arg-vals (eval-operands args env))
+        [`(values-at ,tag ,arg)
+         (define arg-vals (eval-expr arg env))
          (define expr-types (hash-ref results expr))
          (if (and (list? expr-types)
                   (= (length expr-types) 1)

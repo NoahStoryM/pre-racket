@@ -125,7 +125,8 @@
                       '("bucket-probe() => i32:41, i32:72, i32:101, i32:102"
                         "point-probe() => i32:10, i32:14, i32:19, i32:39, i32:10"
                         "pair-probe() => i32:7, i32:31, i32:42"
-                        "node-probe() => i32:77")))
+                        "node-probe() => i32:77"
+                        "recycle-point-probe() =>")))
 
      (test-case "Compound operands run left to right at capacity, and freed slots are reused"
        (check-exports (compile-and-run (compile-datums order-program))
