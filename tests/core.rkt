@@ -673,9 +673,9 @@
   (reject "0 has no constructor"
           #rx"cannot construct a value of uninhabited type 0"
           '((: bad (→ 0))
-            (define (bad) (values-at 0))))
+            (define (bad) (values-at 0 (vector)))))
   (reject "Cannot inject 0 args into arm 0 of (⊕ 0 i32)"
-          #rx"values-at 0: expected 1 payload value"
+          #rx"expected [(]values-at k expr[)]"
           '((: bad (→ (⊕ 0 i32)))
             (define (bad) (values-at 0))))
   (reject "Unannotated (values-at 0 7) does not degrade to (values 7)"
@@ -703,13 +703,13 @@
   (reject "match/values-at rejects duplicate tags"
           #rx"duplicate match/values-at tag: 0"
           '((: bad (→ (⊕ i32 1) i32))
-            (define (bad s) (match/values-at s [(0 x) x] [(0 y) y] [(1) 0]))))
+            (define (bad s) (match/values-at s [(0 x) x] [(0 y) y] [(1 _) 0]))))
   (reject "match/values-at on 0 rejects non-empty branches"
           #rx"match/values-at on 0 requires 0 branches"
           '((: diverge (→ Nothing))
             (define (diverge) (diverge))
             (: bad (→ i32))
-            (define (bad) (match/values-at (diverge) [(0) 0]))))
+            (define (bad) (match/values-at (diverge) [(0 _) 0]))))
   (for ([kw (in-list '(⊕ values-at match/values match/values-at absurd inst-at define-type))])
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
