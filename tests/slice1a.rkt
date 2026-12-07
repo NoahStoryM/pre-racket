@@ -85,7 +85,7 @@
     (check-equal? (type-layout vec-type) (type-layout entry-type))
 
     (define vector-aos-program
-      '((: aos-bench (→ i32))
+      '((: aos-bench (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))
         (define (aos-bench)
           (let*-values
               ([(v0) (ann (empty-vector) (Empty-Vectorof (Vector i32 (Box i32)) 3))]
@@ -116,13 +116,11 @@
                [(eb0 x0) (take b0)]
                [() (void->values (debox eb0))]
                [() (void->values (drop-empty-vector v0))])
-            (i32+ (i32+ peeked (i32+ old-tag old-val))
-                  (i32+ (i32+ t0 x0)
-                        (i32+ (i32+ t1 x1) (i32+ t2 x2))))))))
+            (values peeked old-tag old-val t0 x0 t1 x1 t2 x2)))))
 
     (define struct-aos-program
       '((struct entry ([tag : i32] [cell : (Box i32)]) #:type-name Entry)
-        (: aos-bench (→ i32))
+        (: aos-bench (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))
         (define (aos-bench)
           (let*-values
               ([(v0) (ann (empty-vector) (Empty-Vectorof Entry 3))]
@@ -150,31 +148,31 @@
                [(eb0 x0) (take b0)]
                [() (void->values (debox eb0))]
                [() (void->values (drop-empty-vector v0))])
-            (i32+ (i32+ peeked (i32+ old-tag old-val))
-                  (i32+ (i32+ t0 x0)
-                        (i32+ (i32+ t1 x1) (i32+ t2 x2))))))))
+            (values peeked old-tag old-val t0 x0 t1 x1 t2 x2)))))
 
-    ;; Expected sum:
-    ;; peeked = 20 + 200 = 220
-    ;; old1   = 20 + 200 = 220
-    ;; e0     = 10 + 100 = 110
-    ;; e1     = 25 + 250 = 275
-    ;; e2     = 30 + 300 = 330
-    ;; total  = 1155
+    ;; Ordered results detect any index/swap mis-ordering:
+    ;; (peeked, old-tag, old-val, t0, x0, t1, x1, t2, x2)
+    (define expected-ordered '(220 20 200 10 100 25 250 30 300))
+
     (define vec-wat-unopt (compile-datums-opt vector-aos-program #:opt? #f))
     (define struct-wat-unopt (compile-datums-opt struct-aos-program #:opt? #f))
+    (define vec-wat-opt (compile-datums-opt vector-aos-program #:opt? #t))
+    (define struct-wat-opt (compile-datums-opt struct-aos-program #:opt? #t))
 
-    ;; Zero extra heap allocations: Vector AoS uses the exact same allocator calls as Struct AoS.
+    ;; Identical generated WAT and allocator calls across both optimization modes:
+    ;; 1 x $alloc-24 (Vectorof buffer) and 4 x $alloc-4 (Box i32 payloads), 0 x $alloc-8.
     (define (alloc-calls wat) (regexp-match* #rx"call [$]alloc-[0-9]+" wat))
     (define (free-calls wat) (regexp-match* #rx"call [$]free-[0-9]+" wat))
-    (check-equal? (alloc-calls vec-wat-unopt) (alloc-calls struct-wat-unopt))
+    (check-equal? vec-wat-unopt struct-wat-unopt)
+    (check-equal? vec-wat-opt struct-wat-opt)
+    (check-equal? (alloc-calls vec-wat-unopt)
+                  '("call $alloc-24" "call $alloc-4" "call $alloc-4" "call $alloc-4" "call $alloc-4"))
     (check-equal? (free-calls vec-wat-unopt) (free-calls struct-wat-unopt))
-    ;; No 8-byte box allocation for the 2-field Vector tuple itself (only 4-byte Box i32 and 24-byte Vectorof buffer).
     (check-false (regexp-match? #rx"[$]alloc-8" vec-wat-unopt))
 
     ;; Path A <-> WABT 1.0.36 differential verification (both #:opt? #f and #:opt? #t).
-    (check-datums-path-a-and-c! vector-aos-program (list (cons "aos-bench" (eval-ok '(1155)))))
-    (check-datums-path-a-and-c! struct-aos-program (list (cons "aos-bench" (eval-ok '(1155))))))
+    (check-datums-path-a-and-c! vector-aos-program (list (cons "aos-bench" (eval-ok expected-ordered))))
+    (check-datums-path-a-and-c! struct-aos-program (list (cons "aos-bench" (eval-ok expected-ordered)))))
 
   ;; ===========================================================================
   ;; 2. Three-way distinction: 1/(Vector) vs Void vs (Values)
@@ -337,12 +335,73 @@
   (reject "Values forbidden inside ⊕ (no return-channel ⊕)"
           #rx"Values is only allowed in top-level return-channel positions"
           '((: bad (→ Boolean (⊕ (Values i32 i32) i32)))
-            (define (bad flag) (if flag (values-at 0 1 2) (values-at 1 3)))))
+            (define (bad flag) (if flag (values-at 0 (vector 1 2)) (values-at 1 3)))))
 
   (reject "Empty (Values) forbidden inside ⊕"
           #rx"Values is only allowed in top-level return-channel positions"
           '((: bad (→ Boolean (⊕ (Values) i32)))
-            (define (bad flag) (if flag (values-at 0) (values-at 1 3)))))
+            (define (bad flag) (if flag (values-at 0 (vector)) (values-at 1 3)))))
+
+  (reject "Values forbidden in ann (multi-value channel)"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((: bad (→ i32))
+            (define (bad)
+              (let-values ([(x y) (ann (values 20 22) (Values i32 i32))])
+                (i32+ x y)))))
+
+  (reject "Empty (Values) forbidden in ann"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((: bad (→ i32))
+            (define (bad)
+              (let-values ([() (ann (values) (Values))])
+                42))))
+
+  (reject "Values forbidden in define-type alias (multi-value channel)"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((define-type R (Values i32 i32))
+            (: f (→ R))
+            (define (f) (values 20 22))))
+
+  (reject "Empty (Values) forbidden in define-type alias"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((define-type E (Values))
+            (: f (→ E))
+            (define (f) (values))))
+
+  (reject "Values forbidden in parameterized define-type alias"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((define-type (PairRet a b) (Values a b))
+            (: f (→ (PairRet i32 i32)))
+            (define (f) (values 20 22))))
+
+  ;; Syntax-enforced single-payload arity on values-at and match/values-at (even on Dead scrutinees)
+  (reject "values-at rejects 0 payload expressions at syntax level"
+          #rx"expected [(]values-at k expr[)]"
+          '((: bad (→ (⊕ 1 i32)))
+            (define (bad) (values-at 0))))
+
+  (reject "values-at rejects 2 payload expressions at syntax level"
+          #rx"expected [(]values-at k expr[)]"
+          '((: bad (→ (⊕ (Vector i32 i32) i32)))
+            (define (bad) (values-at 0 1 2))))
+
+  (reject "match/values-at rejects multi-pattern arm even on Dead scrutinee"
+          #rx"expected [(]tag pattern[)]"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad)
+              (match/values-at (absurd (stop))
+                [(0 x y) 42]))))
+
+  (reject "match/values-at rejects 0-pattern arm even on Dead scrutinee"
+          #rx"expected [(]tag pattern[)]"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad)
+              (match/values-at (absurd (stop))
+                [(0) 42]))))
 
   (reject "Nested (Values (Values ...) ...) is rejected"
           #rx"Values is only allowed in top-level return-channel positions"

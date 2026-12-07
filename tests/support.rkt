@@ -174,6 +174,10 @@
       (let-values ([(eb x y) (point-take (point-put (ebox) 1 2))])
         (debox eb)))
 
+    (: recycle-point-probe (→ (Values)))
+    (define (recycle-point-probe)
+      (void->values (recycle-point)))
+
     ;; The probe recycles 8,400 points, too many to fit on one page with bump
     ;; allocation alone.
     (: churn-points (→ i32 Void))

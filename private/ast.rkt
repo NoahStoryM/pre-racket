@@ -74,16 +74,18 @@
     [(list pattern body)
      (define parts (syntax->list pattern))
      (unless parts
-       (raise-syntax-error 'pre-racket (if tagged? "expected (tag field ...)" "expected (pattern ...)") pattern))
+       (raise-syntax-error 'pre-racket (if tagged? "expected (tag pattern)" "expected (pattern ...)") pattern))
      (define-values (tag fields)
        (cond
          [tagged?
           (when (null? parts)
-            (raise-syntax-error 'pre-racket "expected (tag field ...)" pattern))
+            (raise-syntax-error 'pre-racket "expected (tag pattern)" pattern))
           (define tag-stx (car parts))
           (define tag (syntax-e tag-stx))
           (unless (exact-nonnegative-integer? tag)
             (raise-syntax-error 'pre-racket "match/values-at tag must be a non-negative integer literal" tag-stx))
+          (unless (= (length (cdr parts)) 1)
+            (raise-syntax-error 'pre-racket "expected (tag pattern)" pattern))
           (values tag (cdr parts))]
          [else (values #f parts)]))
      (define pats (map parse-pattern fields))
@@ -151,12 +153,12 @@
                  source)]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'values-at)
      (match parts
-       [(cons tag-stx args)
+       [(list tag-stx arg)
         (define tag (syntax-e tag-stx))
         (unless (exact-nonnegative-integer? tag)
           (raise-syntax-error 'pre-racket "values-at requires a non-negative integer literal tag" tag-stx))
-        (expression `(values-at ,tag ,(map subexpression args)) source)]
-       [_ (raise-syntax-error 'pre-racket "expected (values-at k expr ...)" source)])]
+        (expression `(values-at ,tag ,(subexpression arg)) source)]
+       [_ (raise-syntax-error 'pre-racket "expected (values-at k expr)" source)])]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values)
      (when (eq? (current-pre-racket-tier) 'kernel)
        (raise-syntax-error 'pre-racket
@@ -184,7 +186,7 @@
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
      (expression `(ann ,(subexpression value)
                        ,(parameterize ([current-refine-var-scope scope])
-                          (normalize-stack-type type type-bindings nominals aliases)))
+                          (normalize-value-type type type-bindings nominals aliases)))
                  source)]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'view)
      (match parts
