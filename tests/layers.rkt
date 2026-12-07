@@ -209,7 +209,7 @@ SOURCE
     (reject-kernel "define-syntax-rule in kernel" #rx"define-syntax-rule is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(define-syntax-rule (m x) x)\n(: f (→ i32))\n(define (f) 1)")
     (reject-kernel "absurd in kernel" #rx"absurd is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ 0 i32))\n(define (f z) (absurd z))")
+                   "#lang pre-racket/kernel\n(: f (→ (⊕ 0 i32) i32))\n(define (f s) (match/values-at s [(0 z) (absurd z)] [(1 x) x]))")
     (reject-kernel "match/values in kernel" #rx"match/values is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ (⊕ i32 1) i32))\n(define (f s) (match/values s [(x) x] [() 0]))")
     (reject-kernel "define-syntax in kernel" #rx"define-syntax is not available in pre-racket/kernel"
@@ -272,8 +272,8 @@ SOURCE
                 (let-values ([(x y) (point->values (point 20 22))])
                   (i32+ x y)))))
        #:tier 'kernel))
-    (check-equal? (eval-pre-racket-exports kernel-checked)
-                  `(("probe" . ,(eval-ok '(42)))))
+    (check-equal? (eval-pre-racket-export kernel-checked 'probe)
+                  (eval-ok '(42)))
     (define kernel-wasm
       (compile-pre-racket-wasm
        (map (λ (f) (datum->syntax #f f))

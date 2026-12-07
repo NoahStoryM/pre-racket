@@ -737,13 +737,19 @@
   (define (normalize-channel datum) (normalize-channel-datum datum type-env bindings nominals aliases source))
   (match (syntax->datum source)
     [`(,arrow ,args ... ,result) #:when (memq arrow '(→ ->))
+     (define normalized-args (map normalize-channel args))
+     (for ([arg-type (in-list normalized-args)])
+       (when (zero-factor? arg-type)
+         (raise-syntax-error 'pre-racket
+                             (format "function parameter cannot have uninhabited type ~s"
+                                     (type-datum arg-type))
+                             source)))
      (define in-sop
-       (match args
+       (match normalized-args
          ['() '(⊕ (⊗))]
-         [(list single) (channel->sop (normalize-channel single))]
+         [(list single) (channel->sop single)]
          [_
-          (define flat
-            (append-map (λ (arg) (unpack-channel-type (normalize-channel arg))) args))
+          (define flat (append-map unpack-channel-type normalized-args))
           `(⊕ (⊗ ,@flat))]))
      (define out-sop (channel->sop (normalize-channel result)))
      (make-signature in-sop out-sop)]

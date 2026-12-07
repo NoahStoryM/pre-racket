@@ -316,7 +316,6 @@
                (λ () (eval-pre-racket-export checked 'takes-ref '(65))))
     (check-exn #rx"not host-exportable|export"
                (λ () (eval-pre-racket-export checked 'returns-ref))))
-
   ;; --- 5. Sol Review Regression Tests (Operator-Named Binders, Macro Hygiene, Branch Widening) ---
 
   (test-case "Operator-named refinement binders keep operators intact during alpha-equivalence and container equality"
@@ -534,15 +533,19 @@
      (λ ()
        (compile-datums
         '((define-type Positive (Refine [v : i32] (> v 0)))
-          (: f (→ Nothing (Box (Values i32 Positive))))
-          (define (f z)
-            (put (ebox) (ann (absurd z) i32) 0))))))
+          (: diverge (→ Nothing))
+          (define (diverge) (diverge))
+          (: f (→ (Box (Values i32 Positive))))
+          (define (f)
+            (put (ebox) (ann (absurd (diverge)) i32) 0))))))
     ;; Ordering control: reachable bad payload before annotated absurd must still be rejected:
     (check-rejected
      '((define-type Positive (Refine [v : i32] (> v 0)))
-       (: f (→ Nothing (Box (Values Positive i32))))
-       (define (f z)
-         (put (ebox) 0 (ann (absurd z) i32))))
+       (: diverge (→ Nothing))
+       (define (diverge) (diverge))
+       (: f (→ (Box (Values Positive i32))))
+       (define (f)
+         (put (ebox) 0 (ann (absurd (diverge)) i32))))
      #rx"put argument 2: refinement failed \\(refuted\\)")
     ;; Non-returning annotated absurd argument itself never produces a value for scalar proof:
     (check-not-exn
@@ -551,9 +554,11 @@
         '((define-type Positive (Refine [v : i32] (> v 0)))
           (: needs-positive (→ Positive i32))
           (define (needs-positive x) x)
-          (: dead-put (→ Nothing (Box Positive)))
-          (define (dead-put z)
-            (put (ebox) (ann (absurd z) i32)))
-          (: dead-call (→ Nothing i32))
-          (define (dead-call z)
-            (needs-positive (ann (absurd z) i32)))))))))
+          (: diverge (→ Nothing))
+          (define (diverge) (diverge))
+          (: dead-put (→ (Box Positive)))
+          (define (dead-put)
+            (put (ebox) (ann (absurd (diverge)) i32)))
+          (: dead-call (→ i32))
+          (define (dead-call)
+            (needs-positive (ann (absurd (diverge)) i32)))))))))

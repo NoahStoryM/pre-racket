@@ -572,8 +572,11 @@
              (values
               (match/values-at s [(0 x) x] [(1 y) y])
               (match/values-at s [(0 x) (i32+ x 1)] [(1 y) (i32+ y 1)]))))
-         (: drop-zero (→ 0 i32))
-         (define (drop-zero z) 42)
+         (: drop-zero (→ (⊕ 0 i32) i32))
+         (define (drop-zero s)
+           (match/values-at s
+             [(0 z) 42]
+             [(1 n) n]))
          (: run (→ (⊗ i32 i32)))
          (define (run) (use-twice (values-at 0 10))))))
     (check-regexp-match #rx"br_table" wat)
@@ -581,12 +584,20 @@
     (check-false (regexp-match? #rx"export \"use-twice\"" wat))
     (check-false (regexp-match? #rx"export \"drop-zero\"" wat)))
 
-  (for ([bad-sum (in-list '(0 (⊕ 1 1) (⊕ i32 i32)))])
-    (reject (format "Multi-slot or zero copyable type ~s cannot instantiate ∀[t : Copy]" bad-sum)
+  (for ([bad-sum (in-list '((⊕ 1 1) (⊕ i32 i32)))])
+    (reject (format "Multi-slot copyable type ~s cannot instantiate ∀[t : Copy]" bad-sum)
             #rx"dup: type parameter requires a Copy type"
             (append copy-operations
                     `((: bad (→ ,bad-sum (⊗ ,bad-sum ,bad-sum)))
                       (define (bad x) (dup x))))))
+  (reject "Zero copyable type 0 cannot instantiate ∀[t : Copy]"
+          #rx"dup: type parameter requires a Copy type"
+          (append copy-operations
+                  '((: bad (→ (⊕ 0 i32) i32))
+                    (define (bad s)
+                      (match/values-at s
+                        [(0 z) (let-values ([(a _b) (dup z)]) (absurd a))]
+                        [(1 n) n])))))
 
   (test-case "Unboxed sums support bidirectional inference, nested tags, linear payloads, and 1-ary match/values-at"
     (define wat
@@ -632,12 +643,14 @@
               (let*-values ([(eb v) (take b)])
                 (debox eb)
                 (values x (i32+ v flag)))]))
-         (: all-dead (→ Boolean (Box i32) 0 (⊗ i32 i32)))
-         (define (all-dead flag b z)
-           (if flag (absurd z) (match/values-at z)))
-         (: side-effect-before-dead (→ (EBox i32) 0 i32))
-         (define (side-effect-before-dead eb z)
-           (begin (debox eb) (absurd z))))))
+         (: diverge (→ Nothing))
+         (define (diverge) (diverge))
+         (: all-dead (→ Boolean (Box i32) (⊗ i32 i32)))
+         (define (all-dead flag b)
+           (if flag (absurd (diverge)) (match/values-at (diverge))))
+         (: side-effect-before-dead (→ (EBox i32) i32))
+         (define (side-effect-before-dead eb)
+           (begin (debox eb) (absurd (diverge)))))))
     (check-regexp-match #rx"unreachable" wat)
     (check-regexp-match #rx"call [$]free-4" wat))
 
@@ -663,8 +676,10 @@
             (define (bad) (let ([x (values-at 0 7)]) 0))))
   (reject "Duplicate linear consumption before Dead is still rejected"
           #rx"linear binding already consumed: eb"
-          '((: bad (→ (EBox i32) 0 i32))
-            (define (bad eb z) (begin (debox eb) (debox eb) (absurd z)))))
+          '((: diverge (→ Nothing))
+            (define (diverge) (diverge))
+            (: bad (→ (EBox i32) i32))
+            (define (bad eb) (begin (debox eb) (debox eb) (absurd (diverge))))))
   (reject "Linear unboxed sum cannot be leaked"
           #rx"unused linear binding: s"
           '((: bad (→ (⊕ (Box i32) i32) i32))
@@ -683,8 +698,10 @@
             (define (bad s) (match/values-at s [(0 x) x] [(0 y) y] [(1) 0]))))
   (reject "match/values-at on 0 rejects non-empty branches"
           #rx"match/values-at on 0 requires 0 branches"
-          '((: bad (→ 0 i32))
-            (define (bad z) (match/values-at z [(0) 0]))))
+          '((: diverge (→ Nothing))
+            (define (diverge) (diverge))
+            (: bad (→ i32))
+            (define (bad) (match/values-at (diverge) [(0) 0]))))
   (for ([kw (in-list '(⊕ values-at match/values match/values-at absurd inst-at define-type))])
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
@@ -695,21 +712,23 @@
   (test-case "Dead operands propagate through strict parents and stop lowering trailing operands"
     (define wat
       (compile-datums
-       '((: dead-values (→ Boolean 0 i32))
-         (define (dead-values flag z)
-           (if flag (values (absurd z) 1 2) 42))
-         (: dead-call (→ Boolean 0 (⊗ i32 i32)))
-         (define (dead-call flag z)
-           (if flag (i32+ (absurd z) 1) (values 20 22)))
-         (: dead-ann (→ Boolean 0 (⊗ i32 i32)))
-         (define (dead-ann flag z)
-           (if flag (ann (absurd z) i32) (values 20 22)))
-         (: dead-variant (→ Boolean 0 (⊗ i32 i32)))
-         (define (dead-variant flag z)
-           (if flag (ann (values-at 0 (absurd z) 99) (⊕ (⊗ i32 i32) 1)) (values 20 22)))
-         (: dead-if-test (→ Boolean 0 (⊗ i32 i32)))
-         (define (dead-if-test flag z)
-           (if flag (if (absurd z) 1 2) (values 20 22))))))
+       '((: diverge (→ Nothing))
+         (define (diverge) (diverge))
+         (: dead-values (→ Boolean i32))
+         (define (dead-values flag)
+           (if flag (values (absurd (diverge)) 1 2) 42))
+         (: dead-call (→ Boolean (⊗ i32 i32)))
+         (define (dead-call flag)
+           (if flag (i32+ (absurd (diverge)) 1) (values 20 22)))
+         (: dead-ann (→ Boolean (⊗ i32 i32)))
+         (define (dead-ann flag)
+           (if flag (ann (absurd (diverge)) i32) (values 20 22)))
+         (: dead-variant (→ Boolean (⊗ i32 i32)))
+         (define (dead-variant flag)
+           (if flag (ann (values-at 0 (absurd (diverge)) 99) (⊕ (⊗ i32 i32) 1)) (values 20 22)))
+         (: dead-if-test (→ Boolean (⊗ i32 i32)))
+         (define (dead-if-test flag)
+           (if flag (if (absurd (diverge)) 1 2) (values 20 22))))))
     (check-regexp-match #rx"unreachable" wat)
     (check-false (regexp-match? #rx"i32[.]const 99" wat)))
 
@@ -765,9 +784,11 @@
            (match/values-at s
              [(0 z) (copy-id (ann (absurd z) i32))]
              [(1 n) n]))
-         (: dead-let (→ 0 i32))
-         (define (dead-let z)
-           (let ([x (absurd z)]) x))
+         (: diverge (→ Nothing))
+         (define (diverge) (diverge))
+         (: dead-let (→ i32))
+         (define (dead-let)
+           (let ([x (absurd (diverge))]) x))
          (: pair (→ i32 (⊗ i32 i32)))
          (define (pair x) (values x x))
          (: pick (→ (⊕ 0 i32) i32))
@@ -927,9 +948,11 @@
           (define (wrap) (put (empty) (values-at 0 (values-at 0 42))))))))
     (define dead-wat
       (compile-datums
-       '((: dead-put (→ 0 (Box (⊗ i32 i32))))
-         (define (dead-put z) (put (ebox) (absurd z) 17)))))
-    (check-regexp-match #rx"\\(func \\$f0 \\(result i32\\) \\(call \\$alloc-8\\) \\(unreachable\\)\\)" dead-wat))
+       '((: diverge (→ Nothing))
+         (define (diverge) (diverge))
+         (: dead-put (→ (Box (⊗ i32 i32))))
+         (define (dead-put) (put (ebox) (absurd (diverge)) 17)))))
+    (check-regexp-match #rx"\\(func \\$f1 \\(result i32\\) \\(call \\$alloc-8\\) \\(call \\$f0\\) \\(unreachable\\)\\)" dead-wat))
 
   (test-case "Sum with zero-factor product arm has consistent normalization and layout"
     (check-equal? (type-layout '(⊕ (⊗ 0 i32) i32)) (layout 4 4 '(0)))
@@ -1030,8 +1053,8 @@
           (define (probe) (swap-pair 1 2)))))))
 
   (test-case "Unified SOP function signatures normalize 0, 1, ⊗, ⊕ without multi-arg distributivity"
-    (check-equal? (normalize-signature #'(→ 0 i32))
-                  '(→ (⊕) (⊕ (⊗ i32))))
+    (check-exn #rx"function parameter cannot have uninhabited type 0"
+               (λ () (normalize-signature #'(→ 0 i32))))
     (check-equal? (normalize-signature #'(→ i32 0))
                   '(→ (⊕ (⊗ i32)) (⊕)))
     (check-equal? (normalize-signature #'(→ 1 1))
@@ -1459,8 +1482,13 @@
      (λ ()
        (compile-datums
         '((struct unit () #:type-name Unit)
-          (: take-zero (→ Nothing i32))
-          (define (take-zero z) (absurd z))
+          (: diverge (→ Nothing))
+          (define (diverge) (diverge))
+          (: unwrap-zero-sum (→ (⊕ Nothing i32) i32))
+          (define (unwrap-zero-sum s)
+            (match/values-at s
+              [(0 z) (absurd z)]
+              [(1 n) n]))
           (: ret-void (→ Void))
           (define (ret-void) (values))
           (: take-void (→ Void i32))
@@ -1476,6 +1504,35 @@
             (let*-values ([() (ret-void)]
                           [(u) (ret-unit)])
               (i32+ (take-void) (take-unit u)))))))))
+
+  (reject "0 is rejected in function parameter position"
+          #rx"function parameter cannot have uninhabited type 0"
+          '((: bad (→ 0 i32))
+            (define (bad z) (absurd z))))
+
+  (reject "Nothing is rejected in function parameter position"
+          #rx"function parameter cannot have uninhabited type 0"
+          '((: bad (→ Nothing i32))
+            (define (bad z) (absurd z))))
+
+  (reject "zero-factor product (⊗ 0 i32) is rejected in function parameter position"
+          #rx"function parameter cannot have uninhabited type \\(⊗ 0 i32\\)"
+          '((: bad (→ (⊗ 0 i32) i32))
+            (define (bad z x) (absurd z))))
+
+  (test-case "0 / Nothing remains valid in function return types and ⊕ sum arms"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: diverge (→ Nothing))
+          (define (diverge) (diverge))
+          (: fail (→ i32 0))
+          (define (fail _x) (diverge))
+          (: unwrap (→ (⊕ 0 i32) i32))
+          (define (unwrap s)
+            (match/values-at s
+              [(0 z) (absurd z)]
+              [(1 n) n])))))))
 
   (reject "0 / Nothing is rejected in nominal struct fields"
           #rx"cannot contain uninhabited type|field .* cannot be uninhabited|uninhabited"
