@@ -100,6 +100,14 @@
                                     (rigid bname kind)))))
   (define links (make-hasheq))
   (define nat-links (make-hasheq))
+  (define nat-origins (make-hasheq))
+  (define nat-seq 0)
+
+  (define (fresh-nat-unknown! gamma reachable?)
+    (define nu (nat-unknown))
+    (set! nat-seq (add1 nat-seq))
+    (hash-set! nat-origins nu (list gamma reachable? nat-seq))
+    nu)
   (define expressions '())
   (define instances '())
   (define vector-caps '())
@@ -210,11 +218,17 @@
          (for/and ([k (in-hash-values (lin-expr-terms e))])
            (>= k 0))))
 
+  ;; Prefer solving the most recently introduced (innermost) nat-unknown so outer
+  ;; inference variables are never silently linked to inner branch-local unknowns.
   (define (find-solvable-nat-unknown diff)
-    (for/or ([(v k) (in-hash (lin-expr-terms diff))])
-      (and (nat-unknown? v)
-           (or (= k 1) (= k -1))
-           (cons v k))))
+    (for/fold ([best #f] [best-seq -1] #:result best) ([(v k) (in-hash (lin-expr-terms diff))])
+      (if (and (nat-unknown? v) (or (= k 1) (= k -1)))
+          (let* ([origin (hash-ref nat-origins v #f)]
+                 [seq (if origin (caddr origin) 0)])
+            (if (> seq best-seq)
+                (values (cons v k) seq)
+                (values best best-seq)))
+          (values best best-seq))))
 
   (define (unify-nat! left right source context [gamma #f] [reachable? #t])
     (define l (resolve-nat left))
@@ -222,11 +236,28 @@
     (define diff (lin-sub l r))
     (cond
       [(equal? diff (lin-const 0)) (void)]
+      [(not reachable?)
+       ;; An unreachable branch's constraints are vacuous and must never mutate
+       ;; outer live nat-unknowns. Only bind a nat-unknown introduced inside an
+       ;; unreachable branch itself.
+       (match (find-solvable-nat-unknown diff)
+         [(cons u k)
+          (define origin (hash-ref nat-origins u #f))
+          (define intro-reachable? (if origin (cadr origin) #t))
+          (unless intro-reachable?
+            (define rest (lin-expr (lin-expr-const diff) (hash-remove (lin-expr-terms diff) u)))
+            (define rhs (if (= k 1) (lin-neg rest) rest))
+            (unless (nat-occurs? u rhs)
+              (hash-set! nat-links u rhs)))]
+         [#f (void)])]
       [(find-solvable-nat-unknown diff)
        => (λ (vk)
             (match-define (cons u k) vk)
             (define rest (lin-expr (lin-expr-const diff) (hash-remove (lin-expr-terms diff) u)))
             (define rhs (if (= k 1) (lin-neg rest) rest))
+            (define origin (hash-ref nat-origins u #f))
+            (define intro-gamma (if origin (car origin) gamma))
+            (define intro-reachable? (if origin (cadr origin) reachable?))
             (cond
               [(nat-occurs? u rhs)
                (raise-syntax-error 'pre-racket
@@ -235,16 +266,15 @@
                                    source)]
               [(lin-syntactically-nonneg? rhs)
                (hash-set! nat-links u rhs)]
-              [(and gamma (or (not reachable?)
-                              (eq? (refine-prove gamma (pred-cmp '>= rhs (lin-const 0))) 'proved)))
+              [(or (not intro-reachable?)
+                   (and intro-gamma
+                        (eq? (refine-prove intro-gamma (pred-cmp '>= rhs (lin-const 0))) 'proved)))
                (hash-set! nat-links u rhs)]
               [else
                (raise-syntax-error 'pre-racket
                                    (format "~a: Nat index mismatch: cannot prove ~s = ~s"
                                            context (lin-expr->datum l) (lin-expr->datum r))
                                    source)]))]
-      [(and gamma (not reachable?))
-       (void)]
       [(and gamma (eq? (refine-prove gamma (pred-eq l r)) 'proved))
        (void)]
       [else
@@ -480,7 +510,7 @@
                              inst-source))
        (substitute-type raw-type rigid-types)]))
 
-  (define (call-signature expr name source reachable? [insts '()])
+  (define (call-signature expr name source reachable? gamma [insts '()])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(void not)))
       (raise-syntax-error 'pre-racket
                           (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
@@ -536,7 +566,7 @@
         (match-define `(,param-name : ,kind) binding)
         (cond
           [(eq? kind 'Nat)
-           (define nu (nat-unknown))
+           (define nu (fresh-nat-unknown! gamma reachable?))
            (set! instances (cons (list expr name source nu 'Nat reachable?) instances))
            (hash-set subs param-name (lin-var nu))]
           [else
@@ -869,7 +899,7 @@
          (infer-heap-op expr name args env source expected reachable? insts gamma)]
         [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
-         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? call-insts)))
+         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? gamma call-insts)))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'pre-racket
                                (format "~a: expected ~a argument(s), got ~a"
@@ -1340,7 +1370,7 @@
     (define (nat-param-or-fresh pname)
       (if (hash-has-key? explicit-subs pname)
           (hash-ref explicit-subs pname)
-          (lin-var (nat-unknown))))
+          (lin-var (fresh-nat-unknown! gamma reachable?))))
     (define (record-vec-elem!)
       (set! instances (cons (list expr name source elem-var 'VectorElem reachable?) instances)))
     (case name
@@ -1792,10 +1822,20 @@
     (cond
       [(eq? kind 'Nat)
        (define resolved-nat (resolve-nat (lin-var variable)))
-       (when (and inst-reachable? (not (dead-expr? call-expr)) (nat-unresolved? resolved-nat))
-         (raise-syntax-error 'pre-racket
-                             (format "~a: cannot infer Nat index parameter; use inst-at or a type annotation" callee)
-                             source))]
+       (when (and inst-reachable? (not (dead-expr? call-expr)))
+         (when (nat-unresolved? resolved-nat)
+           (raise-syntax-error 'pre-racket
+                               (format "~a: cannot infer Nat index parameter; use inst-at or a type annotation" callee)
+                               source))
+         (define origin (hash-ref nat-origins variable #f))
+         (define intro-gamma (and origin (car origin)))
+         (unless (or (lin-syntactically-nonneg? resolved-nat)
+                     (and intro-gamma
+                          (eq? (refine-prove intro-gamma (pred-cmp '>= resolved-nat (lin-const 0))) 'proved)))
+           (raise-syntax-error 'pre-racket
+                               (format "~a: inferred Nat index ~s cannot be proved non-negative at its call site"
+                                       callee (lin-expr->datum resolved-nat))
+                               source)))]
       [else
        (define type (resolve variable))
        (unless (and (or (not inst-reachable?) (dead-expr? call-expr))
