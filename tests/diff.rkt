@@ -1275,7 +1275,33 @@ SOURCE
              [r2 (match/values-at (drop-if-empty-void (ann (empty-vector) (Empty-Vectorof Void 1)) 0)
                    [(0) 99]
                    [(1 v) (drop-empty-vector v) 0])])
-        (values r1 r2)))))
+        (values r1 r2)))
+
+    (: read-untaken-neg (→ (View (Vectorof i32 1 0)) i32))
+    (define (read-untaken-neg v)
+      (if #f (vector-ref v -1) (vector-ref v 0)))
+
+    (: read-pair-untaken-neg (→ (View (Vectorof (⊗ i32 i32) 1 0)) (Values i32 i32)))
+    (define (read-pair-untaken-neg v)
+      (if #f (vector-ref v -1) (vector-ref v 0)))
+
+    (: pop-untaken-zero (→ (Vectorof i32 1 0) (Values (Vectorof i32 0 1) i32)))
+    (define (pop-untaken-zero v)
+      (if #f (vector-pop v 0) (vector-pop v 1)))
+
+    (: untaken-neg-offset-probe (→ (Values i32 i32 i32)))
+    (define (untaken-neg-offset-probe)
+      (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 1))]
+             [v1 (vector-push v0 0 73)]
+             [r1 (view (v1) (read-untaken-neg v1))])
+        (let*-values ([(v0b r2) (pop-untaken-zero v1)])
+          (drop-empty-vector v0b)
+          (let* ([p0 (ann (empty-vector) (Empty-Vectorof (⊗ i32 i32) 1))]
+                 [p1 (vector-push p0 0 10 20)])
+            (let*-values ([(a b) (view (p1) (read-pair-untaken-neg p1))]
+                          [(p0b _x _y) (vector-pop p1 1)])
+              (drop-empty-vector p0b)
+              (values r1 r2 (i32+ a b)))))))))
 
 (module+ test
   (for ([fixture (in-list non-returning-box-operand-fixtures)])
@@ -1355,7 +1381,8 @@ SOURCE
                   `(("refine-probe" . ,(eval-ok '(97 122 127 -1 255 130 398)))))
     (check-equal? (eval-pre-racket-exports (compile-datums-checked vector-diff-program))
                   `(("vector-probe" . ,(eval-ok '(100 370 400 25 242)))
-                    ("drop-if-empty-probe" . ,(eval-ok '(42 99)))))
+                    ("drop-if-empty-probe" . ,(eval-ok '(42 99)))
+                    ("untaken-neg-offset-probe" . ,(eval-ok '(73 73 30)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
