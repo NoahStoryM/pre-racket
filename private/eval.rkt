@@ -30,12 +30,20 @@
 (struct ebox-val (id gen) #:transparent)
 (struct view-box-val (id gen token) #:transparent)
 (struct view-ebox-val (id gen token) #:transparent)
+(struct vec-val (id gen) #:transparent)
+(struct view-vec-val (id gen token) #:transparent)
 (struct sum-val (tag payload) #:transparent)
 (struct struct-val (variant fields) #:transparent)
 
 ;; Abstract linear heap cell with generation counter and state:
 ;;   state : 'empty | (full payload) | 'freed
 (struct heap-cell (gen state) #:transparent)
+;; Abstract linear vector heap cell with sparse element map (hasheqv):
+;;   state  : 'live | 'freed
+;;   cap    : immutable logical capacity (exact-nonnegative-integer?)
+;;   filled : current element count (0 <= filled <= cap)
+;;   elems  : sparse hasheqv mapping 0 <= idx < filled to payload value list
+(struct vec-cell (gen state cap filled elems) #:transparent)
 (struct full (payload) #:transparent)
 (struct stack-payload (values) #:transparent)
 (struct nominal-payload (variant fields) #:transparent)
@@ -114,6 +122,8 @@
         [(ebox-val id gen) (view-ebox-val id gen token)]
         [(view-box-val id gen tok) (view-box-val id gen tok)]
         [(view-ebox-val id gen tok) (view-ebox-val id gen tok)]
+        [(vec-val id gen) (view-vec-val id gen token)]
+        [(view-vec-val id gen tok) (view-vec-val id gen tok)]
         [(struct-val vname fields)
          (struct-val vname (map (λ (f) (project-view-val f token)) fields))]
         [(sum-val tag payload)
@@ -165,6 +175,22 @@
       (hash-set! heap id (heap-cell next-gen next-state))
       next-gen)
 
+    (define (alloc-vec! cap)
+      (define id next-id)
+      (set! next-id (add1 next-id))
+      (hash-set! heap id (vec-cell 0 'live cap 0 (hasheqv)))
+      (vec-val id 0))
+
+    (define (require-live-vec! val)
+      (unless (vec-val? val) (trap! 'ownership))
+      (define id (vec-val-id val))
+      (define cell (hash-ref heap id #f))
+      (unless (and (vec-cell? cell)
+                   (eq? (vec-cell-state cell) 'live)
+                   (= (vec-cell-gen cell) (vec-val-gen val)))
+        (trap! 'ownership))
+      (values id cell))
+
     ;; Convert between stack values and box payloads so generic put/take/swap/peek
     ;; interoperate seamlessly with nominal struct constructors, field ops, and match.
     (define (pack-box-payload vals)
@@ -182,7 +208,7 @@
       (for/fold ([acc '()]) ([e (in-list exprs)])
         (append acc (eval-expr e env))))
 
-    (define (apply-primitive callee arg-vals)
+    (define (apply-primitive callee arg-vals expr)
       (define (bin2 f)
         (match arg-vals
           [(list a b) (list (f a b))]
@@ -270,6 +296,87 @@
               (trap! 'ownership))
             (define out-vals (unpack-box-payload (full-payload (heap-cell-state cell))))
             (map (λ (v) (project-view-val v tok)) out-vals)]
+           [_ (trap! 'arity)])]
+        [(empty-vector)
+         (unless (null? arg-vals) (trap! 'arity))
+         (match (hash-ref results expr #f)
+           [`((Vectorof ,_ ,f ,e))
+            (define cap (lin-constant? (lin-add f e)))
+            (unless (and cap (>= cap 0)) (trap! 'ownership))
+            (list (alloc-vec! cap))]
+           [_ (trap! 'ownership)])]
+        [(drop-empty-vector)
+         (match arg-vals
+           [(list v)
+            (define-values (id cell) (require-live-vec! v))
+            (unless (zero? (vec-cell-filled cell)) (trap! 'ownership))
+            (hash-set! heap id (vec-cell (add1 (vec-cell-gen cell)) 'freed (vec-cell-cap cell) 0 (hasheqv)))
+            '()]
+           [_ (trap! 'arity)])]
+        [(vector-push)
+         (match arg-vals
+           [(list* v k payload-vals)
+            (define-values (id cell) (require-live-vec! v))
+            (define filled (vec-cell-filled cell))
+            (define cap (vec-cell-cap cell))
+            (unless (and (exact-integer? k) (= k filled) (< filled cap))
+              (trap! 'ownership))
+            (define next-gen (add1 (vec-cell-gen cell)))
+            (define next-elems (hash-set (vec-cell-elems cell) k payload-vals))
+            (hash-set! heap id (vec-cell next-gen 'live cap (add1 filled) next-elems))
+            (list (vec-val id next-gen))]
+           [_ (trap! 'arity)])]
+        [(vector-pop)
+         (match arg-vals
+           [(list v k)
+            (define-values (id cell) (require-live-vec! v))
+            (define filled (vec-cell-filled cell))
+            (define cap (vec-cell-cap cell))
+            (unless (and (exact-integer? k) (= k filled) (> filled 0))
+              (trap! 'ownership))
+            (define idx (sub1 k))
+            (define elems (vec-cell-elems cell))
+            (unless (hash-has-key? elems idx) (trap! 'ownership))
+            (define popped (hash-ref elems idx))
+            (define next-elems (hash-remove elems idx))
+            (define next-gen (add1 (vec-cell-gen cell)))
+            (hash-set! heap id (vec-cell next-gen 'live cap idx next-elems))
+            (cons (vec-val id next-gen) popped)]
+           [_ (trap! 'arity)])]
+        [(vector-swap)
+         (match arg-vals
+           [(list* v i new-vals)
+            (define-values (id cell) (require-live-vec! v))
+            (define filled (vec-cell-filled cell))
+            (define cap (vec-cell-cap cell))
+            (unless (and (exact-integer? i) (<= 0 i) (< i filled))
+              (trap! 'ownership))
+            (define elems (vec-cell-elems cell))
+            (unless (hash-has-key? elems i) (trap! 'ownership))
+            (define old-vals (hash-ref elems i))
+            (define next-elems (hash-set elems i new-vals))
+            (define next-gen (add1 (vec-cell-gen cell)))
+            (hash-set! heap id (vec-cell next-gen 'live cap filled next-elems))
+            (cons (vec-val id next-gen) old-vals)]
+           [_ (trap! 'arity)])]
+        [(vector-ref)
+         (match arg-vals
+           [(list vv i)
+            (unless (view-vec-val? vv) (trap! 'ownership))
+            (define tok (view-vec-val-token vv))
+            (require-token! tok)
+            (define id (view-vec-val-id vv))
+            (define cell (hash-ref heap id #f))
+            (unless (and (vec-cell? cell)
+                         (eq? (vec-cell-state cell) 'live)
+                         (= (vec-cell-gen cell) (view-vec-val-gen vv)))
+              (trap! 'ownership))
+            (define filled (vec-cell-filled cell))
+            (unless (and (exact-integer? i) (<= 0 i) (< i filled))
+              (trap! 'ownership))
+            (define elems (vec-cell-elems cell))
+            (unless (hash-has-key? elems i) (trap! 'ownership))
+            (map (λ (val) (project-view-val val tok)) (hash-ref elems i))]
            [_ (trap! 'arity)])]
         [else #f]))
 
@@ -417,7 +524,7 @@
          (define arg-vals (eval-operands args env))
          (cond
            [(hash-ref operations callee #f) => (λ (op) (apply-nominal-op op arg-vals))]
-           [(apply-primitive callee arg-vals) => values]
+           [(apply-primitive callee arg-vals expr) => values]
            [(hash-ref def-by-name callee #f) => (λ (def) (call-definition def arg-vals))]
            [else (trap! 'unreachable)])]))
 
@@ -426,7 +533,12 @@
     ;; Zero-leak invariant: on normal return of a monomorphic scalar export,
     ;; every allocated heap handle must have been explicitly freed via debox.
     (for ([(_id cell) (in-hash heap)])
-      (unless (eq? (heap-cell-state cell) 'freed)
+      (define freed?
+        (cond
+          [(heap-cell? cell) (eq? (heap-cell-state cell) 'freed)]
+          [(vec-cell? cell) (eq? (vec-cell-state cell) 'freed)]
+          [else #f]))
+      (unless freed?
         (trap! 'leak)))
     (eval-ok final-vals)))
 
