@@ -378,7 +378,39 @@
        (define (probe)
          (let ([x 7])
            (other-as 7))))
-     #rx"unbound variable"))
+     #rx"unbound variable")
+    ;; Astra review: inst-at Refine must not capture caller's local variable by spelling:
+    (check-rejected
+     '((: ident (All (a) (→ a a)))
+       (define (ident v) v)
+       (define-syntax-rule (same rhs outer)
+         ((inst-at ident 0 (Refine [x : i32] (= x outer))) rhs))
+       (: probe (→ i32))
+       (define (probe)
+         (let ([x 7])
+           (same 9 x))))
+     #rx"unbound variable")
+    ;; Alpha-renamed binder in inst-at rejects identically as unbound:
+    (check-rejected
+     '((: ident (All (a) (→ a a)))
+       (define (ident v) v)
+       (define-syntax-rule (same rhs outer)
+         ((inst-at ident 0 (Refine [q : i32] (= q outer))) rhs))
+       (: probe (→ i32))
+       (define (probe)
+         (let ([x 7])
+           (same 9 x))))
+     #rx"unbound variable")
+    ;; Closed Refine in inst-at continues to compile and evaluate cleanly:
+    (define closed-inst
+      (compile-datums-checked
+       '((: ident (All (a) (→ a a)))
+         (define (ident v) v)
+         (: probe (→ i32))
+         (define (probe)
+           (let ([x 7])
+             ((inst-at ident 0 (Refine [x : i32] (= x x))) 9))))))
+    (check-equal? (eval-pre-racket-export closed-inst 'probe) (eval-ok '(9))))
 
   (test-case "Inferred branch types widen to i32 across if and match without imposing a sibling refinement"
     (define checked

@@ -94,7 +94,7 @@
     (define name (binding id ctx))
     (unless (symbol? name) (raise-syntax-error 'pre-racket "unbound variable" site))
     (datum->syntax id name site))
-  (define (walk-inst-at form call)
+  (define (walk-inst-at form ctx call)
     (define site (or (syntax-property form source-key) call form))
     (syntax-parse form
       #:datum-literals (inst-at)
@@ -106,10 +106,10 @@
        (define callee*
          (cond
            [(identifier? #'callee) #'callee]
-           [(inst-at-head? #'callee) (walk-inst-at #'callee call)]
+           [(inst-at-head? #'callee) (walk-inst-at #'callee ctx call)]
            [else (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
        (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
-       (datum->syntax form (list #'inst-at callee* k* #'type) site)]
+       (datum->syntax form (list #'inst-at callee* k* (rewrite-refine-type #'type ctx call)) site)]
       [_ (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
   ;; Hygienically introduce the Refine binder in a child definition context and
   ;; resolve value-position identifiers by syntax identity, keeping operator heads intact.
@@ -356,7 +356,7 @@
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
             [_ (raise-syntax-error 'pre-racket "invalid expression" site)])])]
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
-       (rebuild (cons (walk-inst-at #'head-form call) (map sub (syntax->list #'(arg ...)))))]
+       (rebuild (cons (walk-inst-at #'head-form ctx call) (map sub (syntax->list #'(arg ...)))))]
       [_ (raise-syntax-error 'pre-racket "invalid expression" site)]))
   (define ctx (syntax-local-make-definition-context))
   (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))
