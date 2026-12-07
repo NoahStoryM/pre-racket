@@ -68,6 +68,8 @@
           [`(if ,_ ... (then ,t ...)) (count-ops t op)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
           [`(block ,_ ,body ...) (count-ops body op)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(loop ,_ ,body ...) (count-ops body op)]
           [_ 0])))
     (define (func-body-by-id mod id)
       (wasm-func-body
@@ -147,6 +149,8 @@
           [`(if ,_ ... (then ,t ...)) (count-ops t op)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
           [`(block ,_ ,body ...) (count-ops body op)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(loop ,_ ,body ...) (count-ops body op)]
           [_ 0])))
     (define (func-body-by-id mod id)
       (wasm-func-body
@@ -182,6 +186,8 @@
           [`(if ,_ ... (then ,t ...)) (count-ops t op)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
           [`(block ,_ ,body ...) (count-ops body op)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(loop ,_ ,body ...) (count-ops body op)]
           [_ 0])))
     ;; Extract per-arm instruction lists (in tag order) from a br_table dispatch block.
     (define (extract-br-table-arms instrs)
@@ -274,6 +280,8 @@
           [`(if ,_ ... (then ,t ...)) (count-ops t op)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
           [`(block ,_ ,body ...) (count-ops body op)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(loop ,_ ,body ...) (count-ops body op)]
           [_ 0])))
     (define (count-allocator-calls instrs prefix)
       (for/sum ([ins (in-list instrs)])
@@ -286,6 +294,8 @@
           [`(if ,_ ... (then ,t ...)) (count-allocator-calls t prefix)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-allocator-calls body prefix)]
           [`(block ,_ ,body ...) (count-allocator-calls body prefix)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-allocator-calls body prefix)]
+          [`(loop ,_ ,body ...) (count-allocator-calls body prefix)]
           [_ 0])))
     (define (func-body-by-id mod id)
       (wasm-func-body
@@ -320,6 +330,8 @@
           [`(if ,_ ... (then ,t ...)) (count-ops t op)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
           [`(block ,_ ,body ...) (count-ops body op)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(loop ,_ ,body ...) (count-ops body op)]
           [_ 0])))
     (define (count-allocator-calls instrs prefix)
       (for/sum ([ins (in-list instrs)])
@@ -330,6 +342,8 @@
           [`(if ,_ ... (then ,t ...)) (count-allocator-calls t prefix)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-allocator-calls body prefix)]
           [`(block ,_ ,body ...) (count-allocator-calls body prefix)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-allocator-calls body prefix)]
+          [`(loop ,_ ,body ...) (count-allocator-calls body prefix)]
           [_ 0])))
     (define (func-by-id mod id)
       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod)))
@@ -442,6 +456,8 @@
           [`(if ,_ ... (then ,t ...)) (count-ops t op)]
           [`(block ,_ (result ,_ ...) ,body ...) (count-ops body op)]
           [`(block ,_ ,body ...) (count-ops body op)]
+          [`(loop ,_ (result ,_ ...) ,body ...) (count-ops body op)]
+          [`(loop ,_ ,body ...) (count-ops body op)]
           [_ 0])))
     (define (count-allocator-calls instrs rx)
       (for/sum ([ins (in-list instrs)])
