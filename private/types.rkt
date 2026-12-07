@@ -691,7 +691,7 @@
                           (bindings->nat-env bindings)
                           (bindings->prov-env bindings)
                           bindings nominals aliases body-stx (list name)
-                          #:allow-channel? #t)))
+                          #:allow-channel? #f)))
 
 ;; --- Normalization ---
 
@@ -934,26 +934,13 @@
 ;; Values never nests and never appears inside ⊕ or any Value position.
 (define (normalize-channel-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
                                  #:defer-checks? [defer-checks? #f])
-  (define (norm d [te type-env] [ne nat-env] [pe prov-env] [act active])
-    (normalize-channel-datum d te ne pe kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (define (norm-val d)
     (normalize-value-datum d type-env nat-env prov-env kind-env nominals aliases source active #:defer-checks? defer-checks?))
   (match datum
-    [(or (unbound-nat-id name) (unbound-prov-id name))
-     (norm name)]
-    [`(,(or (unbound-nat-id name) (unbound-prov-id name)) ,args ...)
-     (norm (cons name args))]
     [`(Values) '(Values)]
     [`(Values ,single) (norm-val single)]
     [`(Values ,parts ...)
      `(Values ,@(map norm-val parts))]
-    [(? symbol? name) #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name #f type-env nat-env prov-env kind-env nominals aliases source active norm
-                       #:defer-checks? defer-checks?)]
-    [`(,(? symbol? name) ,args ...)
-     #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env nat-env prov-env kind-env nominals aliases source active norm
-                       #:defer-checks? defer-checks?)]
     [_ (norm-val datum)]))
 
 (define (normalize-inst-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
@@ -1025,8 +1012,8 @@
 
 (define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
                               #:defer-checks? [defer-checks? #f])
-  (normalize-channel-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source
-                           #:defer-checks? defer-checks?))
+  (normalize-value-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source
+                         #:defer-checks? defer-checks?))
 
 (define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (normalize-inst-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source
