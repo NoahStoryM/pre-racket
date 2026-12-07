@@ -6,7 +6,8 @@
          "check.rkt"
          "structs.rkt"
          "types.rkt"
-         "wasm-ir.rkt")
+         "wasm-ir.rkt"
+         "wasm-opt.rkt")
 
 (provide lower-to-wasm)
 
@@ -136,7 +137,7 @@
            [_ ins]))
        (loop rest (cons cleaned acc))])))
 
-(define (lower-to-wasm checked)
+(define (lower-to-wasm checked #:opt? [opt? (current-wasm-opt?)])
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
   (match-define (checked-module definitions operations results dead resolved-matches vector-sizes) checked)
@@ -164,7 +165,8 @@
   (define all-globals
     (cons (wasm-global '$bump #t 'i32 '(i32.const 4)) (reverse bucket-globals)))
   (define all-functions (append bucket-funcs functions))
-  (wasm-module (wasm-memory 1 1) all-globals all-functions exports))
+  (define mod (wasm-module (wasm-memory 1 1) all-globals all-functions exports))
+  (if opt? (optimize-wasm-module mod) mod))
 
 (define (lower-function def names operations results dead resolved-matches vector-sizes allocator-call)
   (match-define (definition name params scheme body _) def)
