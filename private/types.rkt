@@ -2,18 +2,20 @@
 
 (require racket/list racket/match)
 
-(provide normalize-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-signature normalize-scheme
+(provide normalize-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-prov-arg normalize-signature normalize-scheme
          normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
-         scheme-parts signature-parts substitute-type substitute-nat-expr instantiate-signature
-         (struct-out unknown) (struct-out nat-unknown) (struct-out rigid) (struct-out layout)
+         scheme-parts signature-parts substitute-type substitute-nat-expr substitute-prov instantiate-signature
+         (struct-out unknown) (struct-out nat-unknown) (struct-out prov-unknown) (struct-out rigid) (struct-out layout)
+         (struct-out prov-root) (struct-out prov-var) (struct-out prov-left) (struct-out prov-right) (struct-out split-id)
+         prov-expr? prov->datum
          (struct-out lin-expr)
          lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant? lin-subst lin-eval lin-expr->datum
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
-         current-pre-racket-tier current-refine-var-scope unbound-nat-key reserved-forms reserved-name?
+         current-pre-racket-tier current-refine-var-scope unbound-nat-key unbound-prov-key reserved-forms reserved-name?
          (struct-out refine-self) (struct-out refine-var) (struct-out refine-nat) (struct-out refine-idx)
          refine-type? refine-alpha-equal? refine-pred-bindings
-         vector-type?
+         vector-type? slice-type?
          kind? binder-kind?
          word-type? stack-type? zero-factor? uninhabited-type? single-inhabited-sum-arm copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
          apply-kind-env
@@ -22,8 +24,36 @@
 ;; Both forms of type variable range over Word types.
 (struct unknown ())
 (struct nat-unknown ())
+(struct prov-unknown ())
 (struct rigid (name kind))
 (struct layout (size align offsets) #:transparent)
+
+;; Erased slice provenance sort (strictly distinct from Type/Word/Copy/Nat).
+;; split-id is intentionally opaque (compared by eq?) so generative split
+;; identities cannot be forged or equated structurally.
+(struct split-id (label))
+(struct prov-root () #:transparent)
+(struct prov-var (name) #:transparent)
+(struct prov-left (id parent) #:transparent)
+(struct prov-right (id parent) #:transparent)
+
+(define (prov-expr? x)
+  (or (prov-root? x)
+      (prov-var? x)
+      (prov-left? x)
+      (prov-right? x)
+      (prov-unknown? x)
+      (and (rigid? x) (eq? (rigid-kind x) 'Prov))))
+
+(define (prov->datum p)
+  (match p
+    [(prov-root) 'Root]
+    [(prov-var name) name]
+    [(rigid name 'Prov) name]
+    [(? prov-unknown?) '?p]
+    [(prov-left id parent) `(Left ,(split-id-label id) ,(prov->datum parent))]
+    [(prov-right id parent) `(Right ,(split-id-label id) ,(prov->datum parent))]
+    [_ p]))
 
 ;; Affine linear expression over exact integers: const + sum_{v in terms} terms[v] * v
 ;; Invariant: all values in terms are non-zero exact integers.
@@ -127,15 +157,20 @@
 (define current-pre-racket-tier (make-parameter 'main))
 (define current-refine-var-scope (make-parameter #f))
 (define unbound-nat-key 'pre-racket-unbound-nat)
+(define unbound-prov-key 'pre-racket-unbound-prov)
 (struct unbound-nat-id (name) #:transparent)
+(struct unbound-prov-id (name) #:transparent)
 
-;; Convert type/index syntax to datum while preserving lexical Nat hygiene markers
-;; so normalization can reject macro-introduced free Nat identifiers in Nat positions
-;; while still resolving same-spelled type aliases/nominals in Type positions.
+;; Convert type/index/provenance syntax to datum while preserving lexical Nat/Prov
+;; hygiene markers so normalization can reject macro-introduced free Nat/Prov
+;; identifiers in Nat/Prov positions while still resolving same-spelled type
+;; aliases/nominals in Type positions.
 (define (stx->type-datum stx)
   (cond
     [(and (identifier? stx) (syntax-property stx unbound-nat-key))
      (unbound-nat-id (syntax-e stx))]
+    [(and (identifier? stx) (syntax-property stx unbound-prov-key))
+     (unbound-prov-id (syntax-e stx))]
     [(syntax? stx)
      (define d (syntax-e stx))
      (if (pair? d)
@@ -159,10 +194,13 @@
     [`(Refine ,_ ,_) #t]
     [_ #f]))
 
-(define (vector-type? type)
+(define (slice-type? type)
   (match type
-    [`(Vectorof ,_ ,_ ,_) #t]
+    [`(Slice ,_ ,_ ,_ ,_) #t]
     [_ #f]))
+
+(define (vector-type? type)
+  (slice-type? type))
 
 (define (refine-pred-bindings pred)
   (let loop ([p pred] [acc '()])
@@ -187,9 +225,10 @@
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof Vectorof Empty-Vectorof View Refine Struct Values U ⊎ Void Nothing
-                   → -> ⊸ ∀ All Type Word Copy Nat void not ebox debox put take swap peek box-ref
+      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof Vectorof Empty-Vectorof Slice View Refine Struct Values U ⊎ Void Nothing
+                   → -> ⊸ ∀ All Type Word Copy Nat Prov Root void not ebox debox put take swap peek box-ref
                    empty-vector drop-empty-vector vector-push vector-pop vector-swap vector-ref
+                   vector-split-at vector-append
                    i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
                    s32shr s32< s32<= s32> s32>=
                    u32shr u32< u32<= u32> u32>=))))
@@ -198,7 +237,7 @@
   (memq kind '(Type Word Copy)))
 
 (define (binder-kind? kind)
-  (memq kind '(Type Word Copy Nat)))
+  (memq kind '(Type Word Copy Nat Prov)))
 
 ;; A handle's representation is independent of its pointee's layout.
 ;; Conservative single-Word inheritance: a 1-field nominal struct inherits Word
@@ -206,7 +245,7 @@
 ;; Additive zero 0, finite sums, and multi-branch sums (⊕ ...) are not Word types.
 (define (word-type? type [names '()] [seen '()])
   (match type
-    [(or 'i32 'Boolean `(Refine ,_ ,_) `(Box ,_) `(EBox ,_) `(Vectorof ,_ ,_ ,_) (? unknown?) (rigid _ (? kind?))) #t]
+    [(or 'i32 'Boolean `(Refine ,_ ,_) `(Box ,_) `(EBox ,_) `(Slice ,_ ,_ ,_ ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -276,7 +315,7 @@
       [`(View ,_) #t]
       [`(Box ,inner) (loop inner)]
       [`(EBox ,inner) (loop inner)]
-      [`(Vectorof ,inner ,_ ,_) (loop inner)]
+      [`(Slice ,_ ,inner ,_ ,_) (loop inner)]
       [`(⊗ ,parts ...) (ormap loop parts)]
       [`(⊕ ,arms ...) (ormap loop arms)]
       [`(,(? nominal-struct-head? head) ,args ...)
@@ -339,7 +378,7 @@
      (if (and entry (eq? (caddr entry) 'Copy)) name `(View ,name))]
     [`(Box ,_) `(View ,type)]
     [`(EBox ,_) `(View ,type)]
-    [`(Vectorof ,_ ,_ ,_) `(View ,type)]
+    [`(Slice ,_ ,_ ,_ ,_) `(View ,type)]
     [`(⊗ ,parts ...)
      (pack-product (append-map (λ (p) (unpack-channel-type (view-project p kind-env))) parts))]
     [`(⊕ ,arms ...)
@@ -363,7 +402,8 @@
           (match t
             [`(Refine ,_ ,_) t]
             [(? lin-expr?) t]
-            [`(Vectorof ,a ,f ,e) `(Vectorof ,(loop a) ,f ,e)]
+            [(? prov-expr?) t]
+            [`(Slice ,p ,a ,f ,e) `(Slice ,p ,(loop a) ,f ,e)]
             [(? symbol? name) (hash-ref subs name name)]
             [`(,head ,args ...) `(,head ,@(map loop args))]
             [_ t])))))
@@ -399,7 +439,9 @@
 (define (type-datum type)
   (match type
     [`(Refine ,x ,pred) `(Refine [,x : i32] ,(refine-pred->datum pred x))]
-    [`(Vectorof ,a ,f ,e) `(Vectorof ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
+    [`(Slice ,(prov-root) ,a ,f ,e) `(Vectorof ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
+    [`(Slice ,p ,a ,f ,e) `(Slice ,(prov->datum p) ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
+    [(? prov-expr? p) (prov->datum p)]
     [(? lin-expr? le) (lin-expr->datum le)]
     [(? nat-unknown?) '?n]
     [(rigid name _) name]
@@ -553,8 +595,8 @@
                                 (match ps
                                   [(list (? identifier? pn) colon (? identifier? pk))
                                    #:when (and (eq? (syntax-e colon) ':)
-                                               (eq? (syntax-e pk) 'Nat))
-                                   (list (syntax-e pn) 'Nat pn)]
+                                               (memq (syntax-e pk) '(Nat Prov)))
+                                   (list (syntax-e pn) (syntax-e pk) pn)]
                                   [_ (raise-syntax-error
                                       'pre-racket
                                       "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
@@ -601,6 +643,10 @@
   (for/hasheq ([b (in-list bindings)] #:when (eq? (caddr b) 'Nat))
     (values (car b) (lin-var (car b)))))
 
+(define (bindings->prov-env bindings)
+  (for/hasheq ([b (in-list bindings)] #:when (eq? (caddr b) 'Prov))
+    (values (car b) (prov-var (car b)))))
+
 (define (type-var-names kind-env)
   (for/list ([b (in-list kind-env)] #:when (kind? (caddr b)))
     (car b)))
@@ -608,7 +654,7 @@
 ;; Evaluate an alias reference in its own lexical scope (no capture from caller ∀
 ;; or enclosing alias parameters), after validating all supplied type arguments
 ;; in the caller's environment.
-(define (apply-type-alias name args type-env nat-env kind-env nominals aliases source active normalize-body
+(define (apply-type-alias name args type-env nat-env prov-env kind-env nominals aliases source active normalize-body
                           #:defer-checks? [defer-checks? #f])
   (define alias (hash-ref aliases name))
   (when (memq name active)
@@ -623,7 +669,7 @@
                            (format "type alias ~a expects ~a type argument(s), got 0"
                                    name (length params))
                            source))
-     (normalize-body body-datum (hasheq) (hasheq) (cons name active))]
+     (normalize-body body-datum (hasheq) (hasheq) (hasheq) (cons name active))]
     [else
      (when (null? params)
        (raise-syntax-error 'pre-racket
@@ -634,16 +680,20 @@
                            (format "type alias ~a expects ~a type argument(s), got ~a"
                                    name (length params) (length args))
                            source))
-     (define-values (alias-type-env alias-nat-env)
-       (for/fold ([te (hasheq)] [ne (hasheq)])
+     (define-values (alias-type-env alias-nat-env alias-prov-env)
+       (for/fold ([te (hasheq)] [ne (hasheq)] [pe (hasheq)])
                  ([p (in-list params)] [pk (in-list param-kinds)] [arg (in-list args)])
-         (if (eq? pk 'Nat)
-             (values te (hash-set ne p (normalize-nat-datum arg nat-env source)))
-             (values (hash-set te p
-                               (normalize-inst-datum arg type-env nat-env kind-env nominals aliases source active
-                                                     #:defer-checks? defer-checks?))
-                     ne))))
-     (normalize-body body-datum alias-type-env alias-nat-env (cons name active))]))
+         (cond
+           [(eq? pk 'Nat)
+            (values te (hash-set ne p (normalize-nat-datum arg nat-env source)) pe)]
+           [(eq? pk 'Prov)
+            (values te ne (hash-set pe p (normalize-prov-datum arg prov-env source)))]
+           [else
+            (values (hash-set te p
+                              (normalize-inst-datum arg type-env nat-env prov-env kind-env nominals aliases source active
+                                                    #:defer-checks? defer-checks?))
+                    ne pe)])))
+     (normalize-body body-datum alias-type-env alias-nat-env alias-prov-env (cons name active))]))
 
 (define (validate-type-aliases aliases nominals)
   (for ([(name alias) (in-hash aliases)])
@@ -653,11 +703,12 @@
     (define bindings
       (for/list ([p (in-list (type-alias-params alias))]
                  [pk (in-list (type-alias-param-kinds alias))])
-        `(,p : ,(if (eq? pk 'Nat) 'Nat 'Copy))))
+        `(,p : ,(cond [(eq? pk 'Nat) 'Nat] [(eq? pk 'Prov) 'Prov] [else 'Copy]))))
     (define body-stx (type-alias-body alias))
     (normalize-inst-datum (syntax->datum body-stx)
                           (bindings->type-env bindings)
                           (bindings->nat-env bindings)
+                          (bindings->prov-env bindings)
                           bindings nominals aliases body-stx (list name))))
 
 ;; --- Normalization ---
@@ -700,6 +751,24 @@
     [_
      (raise-syntax-error 'pre-racket
                          (format "expected a Nat index expression (non-negative integer, Nat variable, or (+ ...)), got ~s" datum)
+                         source)]))
+
+(define (normalize-prov-datum datum prov-env source)
+  (match datum
+    ['Root (prov-root)]
+    [(unbound-prov-id s)
+     (raise-syntax-error 'pre-racket
+                         (format "Prov expression: unbound Prov variable ~a" s)
+                         source)]
+    [(? symbol? s)
+     (hash-ref prov-env s
+               (λ ()
+                 (raise-syntax-error 'pre-racket
+                                     (format "Prov expression: unbound Prov variable ~a" s)
+                                     source)))]
+    [_
+     (raise-syntax-error 'pre-racket
+                         (format "expected a Prov expression (Root or a bound Prov variable), got ~s" datum)
                          source)]))
 
 (define (normalize-refine-datum binder-spec pred-datum nat-env source)
@@ -753,10 +822,10 @@
                              source)]))
   `(Refine ,x ,(norm-pred pred-datum)))
 
-(define (normalize-value-type datum type-env nat-env kind-env nominals aliases source [active '()]
+(define (normalize-value-type datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
                               #:defer-checks? [defer-checks? #f])
-  (define (normalize d [te type-env] [ne nat-env] [act active])
-    (normalize-value-type d te ne kind-env nominals aliases source act #:defer-checks? defer-checks?))
+  (define (normalize d [te type-env] [ne nat-env] [pe prov-env] [act active])
+    (normalize-value-type d te ne pe kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (define (nominal-instance head args)
     (define parameters (nominal-bindings head))
     (unless (= (length parameters) (length args))
@@ -774,9 +843,9 @@
                               source))))
     (cons head args))
   (match datum
-    [(unbound-nat-id name)
+    [(or (unbound-nat-id name) (unbound-prov-id name))
      (normalize name)]
-    [`(,(unbound-nat-id name) ,args ...)
+    [`(,(or (unbound-nat-id name) (unbound-prov-id name)) ,args ...)
      (normalize (cons name args))]
     ['i32 'i32]
     ['Boolean 'Boolean]
@@ -785,31 +854,41 @@
     [`(Refine ,_ ...)
      (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]
     [`(Empty-Vectorof ,element ,cap)
-     `(Vectorof ,(normalize-object-datum element type-env nat-env kind-env nominals aliases source active
-                                         #:defer-checks? defer-checks?)
-                ,(lin-const 0)
-                ,(normalize-nat-datum cap nat-env source))]
+     `(Slice ,(prov-root)
+             ,(normalize-object-datum element type-env nat-env prov-env kind-env nominals aliases source active
+                                      #:defer-checks? defer-checks?)
+             ,(lin-const 0)
+             ,(normalize-nat-datum cap nat-env source))]
     [`(Empty-Vectorof ,_ ...)
      (raise-syntax-error 'pre-racket "expected (Empty-Vectorof A cap)" source)]
     [`(Vectorof ,element ,filled ,empty)
-     `(Vectorof ,(normalize-object-datum element type-env nat-env kind-env nominals aliases source active
-                                         #:defer-checks? defer-checks?)
-                ,(normalize-nat-datum filled nat-env source)
-                ,(normalize-nat-datum empty nat-env source))]
+     `(Slice ,(prov-root)
+             ,(normalize-object-datum element type-env nat-env prov-env kind-env nominals aliases source active
+                                      #:defer-checks? defer-checks?)
+             ,(normalize-nat-datum filled nat-env source)
+             ,(normalize-nat-datum empty nat-env source))]
     [`(Vectorof ,_ ...)
      (raise-syntax-error 'pre-racket "expected (Vectorof A filled empty)" source)]
+    [`(Slice ,prov ,element ,filled ,empty)
+     `(Slice ,(normalize-prov-datum prov prov-env source)
+             ,(normalize-object-datum element type-env nat-env prov-env kind-env nominals aliases source active
+                                      #:defer-checks? defer-checks?)
+             ,(normalize-nat-datum filled nat-env source)
+             ,(normalize-nat-datum empty nat-env source))]
+    [`(Slice ,_ ...)
+     (raise-syntax-error 'pre-racket "expected (Slice P A filled empty)" source)]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (hash-ref type-env name)]
     [(? symbol? name) #:when (hash-has-key? aliases name)
-     (apply-type-alias name #f type-env nat-env kind-env nominals aliases source active normalize
+     (apply-type-alias name #f type-env nat-env prov-env kind-env nominals aliases source active normalize
                        #:defer-checks? defer-checks?)]
     [`(,(? symbol? name) ,args ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env nat-env kind-env nominals aliases source active normalize
+     (apply-type-alias name args type-env nat-env prov-env kind-env nominals aliases source active normalize
                        #:defer-checks? defer-checks?)]
     [`(,constructor ,element) #:when (memq constructor '(Box Boxof EBox Empty-Boxof))
      (define canonical (if (memq constructor '(Box Boxof)) 'Box 'EBox))
-     `(,canonical ,(normalize-object-datum element type-env nat-env kind-env nominals aliases source active
+     `(,canonical ,(normalize-object-datum element type-env nat-env prov-env kind-env nominals aliases source active
                                            #:defer-checks? defer-checks?))]
     [(? symbol? name) #:when (hash-has-key? nominals name)
      (nominal-instance (hash-ref nominals name) '())]
@@ -819,11 +898,11 @@
      (when (null? (nominal-bindings head))
        (raise-syntax-error 'pre-racket (format "write the monomorphic type ~a without parentheses" name) source))
      (nominal-instance head (map normalize args))]
-    [_ (raise-syntax-error 'pre-racket "expected i32, Boolean, (Box T), (EBox T), (Vectorof A f e), a declared structure type, or a bound type variable"
+    [_ (raise-syntax-error 'pre-racket "expected i32, Boolean, (Box T), (EBox T), (Vectorof A f e), (Slice P A f e), a declared structure type, or a bound type variable"
                            source)]))
 
-(define (normalize-word-type datum type-env nat-env kind-env nominals aliases source [active '()])
-  (define type (normalize-value-type datum type-env nat-env kind-env nominals aliases source active))
+(define (normalize-word-type datum type-env nat-env prov-env kind-env nominals aliases source [active '()])
+  (define type (normalize-value-type datum type-env nat-env prov-env kind-env nominals aliases source active))
   (unless (word-type? type (type-var-names kind-env))
     (raise-syntax-error 'pre-racket (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
                         source))
@@ -832,14 +911,14 @@
 ;; Canonical shallow Sum of Products (SOP) normalization for channel types:
 ;; 0, 1, finite type literal n ≥ 2 (= (⊕ 1 ... 1)), single Word, nominal struct,
 ;; (⊗ T0 ... Tn-1), or non-flattening (⊕ Arm0 Arm1 ...).
-(define (normalize-channel-datum datum type-env nat-env kind-env nominals aliases source [active '()]
+(define (normalize-channel-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
                                  #:defer-checks? [defer-checks? #f])
-  (define (norm d [te type-env] [ne nat-env] [act active])
-    (normalize-channel-datum d te ne kind-env nominals aliases source act #:defer-checks? defer-checks?))
+  (define (norm d [te type-env] [ne nat-env] [pe prov-env] [act active])
+    (normalize-channel-datum d te ne pe kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
-    [(unbound-nat-id name)
+    [(or (unbound-nat-id name) (unbound-prov-id name))
      (norm name)]
-    [`(,(unbound-nat-id name) ,args ...)
+    [`(,(or (unbound-nat-id name) (unbound-prov-id name)) ,args ...)
      (norm (cons name args))]
     [(? exact-nonnegative-integer? n)
      (when (and (eq? (current-pre-racket-tier) 'kernel) (>= n 2))
@@ -858,11 +937,11 @@
                            source))
      val]
     [(? symbol? name) #:when (hash-has-key? aliases name)
-     (apply-type-alias name #f type-env nat-env kind-env nominals aliases source active norm
+     (apply-type-alias name #f type-env nat-env prov-env kind-env nominals aliases source active norm
                        #:defer-checks? defer-checks?)]
     [`(,(? symbol? name) ,args ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env nat-env kind-env nominals aliases source active norm
+     (apply-type-alias name args type-env nat-env prov-env kind-env nominals aliases source active norm
                        #:defer-checks? defer-checks?)]
     ['Void '1]
     ['Nothing '0]
@@ -887,56 +966,63 @@
     [`(View ,_ ...)
      (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
     [_
-     (define type (normalize-value-type datum type-env nat-env kind-env nominals aliases source active
+     (define type (normalize-value-type datum type-env nat-env prov-env kind-env nominals aliases source active
                                         #:defer-checks? defer-checks?))
      (unless (channel-type? type (type-var-names kind-env))
        (raise-syntax-error 'pre-racket (format "expected a Word type, got ~s; pass aggregates by handle" (type-datum type))
                            source))
      type]))
 
-(define (normalize-inst-datum datum type-env nat-env kind-env nominals aliases source [active '()]
+(define (normalize-inst-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
                               #:defer-checks? [defer-checks? #f])
-  (define (norm d [te type-env] [ne nat-env] [act active])
-    (normalize-inst-datum d te ne kind-env nominals aliases source act #:defer-checks? defer-checks?))
+  (define (norm d [te type-env] [ne nat-env] [pe prov-env] [act active])
+    (normalize-inst-datum d te ne pe kind-env nominals aliases source act #:defer-checks? defer-checks?))
   (match datum
-    [(unbound-nat-id name)
-     ;; Lexically NOT a Nat variable: resolve only in Type/alias/nominal namespaces.
-     (normalize-channel-datum name type-env nat-env kind-env nominals aliases source active
+    [(or (unbound-nat-id name) (unbound-prov-id name))
+     ;; Lexically NOT a Nat/Prov variable: resolve only in Type/alias/nominal namespaces.
+     (normalize-channel-datum name type-env nat-env prov-env kind-env nominals aliases source active
                               #:defer-checks? defer-checks?)]
     [`(,(or '+ (unbound-nat-id '+)) ,_ ...) (normalize-nat-datum datum nat-env source)]
     [`(,(or '- (unbound-nat-id '-)) ,_ ...) (normalize-nat-datum datum nat-env source)]
-    [`(,(unbound-nat-id name) ,args ...)
-     (normalize-channel-datum (cons name args) type-env nat-env kind-env nominals aliases source active
+    [`(,(or (unbound-nat-id name) (unbound-prov-id name)) ,args ...)
+     (normalize-channel-datum (cons name args) type-env nat-env prov-env kind-env nominals aliases source active
                               #:defer-checks? defer-checks?)]
+    ['Root (prov-root)]
+    [(? symbol? name) #:when (hash-has-key? prov-env name)
+     (hash-ref prov-env name)]
     [(? symbol? name) #:when (hash-has-key? nat-env name)
      (hash-ref nat-env name)]
     [(? symbol? name) #:when (hash-has-key? type-env name)
      (hash-ref type-env name)]
     [(? symbol? name) #:when (hash-has-key? aliases name)
-     (apply-type-alias name #f type-env nat-env kind-env nominals aliases source active norm
+     (apply-type-alias name #f type-env nat-env prov-env kind-env nominals aliases source active norm
                        #:defer-checks? defer-checks?)]
     [`(,(? symbol? name) ,args ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? aliases name))
-     (apply-type-alias name args type-env nat-env kind-env nominals aliases source active norm
+     (apply-type-alias name args type-env nat-env prov-env kind-env nominals aliases source active norm
                        #:defer-checks? defer-checks?)]
     [(? symbol? name) #:when (hash-has-key? nominals name)
-     (normalize-value-type datum type-env nat-env kind-env nominals aliases source active
+     (normalize-value-type datum type-env nat-env prov-env kind-env nominals aliases source active
                            #:defer-checks? defer-checks?)]
     [`(,name ,_ ...)
      #:when (and (not (hash-has-key? type-env name)) (hash-has-key? nominals name))
-     (normalize-value-type datum type-env nat-env kind-env nominals aliases source active
+     (normalize-value-type datum type-env nat-env prov-env kind-env nominals aliases source active
                            #:defer-checks? defer-checks?)]
-    [_ (normalize-channel-datum datum type-env nat-env kind-env nominals aliases source active
+    [_ (normalize-channel-datum datum type-env nat-env prov-env kind-env nominals aliases source active
                                 #:defer-checks? defer-checks?)]))
 
-(define (normalize-object-datum datum type-env nat-env kind-env nominals aliases source [active '()]
+(define (normalize-object-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
                                 #:defer-checks? [defer-checks? #f])
-  (define normalized (normalize-inst-datum datum type-env nat-env kind-env nominals aliases source active
+  (define normalized (normalize-inst-datum datum type-env nat-env prov-env kind-env nominals aliases source active
                                            #:defer-checks? defer-checks?))
   (unless defer-checks?
     (when (lin-expr? normalized)
       (raise-syntax-error 'pre-racket
                           (format "expected a type, got Nat index expression ~s" (type-datum normalized))
+                          source))
+    (when (prov-expr? normalized)
+      (raise-syntax-error 'pre-racket
+                          (format "expected a type, got Prov expression ~s" (prov->datum normalized))
                           source))
     (when (zero-factor? normalized)
       (raise-syntax-error 'pre-racket
@@ -949,23 +1035,27 @@
   normalized)
 
 (define (normalize-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
-  (normalize-word-type (syntax->datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source))
+  (normalize-word-type (syntax->datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source))
 
 (define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
                               #:defer-checks? [defer-checks? #f])
-  (normalize-channel-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source
+  (normalize-channel-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source
                            #:defer-checks? defer-checks?))
 
 (define (normalize-inst-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
-  (normalize-inst-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) bindings nominals aliases source))
+  (normalize-inst-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source))
 
 (define (normalize-nat-arg source [bindings '()])
   (normalize-nat-datum (stx->type-datum source) (bindings->nat-env bindings) source))
 
+(define (normalize-prov-arg source [bindings '()])
+  (normalize-prov-datum (stx->type-datum source) (bindings->prov-env bindings) source))
+
 (define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (define type-env (bindings->type-env bindings))
   (define nat-env (bindings->nat-env bindings))
-  (define (normalize-channel datum) (normalize-channel-datum datum type-env nat-env bindings nominals aliases source))
+  (define prov-env (bindings->prov-env bindings))
+  (define (normalize-channel datum) (normalize-channel-datum datum type-env nat-env prov-env bindings nominals aliases source))
   (match (syntax->datum source)
     [`(,arrow ,args ... ,result) #:when (memq arrow '(→ ->))
      (define normalized-args (map normalize-channel args))
@@ -997,7 +1087,7 @@
         [(and binding `(,(? symbol?) : ,(? valid-kind?))) binding]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
-                                   "expected a type variable or a Type, Word, Copy, or Nat binding"
+                                   "expected a type variable or a Type, Word, Copy, Nat, or Prov binding"
                                    "expected a type variable or a Type, Word, or Copy binding")
                                binder)])))
   (define names (map car bindings))
@@ -1061,16 +1151,31 @@
       [(cons a d) (cons (loop a) (loop d))]
       [_ p])))
 
+(define (substitute-prov p substitutions)
+  (match p
+    [(prov-root) p]
+    [(? prov-unknown?) p]
+    [(rigid _ 'Prov) p]
+    [(prov-var name)
+     (hash-ref substitutions name
+               (λ ()
+                 (raise-arguments-error 'substitute-prov "unbound Prov variable"
+                                        "variable" name)))]
+    [(prov-left id parent) (prov-left id (substitute-prov parent substitutions))]
+    [(prov-right id parent) (prov-right id (substitute-prov parent substitutions))]))
+
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
-      [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? nat-unknown?) (? rigid?)) type]
+      [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? nat-unknown?) (? prov-unknown?) (? rigid?)) type]
       [(? lin-expr? le) (substitute-nat-expr le substitutions)]
+      [(? prov-expr? p) (substitute-prov p substitutions)]
       [`(Refine ,x ,pred) `(Refine ,x ,(substitute-refine-pred pred substitutions))]
-      [`(Vectorof ,a ,f ,e)
-       `(Vectorof ,(substitute a)
-                  ,(substitute-nat-expr f substitutions)
-                  ,(substitute-nat-expr e substitutions))]
+      [`(Slice ,p ,a ,f ,e)
+       `(Slice ,(substitute-prov p substitutions)
+               ,(substitute a)
+               ,(substitute-nat-expr f substitutions)
+               ,(substitute-nat-expr e substitutions))]
       [(? symbol? name)
        (hash-ref substitutions name
                  (λ ()
