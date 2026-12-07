@@ -251,18 +251,20 @@ SOURCE
 
      (test-case "Dead operand truncation, strict dead propagation, unary channels, and contextual expected types assemble and run"
        (define review-program
-         '((: dead-values (→ Boolean 0 i32))
-           (define (dead-values flag z)
-             (if flag (values (absurd z) 1 2) 42))
-           (: dead-call (→ Boolean 0 (⊗ i32 i32)))
-           (define (dead-call flag z)
-             (if flag (i32+ (absurd z) 1) (values 20 22)))
-           (: dead-ann (→ Boolean 0 (⊗ i32 i32)))
-           (define (dead-ann flag z)
-             (if flag (ann (absurd z) i32) (values 20 22)))
-           (: dead-if-test (→ Boolean 0 (⊗ i32 i32)))
-           (define (dead-if-test flag z)
-             (if flag (if (absurd z) 1 2) (values 20 22)))
+         '((: diverge (→ Nothing))
+           (define (diverge) (diverge))
+           (: dead-values (→ Boolean i32))
+           (define (dead-values flag)
+             (if flag (values (absurd (diverge)) 1 2) 42))
+           (: dead-call (→ Boolean (⊗ i32 i32)))
+           (define (dead-call flag)
+             (if flag (i32+ (absurd (diverge)) 1) (values 20 22)))
+           (: dead-ann (→ Boolean (⊗ i32 i32)))
+           (define (dead-ann flag)
+             (if flag (ann (absurd (diverge)) i32) (values 20 22)))
+           (: dead-if-test (→ Boolean (⊗ i32 i32)))
+           (define (dead-if-test flag)
+             (if flag (if (absurd (diverge)) 1 2) (values 20 22)))
 
            (: unit-sig (→ (⊕ 1)))
            (define (unit-sig) (values-at 0))
@@ -298,8 +300,11 @@ SOURCE
              (match/values-at s
                [(0 z) (i32+ (pair (absurd z)) 1)]
                [(1 x) x]))
-           (: dead-let (→ 0 i32))
-           (define (dead-let z) (let ([x (absurd z)]) x))
+           (: dead-let (→ (⊕ 0 i32) i32))
+           (define (dead-let s)
+             (match/values-at s
+               [(0 z) (let ([x (absurd z)]) x)]
+               [(1 n) n]))
 
            (: review-probe (→ (⊗ i32 i32 i32 i32 i32 i32)))
            (define (review-probe)
@@ -409,8 +414,10 @@ SOURCE
            (define (empty-opt) (ebox))
            (: wrap-opt (→ (Box (⊕ i32 1))))
            (define (wrap-opt) (put (empty-opt) (values-at 0 (values-at 0 42))))
-           (: dead-put (→ 0 (Box (⊗ i32 i32))))
-           (define (dead-put z) (put (ebox) (absurd z) 17))
+           (: diverge (→ Nothing))
+           (define (diverge) (diverge))
+           (: dead-put (→ (Box (⊗ i32 i32))))
+           (define (dead-put) (put (ebox) (absurd (diverge)) 17))
            (: shared-dead-first (→ (⊕ 0 i32) (Box (⊕ i32 1))))
            (define (shared-dead-first s)
              (let ([eb (ebox)])
