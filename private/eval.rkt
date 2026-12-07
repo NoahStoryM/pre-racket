@@ -72,7 +72,7 @@
     (raise-argument-error 'eval-pre-racket-export "(or/c string? symbol?)" export-name))
   (unless (and (exact-nonnegative-integer? initial-fuel) (positive? initial-fuel))
     (raise-argument-error 'eval-pre-racket-export "exact-positive-integer?" initial-fuel))
-  (match-define (checked-module definitions operations results _dead resolved-matches) checked)
+  (match-define (checked-module definitions operations results _dead resolved-matches _vector-sizes) checked)
   ;; Note: _dead is intentionally unused so Path A independently verifies
   ;; left-to-right evaluation order and side effects before dead expressions.
   (define def-by-name

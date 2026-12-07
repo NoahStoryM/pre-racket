@@ -1,10 +1,12 @@
 #lang racket/base
 
 (require rackunit
+         racket/port
          "../main.rkt"
          "../private/ast.rkt"
          "../private/check.rkt"
          "../private/eval.rkt"
+         "../private/lower.rkt"
          "../private/refine.rkt"
          "../private/types.rkt"
          "support.rkt")
@@ -34,7 +36,29 @@
                   'proved)
     ;; And n >= 0 IS proved for Nat n even without explicit assumption in gamma
     (check-equal? (refine-prove '() (pred-cmp '>= (lin-var n) (lin-const 0)))
-                  'proved))
+                  'proved)
+    ;; Unresolved Nat inference variables (nat-unknown) must also have the unbounded Nat domain!
+    (define nu (nat-unknown))
+    (define gamma-nu (list (pred-cmp '>= (lin-var nu) (lin-const 0))))
+    (check-equal? (refine-prove gamma-nu (pred-cmp '<= (lin-var nu) (lin-const S32-MAX)))
+                  'refuted)
+    (check-equal? (refine-prove (cons (pred-eq (lin-var nu) (lin-const (+ S32-MAX 1))) gamma-nu)
+                                pred-false)
+                  'refuted)
+    ;; End-to-end: refinement proof on arg 1 before arg 2 resolves inferred Nat must NOT assume n <= S32-MAX
+    (check-rejects '((: need-small-nat (∀ ([n : Nat])
+                                          (→ (Refine [x : i32] (<= n 2147483647))
+                                             (Vectorof i32 n 0)
+                                             (Vectorof i32 n 0))))
+                     (define (need-small-nat x v) v)
+                     (: caller (→ Void))
+                     (define (caller)
+                       (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 1))]
+                              [v1 (vector-push v0 0 7)]
+                              [v2 (need-small-nat 0 v1)])
+                         (let*-values ([(v0b _) (vector-pop v2 1)])
+                           (drop-empty-vector v0b)))))
+                   #rx"refinement|Refine"))
 
   (test-case "Nat index grammar rejects subtraction and negative literals"
     (check-rejects '((: f (∀ ([n : Nat]) (→ (Vectorof i32 (- n 1) 0) (Vectorof i32 (- n 1) 0))))
@@ -49,7 +73,7 @@
                      (define (id-nat v) v)
                      (: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
                      (define (bad v) ((inst-at id-nat 0 i32) v)))
-                   #rx"Nat parameter requires a non-negative integer index")
+                   #rx"Nat index")
     (check-rejects '((: id-word (∀ ([t : Word]) (→ t t)))
                      (define (id-word x) x)
                      (: bad (∀ ([n : Nat]) (→ i32 i32)))
@@ -269,7 +293,7 @@
            [body (expression `(let-values (,v) ,mk ,(expression '(const 0) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
            [mod (checked-module (list (definition 'leak '() scheme0 body #f))
-                                (hasheq) results (hasheq) (hasheq))])
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'leak) (eval-trap 'leak)))
 
     ;; 2. Retired owner handle reused after vector-push
@@ -287,7 +311,7 @@
                                                                 ,(expression '(const 0) #f)) #f)) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
            [mod (checked-module (list (definition 'retired '() scheme0 body #f))
-                                (hasheq) results (hasheq) (hasheq))])
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'retired) (eval-trap 'ownership)))
 
     ;; 3. Expired projected (View (Box i32)) from vector-ref used after view exits
@@ -313,5 +337,76 @@
                                                                                 ,use-after) #f)) #f)) #f)) #f)]
            [results (hasheq mk-v (list empty-box-vec-ty))]
            [mod (checked-module (list (definition 'expired-borrow '() scheme0 body #f))
-                                (hasheq) results (hasheq) (hasheq))])
-      (check-equal? (eval-pre-racket-export mod 'expired-borrow) (eval-trap 'ownership)))))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'expired-borrow) (eval-trap 'ownership))))
+
+  ;; =========================================================================
+  ;; Category 5: Sort-Directed inst-at Parsing & Hygienic Macro Nat Forwarding
+  ;; =========================================================================
+  (test-case "inst-at parses arguments according to the selected binder's sort"
+    ;; 1. Nat binder accepts plain integer literal in pre-racket/kernel (not treated as finite type)
+    (define kernel-nat-ok
+      (parameterize ([current-pre-racket-tier 'kernel])
+        (compile-datums-checked
+         '((: witness (∀ ([n : Nat]) (→ i32)))
+           (define (witness) 42)
+           (: run (→ i32))
+           (define (run) ((inst-at witness 0 2)))))))
+    (check-equal? (eval-pre-racket-export kernel-nat-ok 'run) (eval-ok '(42)))
+    ;; 2. Nat binder accepts large integer literal (> 2^32) in pre-racket
+    (define big-nat-ok
+      (compile-datums-checked
+       '((: witness (∀ ([n : Nat]) (→ i32)))
+         (define (witness) 42)
+         (: run (→ i32))
+         (define (run) ((inst-at witness 0 4294967297))))))
+    (check-equal? (eval-pre-racket-export big-nat-ok 'run) (eval-ok '(42)))
+    ;; 3. Nat binder rejects value types like Void or (⊕ 1 1)
+    (check-rejects '((: witness (∀ ([n : Nat]) (→ i32)))
+                     (define (witness) 42)
+                     (: run (→ i32))
+                     (define (run) ((inst-at witness 0 Void))))
+                   #rx"Nat")
+    (check-rejects '((: witness (∀ ([n : Nat]) (→ i32)))
+                     (define (witness) 42)
+                     (: run (→ i32))
+                     (define (run) ((inst-at witness 0 (⊕ 1 1)))))
+                   #rx"Nat")
+    ;; 4. Type binder still rejects Nat expressions (including on box-ref / put)
+    (check-rejects '((: id (∀ (t) (→ t t)))
+                     (define (id x) x)
+                     (: f (∀ ([n : Nat]) (→ i32 i32)))
+                     (define (f x) ((inst-at id 0 n) x)))
+                   #rx"cannot be instantiated with Nat")
+    (check-rejects '((: f (∀ ([n : Nat]) (→ (View (Box i32)) i32)))
+                     (define (f b) ((inst-at box-ref 0 n) b)))
+                   #rx"cannot be instantiated with Nat"))
+
+  (test-case "macro-forwarded caller Nat references resolve by lexical identity while macro-introduced free Nat stays unbound"
+    (define (read-forms src)
+      (define in (open-input-string src))
+      (port-count-lines! in)
+      (port->list (λ (p) (read-syntax 'macro-nat-test in)) in))
+    ;; Positive: caller supplies type referencing in-scope Nat n through a macro
+    (define forwarded-src
+      #<<SOURCE
+(define-syntax-rule (as expression type) (ann expression type))
+(: witness (∀ ([n : Nat]) (→ (Refine [k : i32] (= k n)) i32)))
+(define (witness x) (as x (Refine [v : i32] (= v n))))
+(: run (→ i32))
+(define (run) ((inst-at witness 0 2) 2))
+SOURCE
+      )
+    (define forwarded-checked (compile-pre-racket-checked (read-forms forwarded-src)))
+    (check-equal? (eval-pre-racket-export forwarded-checked 'run) (eval-ok '(2)))
+    (check-not-exn (λ () (lower-to-wasm forwarded-checked)))
+    ;; Negative: macro template introduces a free n (must NOT capture caller's [n : Nat])
+    (define unhygienic-src
+      #<<SOURCE
+(define-syntax-rule (bad-as expression) (ann expression (Refine [v : i32] (= v n))))
+(: witness (∀ ([n : Nat]) (→ (Refine [k : i32] (= k n)) i32)))
+(define (witness x) (bad-as x))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound variable n" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms unhygienic-src))))))
