@@ -23,30 +23,30 @@
 
 (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
 (define (mk-nil)
-  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 0 (nil))))
+  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
 (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
 (define (mk-cons h t)
-  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 1 (cons h t))))
+  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
 
 (: free-list (→ (Listof i32) i32))
 (define (free-list xs)
   (let-values ([(eb v) (take xs)])
-    (match v
+    (match+ v
       [(nil) (debox eb) 0]
       [(cons h t) (debox eb) (i32+ h (free-list t))])))
 
 ;; Pure read-only traversal: zero i32.store instructions emitted in Wasm.
 (: sum-list (→ (View (Listof i32)) i32))
 (define (sum-list xs)
-  (match (box-ref xs)
+  (match+ (box-ref xs)
     [(nil) 0]
     [(cons h t) (i32+ h (sum-list t))]))
 
 ;; Returnable sub-view: returns a live (View (Listof i32)) without 'a lifetimes.
 (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
 (define (get-tail xs)
-  (match (box-ref xs)
+  (match+ (box-ref xs)
     [(nil) xs]
     [(cons _ t) t]))
 

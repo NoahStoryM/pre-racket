@@ -64,14 +64,14 @@
 
 (: bool->i32 (→ (⊕ False True) i32))
 (define (bool->i32 b)
-  (match/values-at b
-    [(0 (false)) 0]
-    [(1 (true)) 1]))
+  (match b
+    [(variant 0 f) (let-values ([() (false->values f)]) 0)]
+    [(variant 1 t) (let-values ([() (true->values t)]) 1)]))
 
 (: unwrap-sparse (-> (⊕ Nothing 0 i32) i32))
 (define (unwrap-sparse s)
-  (match/values-at s
-    [(2 n) n]))
+  (match s
+    [(variant 2 n) n]))
 
 (: kernel-probe (→ (Values i32 i32 i32)))
 (define (kernel-probe)
@@ -81,8 +81,8 @@
         (let-values ([(_) (debox eb2)])
           (let-values ([(x y) (point->values p)])
             (values (i32+ x y)
-                    (if (s32< -1 0) (bool->i32 (values-at 1 (true))) 0)
-                    (unwrap-sparse (values-at 2 7)))))))))
+                    (if (s32< -1 0) (bool->i32 (variant 1 (true))) 0)
+                    (unwrap-sparse (variant 2 7)))))))))
 SOURCE
   )
 
@@ -101,16 +101,16 @@ SOURCE
 
 (: bool->i32 (→ Bool i32))
 (define (bool->i32 b)
-  (match b
+  (match+ b
     [(false) 0]
     [(true) 1]))
 
 (: fin->i32 (→ 3 i32))
 (define (fin->i32 t)
-  (match/values t
-    [(u) 10]
-    [(u) 20]
-    [(u) 30]))
+  (match+ t
+    [u 10]
+    [u 20]
+    [u 30]))
 
 (: sum-boxed-point (→ (Box Point) i32))
 (define (sum-boxed-point bp)
@@ -145,8 +145,8 @@ SOURCE
     (debox eb2)
     (values (i32+ (i32+ old-x cur-x) (i32+ fx fy))
             (i32+ v1 (i32+ v2 v3))
-            (i32+ (bool->i32 (values-at 1 (true)))
-               (fin->i32 (values-at 2 (vector))))
+            (i32+ (bool->i32 (variant 1 (true)))
+               (fin->i32 (variant 2 (list))))
             (sum-boxed-point (put (ebox) (point 11 21)))
             (sum-via-match-let (put (ebox) (point 19 23))))))
 SOURCE
@@ -162,8 +162,8 @@ SOURCE
 
 (: main-probe (→ i32))
 (define (main-probe)
-  (let-values ([(eb v) (take (ann (put (ebox) (values-at 1 (some 42))) (Option i32)))])
-    (match v
+  (let-values ([(eb v) (take (ann (put (ebox) (variant 1 (some 42))) (Option i32)))])
+    (match+ v
       [(none) (debox eb) 0]
       [(some x) (debox eb) x])))
 SOURCE
@@ -208,7 +208,7 @@ SOURCE
     (reject-kernel "define-syntax-rule in kernel" #rx"define-syntax-rule is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(define-syntax-rule (m x) x)\n(: f (→ i32))\n(define (f) 1)")
     (reject-kernel "absurd in kernel" #rx"absurd is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ (⊕ 0 i32) i32))\n(define (f s) (match/values-at s [(0 z) (absurd z)] [(1 x) x]))")
+                   "#lang pre-racket/kernel\n(: f (→ (⊕ 0 i32) i32))\n(define (f s) (match s [(variant 0 z) (absurd z)] [(variant 1 x) x]))")
     (reject-kernel "match/values in kernel" #rx"match/values is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ (⊕ i32 1) i32))\n(define (f s) (match/values s [(x) x] [(u) 0]))")
     (reject-kernel "define-syntax in kernel" #rx"define-syntax is not available in pre-racket/kernel"
@@ -216,7 +216,7 @@ SOURCE
     (reject-kernel "define-type in kernel" #rx"define-type is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(define-type Int i32)\n(: f (→ Int))\n(define (f) 1)")
     (reject-kernel "finite type literal in kernel" #rx"finite type literal 2 is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ 2))\n(define (f) (values-at 0 (vector)))")
+                   "#lang pre-racket/kernel\n(: f (→ 2))\n(define (f) (variant 0 (list)))")
     (reject-kernel "swap in kernel" #rx"swap is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ (Box i32) (Values (Box i32) i32)))\n(define (f b) (swap b 1))")
     (reject-kernel "peek in kernel" #rx"peek is not available in pre-racket/kernel"
@@ -227,7 +227,7 @@ SOURCE
                    "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) (Values (Box Point) i32)))\n(define (f p) (point-x p))")
     (reject-kernel "struct field name collision is enforced in kernel for source compatibility" #rx"function name conflicts with a nominal operation"
                    "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: point-x (→ Point i32))\n(define (point-x p) (let-values ([(x y) (point->values p)]) x))")
-    (reject-kernel "match in kernel" #rx"match is not available in pre-racket/kernel"
+    (reject-kernel "match in kernel" #rx"in pre-racket/kernel, match clauses must be"
                    "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f v) (match v [(p x) x]))")
     (reject-kernel "match-let* in kernel" #rx"match-let[*] is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f v) (match-let* ([(p x) v]) x))")

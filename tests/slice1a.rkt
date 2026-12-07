@@ -69,15 +69,15 @@
                  (λ () (compile-datums forms)))))
 
   ;; ===========================================================================
-  ;; 1. Astra Linear-Vector AoS Benchmark: (Vector i32 (Box i32)) in Vectorof
+  ;; 1. Astra Linear-Vector AoS Benchmark: (List i32 (Box i32)) in Vectorof
   ;;    vs equivalent nominal struct — layout, 0 extra allocations, Path A <-> WABT
   ;; ===========================================================================
 
-  (test-case "Astra AoS benchmark: (Vector i32 (Box i32)) matches nominal struct in layout, allocations, and Path A <-> WABT"
+  (test-case "Astra AoS benchmark: (List i32 (Box i32)) matches nominal struct in layout, allocations, and Path A <-> WABT"
     (define-values (nominals _ops)
-      (parse-nominals (list #'(struct entry ([tag : i32] [cell : (Box i32)]) #:type-name Entry))))
+      (parse-nominals (list #'(struct entry ([key : i32] [cell : (Box i32)]) #:type-name Entry))))
     (define entry-type (list (hash-ref nominals 'Entry)))
-    (define vec-type (normalize-stack-type #'(Vector i32 (Box i32))))
+    (define vec-type (normalize-stack-type #'(List i32 (Box i32))))
 
     ;; Identical stride (8 bytes) and field offsets (0, 4).
     (check-equal? (type-layout vec-type) (layout 8 4 '(0 4)))
@@ -88,38 +88,38 @@
       '((: aos-bench (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))
         (define (aos-bench)
           (let*-values
-              ([(v0) (ann (empty-vector) (Empty-Vectorof (Vector i32 (Box i32)) 3))]
-               [(v1) (vector-push v0 0 (vector 10 (put (ebox) 100)))]
-               [(v2) (vector-push v1 1 (vector 20 (put (ebox) 200)))]
-               [(v3) (vector-push v2 2 (vector 30 (put (ebox) 300)))]
-               ;; Borrow element 1 via view + vector-ref + vector->values + box-ref
+              ([(v0) (ann (empty-vector) (Empty-Vectorof (List i32 (Box i32)) 3))]
+               [(v1) (vector-push v0 0 (list 10 (put (ebox) 100)))]
+               [(v2) (vector-push v1 1 (list 20 (put (ebox) 200)))]
+               [(v3) (vector-push v2 2 (list 30 (put (ebox) 300)))]
+               ;; Borrow element 1 via view + vector-ref + list->values + box-ref
                [(peeked)
                 (view (v3)
-                  (let-values ([(t c) (vector->values (vector-ref v3 1))])
+                  (let-values ([(t c) (list->values (vector-ref v3 1))])
                     (i32+ t (box-ref c))))]
                ;; Swap element 1 with a fresh linear Vector
-               [(v3 old1) (vector-swap v3 1 (vector 25 (put (ebox) 250)))]
-               [(old-tag old-box) (vector->values old1)]
+               [(v3 old1) (vector-swap v3 1 (list 25 (put (ebox) 250)))]
+               [(old-tag old-box) (match old1 [(list t c) (values t c)])]
                [(old-eb old-val) (take old-box)]
                [() (void->values (debox old-eb))]
                ;; Pop all 3 elements in LIFO order
                [(v2 e2) (vector-pop v3 3)]
-               [(t2 b2) (vector->values e2)]
+               [(t2 b2) (match e2 [(list t c) (values t c)])]
                [(eb2 x2) (take b2)]
                [() (void->values (debox eb2))]
                [(v1 e1) (vector-pop v2 2)]
-               [(t1 b1) (vector->values e1)]
+               [(t1 b1) (match e1 [(list t c) (values t c)])]
                [(eb1 x1) (take b1)]
                [() (void->values (debox eb1))]
                [(v0 e0) (vector-pop v1 1)]
-               [(t0 b0) (vector->values e0)]
+               [(t0 b0) (match e0 [(list t c) (values t c)])]
                [(eb0 x0) (take b0)]
                [() (void->values (debox eb0))]
                [() (void->values (drop-empty-vector v0))])
             (values peeked old-tag old-val t0 x0 t1 x1 t2 x2)))))
 
     (define struct-aos-program
-      '((struct entry ([tag : i32] [cell : (Box i32)]) #:type-name Entry)
+      '((struct entry ([key : i32] [cell : (Box i32)]) #:type-name Entry)
         (: aos-bench (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))
         (define (aos-bench)
           (let*-values
@@ -175,38 +175,38 @@
     (check-datums-path-a-and-c! struct-aos-program (list (cons "aos-bench" (eval-ok expected-ordered)))))
 
   ;; ===========================================================================
-  ;; 2. Three-way distinction: 1/(Vector) vs Void vs (Values)
-  ;;    + zero-instruction erasure + (Vector T) wrapper + refinements
+  ;; 2. Three-way distinction: 1/(List) vs Void vs (Values)
+  ;;    + zero-instruction erasure + (List T) wrapper + refinements
   ;; ===========================================================================
 
-  (test-case "Three-way distinction (1/(Vector) vs Void vs (Values)) across bindings, returns, vector-pop, and ⊕"
+  (test-case "Three-way distinction (1/(List) vs Void vs (Values)) across bindings, returns, vector-pop, and ⊕"
     (define prog
       '((: ret-empty (→ (Values)))
         (define (ret-empty) (values))
-        (: ret-unit (→ 1))
-        (define (ret-unit) (vector))
+        (: ret-unit (→ (List)))
+        (define (ret-unit) (list))
         (: ret-void (→ Void))
         (define (ret-void) (void))
-        (: take-unit (→ (Vector) i32))
+        (: take-unit (→ (List) i32))
         (define (take-unit u)
-          (let-values ([() (vector->values u)]) 10))
+          (let-values ([() (list->values u)]) 10))
         (: take-void (→ Void i32))
         (define (take-void v)
           (let-values ([() (void->values v)]) 20))
-        (: sum-unit-void (→ (⊕ 1 Void) i32))
+        (: sum-unit-void (→ (⊕ (List) Void) i32))
         (define (sum-unit-void s)
-          (match/values-at s
-            [(0 u) (take-unit u)]
-            [(1 v) (take-void v)]))
-        (: single-wrap (→ i32 (Vector i32)))
-        (define (single-wrap x) (vector x))
-        (: single-unwrap (→ (Vector i32) i32))
-        (define (single-unwrap v) (vector->values v))
+          (match s
+            [(variant 0 u) (take-unit u)]
+            [(variant 1 v) (take-void v)]))
+        (: single-wrap (→ i32 (List i32)))
+        (define (single-wrap x) (list x))
+        (: single-unwrap (→ (List i32) i32))
+        (define (single-unwrap v) (list->values v))
         (: pop-zero-slots (→ i32))
         (define (pop-zero-slots)
           (let*-values
-              ([(vu0) (ann (empty-vector) (Empty-Vectorof 1 2))]
-               [(vu1) (vector-push vu0 0 (vector))]
+              ([(vu0) (ann (empty-vector) (Empty-Vectorof (List) 2))]
+               [(vu1) (vector-push vu0 0 (list))]
                [(vu0b u) (vector-pop vu1 1)]
                [() (void->values (drop-empty-vector vu0b))]
                [(vv0) (ann (empty-vector) (Empty-Vectorof Void 2))]
@@ -215,15 +215,15 @@
                [() (void->values (drop-empty-vector vv0b))]
                [() (ret-empty)])
             (i32+ (i32+ (take-unit u) (take-void v))
-                  (i32+ (sum-unit-void (values-at 0 (ret-unit)))
-                        (i32+ (sum-unit-void (values-at 1 (ret-void)))
+                  (i32+ (sum-unit-void (variant 0 (ret-unit)))
+                        (i32+ (sum-unit-void (variant 1 (ret-void)))
                               (single-unwrap (single-wrap 7)))))))))
     ;; 10 + 20 + 10 + 20 + 7 = 67
     (check-datums-path-a-and-c! prog
                                 (list (cons "ret-empty" (eval-ok '()))
                                       (cons "pop-zero-slots" (eval-ok '(67))))))
 
-  (test-case "vector/vector->values and void/void->values erase with zero Wasm instructions"
+  (test-case "vector/list->values and void/void->values erase with zero Wasm instructions"
     (define direct-wat
       (compile-datums
        '((: f (→ i32 i32 (Values i32 i32)))
@@ -231,7 +231,7 @@
     (define roundtrip-wat
       (compile-datums
        '((: f (→ i32 i32 (Values i32 i32)))
-         (define (f a b) (vector->values (vector a b))))))
+         (define (f a b) (list->values (list a b))))))
     (check-equal? roundtrip-wat direct-wat)
 
     (define direct-void-wat
@@ -244,15 +244,15 @@
          (define (g) (let-values ([() (void->values (void))]) 42)))))
     (check-equal? erased-void-wat direct-void-wat))
 
-  (test-case "Field refinements are preserved across vector and vector->values"
+  (test-case "Field refinements are preserved across vector and list->values"
     (define prog
       '((: require-pos (→ (Refine [n : i32] (< 0 n)) i32))
         (define (require-pos n) n)
         (: pack-and-unpack (→ i32 i32))
         (define (pack-and-unpack x)
           (if (s32< 0 x)
-              (let-values ([(p) (ann (vector x 10) (Vector (Refine [n : i32] (< 0 n)) i32))])
-                (let-values ([(pos tag) (vector->values p)])
+              (let-values ([(p) (ann (list x 10) (List (Refine [n : i32] (< 0 n)) i32))])
+                (let-values ([(pos tag) (list->values p)])
                   (i32+ (require-pos pos) tag)))
               0))
         (: probe-pos (→ i32))
@@ -269,35 +269,35 @@
 
   (reject "Copying a linear Vector is rejected"
           #rx"linear binding already consumed: p"
-          '((: bad (→ (Vector i32 (Box i32)) (Values (Vector i32 (Box i32)) (Vector i32 (Box i32)))))
+          '((: bad (→ (List i32 (Box i32)) (Values (List i32 (Box i32)) (List i32 (Box i32)))))
             (define (bad p) (values p p))))
 
   (reject "Dropping a linear Vector is rejected"
           #rx"unused linear binding: p"
-          '((: bad (→ (Vector i32 (Box i32)) i32))
+          '((: bad (→ (List i32 (Box i32)) i32))
             (define (bad p) 0)))
 
   (reject "Storing a View-containing Vector into Box is rejected"
           #rx"cannot contain View type"
-          '((: bad (→ (Box (Vector i32 (View (Box i32)))) i32))
+          '((: bad (→ (Box (List i32 (View (Box i32)))) i32))
             (define (bad b) 0)))
 
   (reject "Storing a View-containing Vector into Vectorof is rejected"
           #rx"cannot contain View type"
-          '((: bad (→ (Vectorof (Vector i32 (View (Box i32))) 1 0) i32))
+          '((: bad (→ (Vectorof (List i32 (View (Box i32))) 1 0) i32))
             (define (bad v) 0)))
 
   (reject "Storing a View-containing Vector into a struct field is rejected"
           #rx"cannot contain View type"
-          '((struct bad-holder ([v : (Vector i32 (View (Box i32)))]))
+          '((struct bad-holder ([v : (List i32 (View (Box i32)))]))
             (: probe (→ i32))
             (define (probe) 0)))
 
   (reject "Returning a View-containing Vector escaping view is rejected"
           #rx"view: result type cannot contain View"
-          '((: bad (→ (Box i32) (Values (Box i32) (Vector i32 (View (Box i32))))))
+          '((: bad (→ (Box i32) (Values (Box i32) (List i32 (View (Box i32))))))
             (define (bad b)
-              (let-values ([(escaped) (view (b) (vector 1 b))])
+              (let-values ([(escaped) (view (b) (list 1 b))])
                 (values b escaped)))))
 
   ;; Values forbidden in all Value positions
@@ -308,8 +308,8 @@
 
   (reject "Values forbidden inside Vector"
           #rx"Values is only allowed in top-level return-channel positions"
-          '((: bad (→ (Vector (Values i32 i32) i32)))
-            (define (bad) (vector 1 2))))
+          '((: bad (→ (List (Values i32 i32) i32)))
+            (define (bad) (list 1 2))))
 
   (reject "Values forbidden inside struct field"
           #rx"Values is only allowed in top-level return-channel positions"
@@ -335,12 +335,12 @@
   (reject "Values forbidden inside ⊕ (no return-channel ⊕)"
           #rx"Values is only allowed in top-level return-channel positions"
           '((: bad (→ Boolean (⊕ (Values i32 i32) i32)))
-            (define (bad flag) (if flag (values-at 0 (vector 1 2)) (values-at 1 3)))))
+            (define (bad flag) (if flag (variant 0 (list 1 2)) (variant 1 3)))))
 
   (reject "Empty (Values) forbidden inside ⊕"
           #rx"Values is only allowed in top-level return-channel positions"
           '((: bad (→ Boolean (⊕ (Values) i32)))
-            (define (bad flag) (if flag (values-at 0 (vector)) (values-at 1 3)))))
+            (define (bad flag) (if flag (variant 0 (list)) (variant 1 3)))))
 
   (reject "Values forbidden in ann (multi-value channel)"
           #rx"Values is only allowed in top-level return-channel positions"
@@ -374,33 +374,33 @@
             (: f (→ (PairRet i32 i32)))
             (define (f) (values 20 22))))
 
-  ;; Syntax-enforced single-payload arity on values-at and match/values-at (even on Dead scrutinees)
-  (reject "values-at rejects 0 payload expressions at syntax level"
-          #rx"expected [(]values-at k expr[)]"
+  ;; Syntax-enforced single-payload arity on variant and match/values-at (even on Dead scrutinees)
+  (reject "variant rejects 0 payload expressions at syntax level"
+          #rx"expected [(]variant k expr[)]"
           '((: bad (→ (⊕ 1 i32)))
-            (define (bad) (values-at 0))))
+            (define (bad) (variant 0))))
 
-  (reject "values-at rejects 2 payload expressions at syntax level"
-          #rx"expected [(]values-at k expr[)]"
-          '((: bad (→ (⊕ (Vector i32 i32) i32)))
-            (define (bad) (values-at 0 1 2))))
+  (reject "variant rejects 2 payload expressions at syntax level"
+          #rx"expected [(]variant k expr[)]"
+          '((: bad (→ (⊕ (List i32 i32) i32)))
+            (define (bad) (variant 0 1 2))))
 
   (reject "match/values-at rejects multi-pattern arm even on Dead scrutinee"
-          #rx"expected [(]tag pattern[)]"
+          #rx"expected [(]variant k pattern[)]"
           '((: stop (→ 0))
             (define (stop) (stop))
             (: bad (→ i32))
             (define (bad)
-              (match/values-at (absurd (stop))
-                [(0 x y) 42]))))
+              (match (absurd (stop))
+                [(variant 0 x y) 42]))))
 
   (reject "match/values-at rejects 0-pattern arm even on Dead scrutinee"
-          #rx"expected [(]tag pattern[)]"
+          #rx"expected a pattern identifier"
           '((: stop (→ 0))
             (define (stop) (stop))
             (: bad (→ i32))
             (define (bad)
-              (match/values-at (absurd (stop))
+              (match (absurd (stop))
                 [(0) 42]))))
 
   (reject "Nested (Values (Values ...) ...) is rejected"
@@ -415,44 +415,41 @@
 
   ;; Nominal vs structural distinction & single-element Vector non-collapse
   (reject "Nominal Struct cannot be forged from equal-layout Vector"
-          #rx"expected Point, got [(]Vector i32 i32[)]"
+          #rx"expected Point, got [(]List i32 i32[)]"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (→ Point))
-            (define (bad) (vector 1 2))))
+            (define (bad) (list 1 2))))
 
-  (reject "Void cannot be used where (Vector) / 1 is expected"
-          #rx"expected [(]Vector[)], got Void"
-          '((: bad (→ 1))
+  (reject "Void cannot be used where (List) / 1 is expected"
+          #rx"expected [(]List[)], got Void"
+          '((: bad (→ (List)))
             (define (bad) (void))))
 
-  (reject "(Vector) / 1 cannot be used where Void is expected"
-          #rx"expected Void, got [(]Vector[)]"
+  (reject "(List) / 1 cannot be used where Void is expected"
+          #rx"expected Void, got [(]List[)]"
           '((: bad (→ Void))
-            (define (bad) (vector))))
+            (define (bad) (list))))
 
-  (reject "(Vector T) does not collapse to T"
-          #rx"expected i32, got [(]Vector i32[)]"
-          '((: bad (→ (Vector i32) i32))
+  (reject "(List T) does not collapse to T"
+          #rx"expected i32, got [(]List i32[)]"
+          '((: bad (→ (List i32) i32))
             (define (bad v) v)))
 
-  (reject "T cannot be used where (Vector T) is expected"
-          #rx"expected [(]Vector i32[)], got i32"
-          '((: bad (→ i32 (Vector i32)))
+  (reject "T cannot be used where (List T) is expected"
+          #rx"expected [(]List i32[)], got i32"
+          '((: bad (→ i32 (List i32)))
             (define (bad x) x)))
 
-  ;; begin requires Void intermediate in PR 1
-  (reject "begin rejects (Vector) / 1 as intermediate expression"
-          #rx"void->values argument 1: expected Void, got [(]Vector[)]"
-          '((: bad (→ i32))
-            (define (bad) (begin (vector) 1))))
+  ;; begin in PR 2 allows Copy values and (Values), and rejects linear resources
+  (test-case "begin allows (List) and (Values) as intermediate expressions in PR 2"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: ok (→ i32))
+          (define (ok) (begin (list) (values) 1)))))))
 
-  (reject "begin rejects (Values) as intermediate expression"
-          #rx"void->values argument 1: expected 1 value, got 0"
-          '((: bad (→ i32))
-            (define (bad) (begin (values) 1))))
-
-  ;; Dead-operand explicit type evidence in values-at
-  (test-case "values-at preserves explicit type evidence from dead operands for earlier polymorphic arguments"
+  ;; Dead-operand explicit type evidence in variant
+  (test-case "variant preserves explicit type evidence from dead operands for earlier polymorphic arguments"
     (check-not-exn
      (λ ()
        (compile-datums
@@ -462,26 +459,26 @@
           (define (keep eb s) (debox eb) s)
           (: f (→ i32))
           (define (f)
-            (let-values ([(s) (keep (ebox) (values-at 0 (ann (absurd (stop)) i32)))])
+            (let-values ([(s) (keep (ebox) (variant 0 (ann (absurd (stop)) i32)))])
               42)))))))
 
-  (reject "values-at rejects mismatched explicit type annotation on dead operand in sum arm"
-          #rx"values-at 0 payload 1: expected i32, got Boolean"
+  (reject "variant rejects mismatched explicit type annotation on dead operand in sum arm"
+          #rx"variant 0 payload 1: expected i32, got Boolean"
           '((: stop (→ 0))
             (define (stop) (stop))
             (: bad (→ (⊕ i32 1)))
-            (define (bad) (values-at 0 (ann (absurd (stop)) Boolean)))))
+            (define (bad) (variant 0 (ann (absurd (stop)) Boolean)))))
 
-  (reject "values-at rejects mismatched explicit type annotation on dead operand in 1-arm type"
-          #rx"values-at 0 payload 1: expected i32, got Boolean"
+  (reject "variant rejects mismatched explicit type annotation on dead operand in 1-arm type"
+          #rx"variant 0 payload 1: expected i32, got Boolean"
           '((: stop (→ 0))
             (define (stop) (stop))
-            (: bad (→ i32))
-            (define (bad) (values-at 0 (ann (absurd (stop)) Boolean)))))
+            (: bad (→ (⊕ i32)))
+            (define (bad) (variant 0 (ann (absurd (stop)) Boolean)))))
 
-  (reject "values-at rejects mismatched explicit type annotation on dead operand in finite type"
-          #rx"values-at 0 payload 1: expected [(]Vector[)], got Boolean"
+  (reject "variant rejects mismatched explicit type annotation on dead operand in finite type"
+          #rx"variant 0 payload 1: expected [(]List[)], got Boolean"
           '((: stop (→ 0))
             (define (stop) (stop))
             (: bad (→ 2))
-            (define (bad) (values-at 0 (ann (absurd (stop)) Boolean))))))
+            (define (bad) (variant 0 (ann (absurd (stop)) Boolean))))))

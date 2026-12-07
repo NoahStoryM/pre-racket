@@ -11,38 +11,104 @@
          (struct-out definition)
          (struct-out binding)
          (struct-out variant-arm)
+         (struct-out wildcard-pattern)
+         (struct-out lit-pattern)
+         (struct-out variant-pattern)
+         (struct-out list-pattern)
          (struct-out struct-pattern)
          (struct-out raw-inst-arg)
          pattern-binders
          (struct-out expression))
 
-(struct definition (name params scheme body source) #:transparent)
+(struct definition (name params rest-param scheme body source) #:transparent)
 (struct binding (name source) #:transparent)
 (struct raw-inst-arg (stx type-bindings nominals aliases) #:transparent)
 (struct expression (form source) #:transparent)
 
 (struct program (definitions operations) #:transparent)
 (struct variant-arm (tag binders body source) #:transparent)
+(struct wildcard-pattern (source) #:transparent)
+(struct lit-pattern (value source) #:transparent)
+(struct variant-pattern (tag pat source) #:transparent)
+(struct list-pattern (pats rest source) #:transparent)
 (struct struct-pattern (ctor patterns source) #:transparent)
+
+(define (parse-improper-syntax-list stx)
+  (let loop ([s stx] [acc '()])
+    (cond
+      [(null? s) (values (reverse acc) #f)]
+      [(pair? s) (loop (cdr s) (cons (car s) acc))]
+      [(syntax? s)
+       (define d (syntax-e s))
+       (cond
+         [(null? d) (values (reverse acc) #f)]
+         [(pair? d) (loop (cdr d) (cons (car d) acc))]
+         [else (values (reverse acc) s)])]
+      [else (values (reverse acc) #f)])))
 
 (define (pattern-binders pats)
   (append-map (λ (pat)
                 (match pat
                   [(? binding?) (list pat)]
+                  [(wildcard-pattern _) '()]
+                  [(lit-pattern _ _) '()]
+                  [(variant-pattern _ sub _) (pattern-binders (list sub))]
+                  [(list-pattern sub-pats rest _)
+                   (append (pattern-binders sub-pats)
+                           (if rest (pattern-binders (list rest)) '()))]
                   [(struct-pattern _ sub-pats _) (pattern-binders sub-pats)]))
               pats))
 
 (define (parse-pattern pat-stx)
+  (define d (syntax-e pat-stx))
   (cond
+    [(and (identifier? pat-stx) (eq? (syntax-e pat-stx) '_))
+     (wildcard-pattern pat-stx)]
     [(identifier? pat-stx) (binding (syntax-e pat-stx) pat-stx)]
-    [(syntax->list pat-stx)
-     => (λ (parts)
-          (match parts
-            [(cons (? identifier? ctor) sub-pats)
-             (struct-pattern (syntax-e ctor) (map parse-pattern sub-pats) pat-stx)]
-            [_ (raise-syntax-error 'pre-racket "expected a pattern identifier or (ctor pattern ...)" pat-stx)]))]
+    [(exact-integer? d)
+     (unless (<= (- (expt 2 31)) d (sub1 (expt 2 32)))
+       (raise-syntax-error 'pre-racket "integer literal out of i32 range" pat-stx))
+     (lit-pattern d pat-stx)]
+    [(boolean? d)
+     (lit-pattern d pat-stx)]
+    [(pair? d)
+     (define head (car d))
+     (unless (identifier? head)
+       (raise-syntax-error 'pre-racket
+                           "expected a pattern identifier, literal, _, (variant k pat), (tag k), (list pat ...), or (ctor pat ...)"
+                           pat-stx))
+     (define hsym (syntax-e head))
+     (cond
+       [(eq? hsym 'variant)
+        (match (syntax->list pat-stx)
+          [(list _ k-stx sub-pat)
+           (define tag (syntax-e k-stx))
+           (unless (exact-nonnegative-integer? tag)
+             (raise-syntax-error 'pre-racket "variant pattern tag must be a non-negative integer literal" k-stx))
+           (variant-pattern tag (parse-pattern sub-pat) pat-stx)]
+          [_ (raise-syntax-error 'pre-racket "expected (variant k pattern)" pat-stx)])]
+       [(eq? hsym 'tag)
+        (match (syntax->list pat-stx)
+          [(list _ k-stx)
+           (define tag (syntax-e k-stx))
+           (unless (exact-nonnegative-integer? tag)
+             (raise-syntax-error 'pre-racket "tag pattern requires a non-negative integer literal" k-stx))
+           (variant-pattern tag (list-pattern '() #f pat-stx) pat-stx)]
+          [_ (raise-syntax-error 'pre-racket "expected (tag k)" pat-stx)])]
+       [(eq? hsym 'list)
+        (define-values (fixed-pats rest-pat) (parse-improper-syntax-list (cdr d)))
+        (list-pattern (map parse-pattern fixed-pats)
+                      (and rest-pat (parse-pattern rest-pat))
+                      pat-stx)]
+       [else
+        (define parts (syntax->list pat-stx))
+        (unless parts
+          (raise-syntax-error 'pre-racket "expected a proper list for struct pattern (ctor pattern ...)" pat-stx))
+        (struct-pattern hsym (map parse-pattern (cdr parts)) pat-stx)])]
     [else
-     (raise-syntax-error 'pre-racket "expected a pattern identifier or (ctor pattern ...)" pat-stx)]))
+     (raise-syntax-error 'pre-racket
+                         "expected a pattern identifier, literal, _, (variant k pat), (tag k), (list pat ...), or (ctor pat ...)"
+                         pat-stx)]))
 
 (define (parse-binders names source)
   (unless (andmap identifier? names)
@@ -60,44 +126,49 @@
 (define (parse-values-binding clause scope type-bindings nominals aliases parse-body)
   (match (syntax->list clause)
     [`(,pattern ,rhs)
-     (define names (syntax->list pattern))
-     (unless names
-       (raise-syntax-error 'pre-racket "expected (id ...)" pattern))
-     (define bindings (parse-binders names pattern))
-     (expression `(let-values ,bindings ,(parse-expression rhs scope type-bindings nominals aliases)
-                              ,(parse-body (extend-scope scope bindings)))
+     (define-values (fixed-raw rest-raw)
+       (cond
+         [(identifier? pattern) (values '() pattern)]
+         [else
+          (define-values (fps rp) (parse-improper-syntax-list pattern))
+          (when (and rp (null? fps))
+            (raise-syntax-error 'pre-racket "expected (id ...), (id ...+ . rest), or id" pattern))
+          (values fps rp)]))
+     (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
+     (define all-bindings (parse-binders all-raw pattern))
+     (define-values (bindings rest-binder)
+       (if rest-raw
+           (values (take all-bindings (length fixed-raw)) (last all-bindings))
+           (values all-bindings #f)))
+     (expression `(let-values ,bindings ,rest-binder
+                              ,(parse-expression rhs scope type-bindings nominals aliases)
+                              ,(parse-body (extend-scope scope all-bindings)))
                  clause)]
     [_ (raise-syntax-error 'pre-racket "expected [(id ...) expression]" clause)]))
 
-(define (parse-variant-arm source scope type-bindings nominals aliases [tagged? #t])
+(define (parse-match-arm source scope type-bindings nominals aliases #:kernel? [kernel? #f])
   (match (syntax->list source)
-    [(list pattern body)
-     (define parts (syntax->list pattern))
-     (unless parts
-       (raise-syntax-error 'pre-racket (if tagged? "expected (tag pattern)" "expected (pattern ...)") pattern))
-     (define-values (tag fields)
-       (cond
-         [tagged?
-          (when (null? parts)
-            (raise-syntax-error 'pre-racket "expected (tag pattern)" pattern))
-          (define tag-stx (car parts))
-          (define tag (syntax-e tag-stx))
-          (unless (exact-nonnegative-integer? tag)
-            (raise-syntax-error 'pre-racket "match/values-at tag must be a non-negative integer literal" tag-stx))
-          (unless (= (length (cdr parts)) 1)
-            (raise-syntax-error 'pre-racket "expected (tag pattern)" pattern))
-          (values tag (cdr parts))]
-         [else (values #f parts)]))
-     (define pats (map parse-pattern fields))
-     (define leaves (pattern-binders pats))
+    [(list pat-stx body)
+     (when kernel?
+       (match (syntax->list pat-stx)
+         [(list (? identifier? head) k-stx (? identifier? id-stx))
+          #:when (and (eq? (syntax-e head) 'variant)
+                      (exact-nonnegative-integer? (syntax-e k-stx))
+                      (not (eq? (syntax-e id-stx) '_)))
+          (void)]
+         [_
+          (raise-syntax-error 'pre-racket
+                              "in pre-racket/kernel, match clauses must be [(variant k id) body ...]"
+                              pat-stx)]))
+     (define pat (parse-pattern pat-stx))
+     (define leaves (pattern-binders (list pat)))
      (define dup (check-duplicates (map binding-name leaves)))
      (when dup
-       (raise-syntax-error 'pre-racket (format "duplicate binding: ~a" dup) pattern))
-     (variant-arm tag pats
-                  (parse-expression body (extend-scope scope leaves) type-bindings nominals aliases) source)]
-    [_ (raise-syntax-error 'pre-racket
-                           (if tagged? "expected [(tag field ...) body]" "expected [(pattern ...) body]")
-                           source)]))
+       (raise-syntax-error 'pre-racket (format "duplicate binding: ~a" dup) pat-stx))
+     (variant-arm #f (list pat)
+                  (parse-expression body (extend-scope scope leaves) type-bindings nominals aliases)
+                  source)]
+    [_ (raise-syntax-error 'pre-racket "expected [pattern body]" source)]))
 
 (define (inst-at-form? stx)
   (match (syntax->list stx)
@@ -151,36 +222,57 @@
     [`(,head ,test ,yes ,no) #:when (eq? (syntax-e head) 'if)
      (expression `(if ,(subexpression test) ,(subexpression yes) ,(subexpression no))
                  source)]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'values-at)
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'variant)
      (match parts
        [(list tag-stx arg)
         (define tag (syntax-e tag-stx))
         (unless (exact-nonnegative-integer? tag)
-          (raise-syntax-error 'pre-racket "values-at requires a non-negative integer literal tag" tag-stx))
-        (expression `(values-at ,tag ,(subexpression arg)) source)]
-       [_ (raise-syntax-error 'pre-racket "expected (values-at k expr)" source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values)
+          (raise-syntax-error 'pre-racket "variant requires a non-negative integer literal tag" tag-stx))
+        (expression `(variant ,tag ,(subexpression arg)) source)]
+       [_ (raise-syntax-error 'pre-racket "expected (variant k expr)" source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match)
+     (match parts
+       [(cons scrutinee arms)
+        (define kernel? (eq? (current-pre-racket-tier) 'kernel))
+        (expression `(match ,(subexpression scrutinee)
+                            ,(for/list ([arm (in-list arms)])
+                               (parse-match-arm arm scope type-bindings nominals aliases #:kernel? kernel?)))
+                    source)]
+       [_ (raise-syntax-error 'pre-racket "expected (match expr [pattern body ...+] ...)"
+                              source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match+)
      (when (eq? (current-pre-racket-tier) 'kernel)
        (raise-syntax-error 'pre-racket
-                           "match/values is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                           "match+ is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                            source))
      (match parts
        [(cons scrutinee arms)
-        (expression `(match/values ,(subexpression scrutinee)
-                                   ,(for/list ([arm (in-list arms)])
-                                      (parse-variant-arm arm scope type-bindings nominals aliases #f)))
+        (expression `(match+ ,(subexpression scrutinee)
+                             ,(for/list ([arm (in-list arms)])
+                                (parse-match-arm arm scope type-bindings nominals aliases #:kernel? #f)))
                     source)]
-       [_ (raise-syntax-error 'pre-racket "expected (match/values expr [(pattern ...) body ...+] ...)"
+       [_ (raise-syntax-error 'pre-racket "expected (match+ expr [pattern body ...+] ...)"
                               source)])]
-    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'match/values-at)
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'apply)
+     (when (eq? (current-pre-racket-tier) 'kernel)
+       (raise-syntax-error 'pre-racket
+                           "apply is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                           source))
      (match parts
-       [(cons scrutinee arms)
-        (expression `(match/values-at ,(subexpression scrutinee)
-                                      ,(for/list ([arm (in-list arms)])
-                                         (parse-variant-arm arm scope type-bindings nominals aliases #t)))
-                    source)]
-       [_ (raise-syntax-error 'pre-racket "expected (match/values-at expr [(tag field ...) body ...+] ...)"
-                              source)])]
+       [(list fn-stx arg-stxs ... last-stx)
+        (define-values (callee insts)
+          (cond
+            [(identifier? fn-stx)
+             (define sym (syntax-e fn-stx))
+             (when (memq sym reserved-forms)
+               (raise-syntax-error 'pre-racket (format "apply: cannot call reserved form ~a" sym) fn-stx))
+             (values sym '())]
+            [(inst-at-form? fn-stx)
+             (parse-inst-head fn-stx type-bindings nominals aliases)]
+            [else
+             (raise-syntax-error 'pre-racket "apply requires a function name or (inst-at ...)" fn-stx)]))
+        (expression `(apply ,callee ,insts ,(map subexpression arg-stxs) ,(subexpression last-stx)) source)]
+       [_ (raise-syntax-error 'pre-racket "expected (apply f arg ... xs)" source)])]
     [`(,head ,_ ...) #:when (eq? (syntax-e head) 'inst-at)
      (raise-syntax-error 'pre-racket "inst-at is only allowed in call-head position" source)]
     [`(,head ,value ,type) #:when (eq? (syntax-e head) 'ann)
@@ -222,13 +314,13 @@
        [_ (raise-syntax-error 'pre-racket "expected (view (id ...+) body ...+)" source)])]
     [`(,head ,args ...) #:when (eq? (syntax-e head) 'values)
      (expression `(values ,(map subexpression args)) source)]
-    [`(,head ,args ...) #:when (eq? (syntax-e head) 'vector)
-     (expression `(vector ,(map subexpression args)) source)]
-    [`(,head ,args ...) #:when (eq? (syntax-e head) 'vector->values)
+    [`(,head ,args ...) #:when (eq? (syntax-e head) 'list)
+     (expression `(list ,(map subexpression args)) source)]
+    [`(,head ,args ...) #:when (eq? (syntax-e head) 'list->values)
      (match args
-       [(list arg) (expression `(vector->values ,(subexpression arg)) source)]
+       [(list arg) (expression `(list->values ,(subexpression arg)) source)]
        [_ (raise-syntax-error 'pre-racket
-                              (format "vector->values: expected 1 argument(s), got ~a" (length args))
+                              (format "list->values: expected 1 argument(s), got ~a" (length args))
                               source)])]
     [`(,head-form ,args ...) #:when (inst-at-form? head-form)
      (define-values (callee insts) (parse-inst-head head-form type-bindings nominals aliases))
@@ -258,8 +350,9 @@
          (set! declarations (cons name declarations))
          pending]
         [`(,head ,header ,body) #:when (eq? (syntax-e head) 'define)
-         (match (syntax->list header)
-           [`(,(? identifier? name) ,params ...)
+         (define hdr-d (syntax-e header))
+         (match hdr-d
+           [(cons (? identifier? name) formals-stx)
             (define symbol (syntax-e name))
             (when (hash-has-key? names symbol)
               (raise-syntax-error 'pre-racket "duplicate function definition" name))
@@ -272,7 +365,8 @@
             (when (hash-has-key? aliases symbol)
               (raise-syntax-error 'pre-racket "function name conflicts with a type alias" name))
             (hash-set! names symbol #t)
-            (cons (list name params body source) pending)]
+            (define-values (params rest-param) (parse-improper-syntax-list formals-stx))
+            (cons (list name params rest-param body source) pending)]
            [_ (raise-syntax-error 'pre-racket "expected (define (name arg ...) body)" source)])]
         [_ (raise-syntax-error 'pre-racket "expected a function signature or definition" source)])))
   (for ([name (in-list (reverse declarations))])
@@ -280,17 +374,30 @@
       (raise-syntax-error 'pre-racket "signature has no function definition" name)))
   (define definitions
     (for/list ([entry (in-list (reverse pending))])
-      (match-define (list name params body source) entry)
+      (match-define (list name params rest-param body source) entry)
       (define symbol (syntax-e name))
       (define scheme
         (hash-ref signatures symbol
                   (λ () (raise-syntax-error 'pre-racket "function requires a signature" name))))
-      (define bindings (parse-binders params source))
+      (define all-raw (if rest-param (append params (list rest-param)) params))
+      (define all-bindings (parse-binders all-raw source))
+      (define-values (bindings rest-binding)
+        (if rest-param
+            (values (take all-bindings (length params)) (last all-bindings))
+            (values all-bindings #f)))
       (define-values (type-bindings arrow) (scheme-parts scheme))
       (define-values (inputs _) (signature-parts arrow))
-      (unless (= (length bindings) (length inputs))
+      (unless (= (length all-bindings) (length inputs))
         (raise-syntax-error 'pre-racket "parameter count does not match signature" source))
-      (definition symbol bindings scheme
-        (parse-expression body (extend-scope (hasheq) bindings) type-bindings nominals aliases)
+      (when rest-binding
+        (match (last inputs)
+          [`(List ,_ ...) (void)]
+          [other
+           (raise-syntax-error 'pre-racket
+                               (format "rest parameter requires a (List ...) type in signature, got ~s"
+                                       (type-datum other))
+                               source)]))
+      (definition symbol bindings rest-binding scheme
+        (parse-expression body (extend-scope (hasheq) all-bindings) type-bindings nominals aliases)
         source)))
   (program definitions operations)))

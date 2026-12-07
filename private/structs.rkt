@@ -78,7 +78,7 @@
        (walk-struct head visiting source)
        (for ([arg (in-list args)])
          (walk-type arg visiting source))]
-      [`(Vector ,parts ...)
+      [`(List ,parts ...)
        (for ([part (in-list parts)]) (walk-type part visiting source))]
       [`(⊕ ,arms ...)
        (for ([arm (in-list arms)]) (walk-type arm visiting source))]

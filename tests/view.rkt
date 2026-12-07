@@ -28,28 +28,28 @@
 
     (: mk-nil (∀ (a) (→ (Listof a))))
     (define (mk-nil)
-      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 0 (nil))))
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
     (define (mk-cons h t)
-      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 1 (cons h t))))
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
 
     (: free-list (→ (Listof i32) i32))
     (define (free-list xs)
       (let-values ([(eb v) (take xs)])
-        (match v
+        (match+ v
           [(nil) (debox eb) 0]
           [(cons h t) (debox eb) (i32+ h (free-list t))])))
 
     (: sum-list (→ (View (Listof i32)) i32))
     (define (sum-list xs)
-      (match (box-ref xs)
+      (match+ (box-ref xs)
         [(nil) 0]
         [(cons h t) (i32+ h (sum-list t))]))
 
     (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
     (define (get-tail xs)
-      (match (box-ref xs)
+      (match+ (box-ref xs)
         [(nil) xs]
         [(cons _ t) t]))))
 
@@ -238,7 +238,7 @@
      (append list-defs
              '((: bad (→ (Listof i32) (⊕ i32 (View (Listof i32)))))
                (define (bad xs)
-                 (view (xs) (ann (values-at 0 1) (⊕ i32 (View (Listof i32))))))))
+                 (view (xs) (ann (variant 0 1) (⊕ i32 (View (Listof i32))))))))
      #rx"view: result type cannot contain View")
     ;; Via Values / ⊗
     (check-rejected
@@ -351,13 +351,13 @@
        (struct b-box ([b : (Box i32)]) #:type-name BBox)
        (: bad (→ (View ABox) i32))
        (define (bad x) (match x [(b-box vb) (box-ref vb)])))
-     #rx"expected BBox, got ABox")
+     #rx"(expected BBox, got ABox|does not match struct type)")
     (check-rejected
      '((struct a-box ([b : (Box i32)]) #:type-name ABox)
        (struct b-box ([b : (Box i32)]) #:type-name BBox)
        (: bad (→ (View ABox) i32))
        (define (bad x) (let-values ([(vb) (b-box->values x)]) (box-ref vb))))
-     #rx"expected BBox, got ABox"))
+     #rx"(expected BBox, got ABox|does not match struct type)"))
 
   (test-case "Rejects duplicate bindings in view"
     (check-rejected
@@ -409,14 +409,14 @@
       (compile-datums-checked
        '((: read-mixed (→ (View (⊕ (Box i32) (View (Box i32)))) i32))
          (define (read-mixed vm)
-           (match/values-at vm
-             [(0 b) (box-ref b)]
-             [(1 vb) (box-ref vb)]))
+           (match vm
+             [(variant 0 b) (box-ref b)]
+             [(variant 1 vb) (box-ref vb)]))
          (: consume-mixed (→ (⊕ (Box i32) (View (Box i32))) i32))
          (define (consume-mixed m)
-           (match/values-at m
-             [(0 b) (let*-values ([(eb v) (take b)]) (debox eb) v)]
-             [(1 vb) (box-ref vb)]))
+           (match m
+             [(variant 0 b) (let*-values ([(eb v) (take b)]) (debox eb) v)]
+             [(variant 1 vb) (box-ref vb)]))
          (: probe (→ (Values i32 i32 i32 i32 i32)))
          (define (probe)
            (let* ([outer (put (ann (ebox) (Empty-Boxof i32)) 100)]
@@ -424,8 +424,8 @@
                   [owned2 (put (ann (ebox) (Empty-Boxof i32)) 22)])
              (let-values ([(r0 c0 r1 c1 pair-sum)
                            (view (outer)
-                             (let* ([m0 (ann (values-at 0 owned1) (⊕ (Box i32) (View (Box i32))))]
-                                    [m1 (ann (values-at 1 outer) (⊕ (Box i32) (View (Box i32))))]
+                             (let* ([m0 (ann (variant 0 owned1) (⊕ (Box i32) (View (Box i32))))]
+                                    [m1 (ann (variant 1 outer) (⊕ (Box i32) (View (Box i32))))]
                                     [r0 (view (m0) (read-mixed m0))]
                                     [c0 (consume-mixed m0)]
                                     [r1 (view (m1) (read-mixed m1))]
@@ -452,21 +452,21 @@
      '((: bad (→ (⊕ (Box i32) (View (Box i32))) (View (Box i32))))
        (define (bad m)
          (let ([leaked (view (m)
-                         (match/values-at m
-                           [(0 b) b]
-                           [(1 vb) vb]))])
-           (match/values-at m
-             [(0 b) (let*-values ([(eb _) (take b)]) (debox eb) leaked)]
-             [(1 _vb) leaked]))))
+                         (match m
+                           [(variant 0 b) b]
+                           [(variant 1 vb) vb]))])
+           (match m
+             [(variant 0 b) (let*-values ([(eb _) (take b)]) (debox eb) leaked)]
+             [(variant 1 _vb) leaked]))))
      #rx"view: result type cannot contain View")
     ;; Mixed sum remains linear after exiting view: dropping it is rejected.
     (check-rejected
      '((: bad (→ (⊕ (Box i32) (View (Box i32))) i32))
        (define (bad m)
          (view (m)
-           (match/values-at m
-             [(0 b) (box-ref b)]
-             [(1 vb) (box-ref vb)]))))
+           (match m
+             [(variant 0 b) (box-ref b)]
+             [(variant 1 vb) (box-ref vb)]))))
      #rx"unused linear binding: m"))
 
   (test-case "Rejects accessing frozen outer binding identity inside view (macro hygiene)"

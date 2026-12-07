@@ -15,7 +15,8 @@
   (define names (make-hasheq))
   (for ([form (in-list forms)])
     (match (syntax->datum form)
-      [`(define (,(? symbol? name) ,_ ...) ,_ ...) (hash-set! names name #t)]
+      [`(define (,(? symbol? name) . ,_) ,_ ...) (hash-set! names name #t)]
+      [`(define/match (,(? symbol? name) . ,_) ,_ ...) (hash-set! names name #t)]
       [`(define-type ,(? symbol? name) ,_) (hash-set! names name #t)]
       [`(define-type (,(? symbol? name) ,_ ...) ,_) (hash-set! names name #t)]
       [`(struct ,_ ... ,(? symbol? ctor) (,_ ...)) (hash-set! names ctor #t)]
@@ -73,7 +74,7 @@
     (syntax-property marked source-key stx))
   (define def-erased-ids
     (match (syntax->datum def)
-      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-erased-ids fn '())]
+      [`(define (,(? symbol? fn) . ,_) ,_ ...) (hash-ref sig-erased-ids fn '())]
       [_ '()]))
   (define def-nat-name-set
     (for/hasheq ([entry (in-list def-erased-ids)] #:when (eq? (car entry) 'nat))
@@ -226,52 +227,129 @@
          [_ (syntax-property (datum->syntax type-stx (syntax-e type-stx) site)
                              unbound-prov-key #t)])]
       [else type-stx]))
-  ;; Multi-expression bodies require Void intermediate expressions in PR 1 (erased via void->values).
+  (define (parse-improper-syntax-list stx)
+    (let loop ([s stx] [acc '()])
+      (cond
+        [(null? s) (values (reverse acc) #f)]
+        [(pair? s) (loop (cdr s) (cons (car s) acc))]
+        [(syntax? s)
+         (define d (syntax-e s))
+         (cond
+           [(null? d) (values (reverse acc) #f)]
+           [(pair? d) (loop (cdr d) (cons (car d) acc))]
+           [else (values (reverse acc) s)])]
+        [else (values (reverse acc) #f)])))
+
+  ;; Multi-expression bodies desugar via (let-values ([_ e1]) (begin e2 ...)).
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
+       (define first* (walk first ctx call))
+       (define child (syntax-local-make-definition-context ctx))
+       (define underscore (internal-definition-context-add-scopes child (datum->syntax first '_ site)))
+       (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+       (define underscore* (car (bind-group! (list underscore) child call)))
        (datum->syntax first
                       (list #'let-values
-                            (list (list '() (datum->syntax first (list #'void->values (walk first ctx call)) site)))
-                            (walk-body rest ctx call))
+                            (list (list underscore* first*))
+                            (walk-body rest-in child call))
                       site)]))
   (define (expand-pattern-arm pats-raw bodies ctx call)
     (define arm-ctx (syntax-local-make-definition-context ctx))
     (define leaf-ids '())
-    (define (collect-leaves! pat)
+    (define (normalize-tag-pat pat)
       (define pat-site (or (syntax-property pat source-key) call pat))
+      (match (syntax->list pat)
+        [(list (? identifier? head) k-stx) #:when (eq? (syntax-e head) 'tag)
+         (define k (syntax-e k-stx))
+         (unless (exact-nonnegative-integer? k)
+           (raise-syntax-error 'pre-racket "tag pattern requires a non-negative integer literal"
+                               (or (syntax-property k-stx source-key) call k-stx)))
+         (datum->syntax pat
+                        (list (datum->syntax head 'variant pat-site)
+                              (datum->syntax k-stx k (or (syntax-property k-stx source-key) call k-stx))
+                              (datum->syntax pat (list (datum->syntax head 'list pat-site)) pat-site))
+                        pat-site)]
+        [(list (? identifier? head) _ ...) #:when (eq? (syntax-e head) 'tag)
+         (raise-syntax-error 'pre-racket "expected (tag k)" pat-site)]
+        [_ pat]))
+    (define (collect-leaves! raw-pat)
+      (define pat (normalize-tag-pat raw-pat))
+      (define pat-site (or (syntax-property pat source-key) call pat))
+      (define d (syntax-e pat))
       (cond
+        [(and (identifier? pat) (eq? (syntax-e pat) '_)) (void)]
         [(identifier? pat)
          (define leaf (internal-definition-context-add-scopes arm-ctx pat))
          (set! leaf-ids (cons leaf leaf-ids))]
-        [(syntax->list pat)
-         => (λ (parts)
-              (match parts
-                [(cons (? identifier?) sub-pats)
-                 (for ([sp (in-list sub-pats)]) (collect-leaves! sp))]
-                [_ (raise-syntax-error 'pre-racket "expected a pattern identifier or (ctor pattern ...)"
-                                       pat-site)]))]
+        [(or (exact-integer? d) (boolean? d)) (void)]
+        [(pair? d)
+         (define head (car d))
+         (unless (identifier? head)
+           (raise-syntax-error 'pre-racket "expected a pattern identifier, literal, _, (variant k pat), (tag k), (list pat ...), or (ctor pat ...)"
+                               pat-site))
+         (define hsym (syntax-e head))
+         (cond
+           [(eq? hsym 'variant)
+            (match (syntax->list pat)
+              [(list _ k-stx sub-pat)
+               (unless (exact-nonnegative-integer? (syntax-e k-stx))
+                 (raise-syntax-error 'pre-racket "variant pattern tag must be a non-negative integer literal"
+                                     (or (syntax-property k-stx source-key) call k-stx)))
+               (collect-leaves! sub-pat)]
+              [_ (raise-syntax-error 'pre-racket "expected (variant k pattern)" pat-site)])]
+           [(eq? hsym 'list)
+            (define-values (fixed-pats rest-pat) (parse-improper-syntax-list (cdr d)))
+            (for ([sp (in-list fixed-pats)]) (collect-leaves! sp))
+            (when rest-pat (collect-leaves! rest-pat))]
+           [else
+            (define parts (syntax->list pat))
+            (unless parts
+              (raise-syntax-error 'pre-racket "expected a proper list for struct pattern (ctor pattern ...)" pat-site))
+            (for ([sp (in-list (cdr parts))]) (collect-leaves! sp))])]
         [else
-         (raise-syntax-error 'pre-racket "expected a pattern identifier or (ctor pattern ...)"
+         (raise-syntax-error 'pre-racket "expected a pattern identifier, literal, _, (variant k pat), (tag k), (list pat ...), or (ctor pat ...)"
                              pat-site)]))
-    (for ([p (in-list pats-raw)]) (collect-leaves! p))
+    (define norm-pats (map normalize-tag-pat pats-raw))
+    (for ([p (in-list norm-pats)]) (collect-leaves! p))
     (define renamed-leaves (bind-group! (reverse leaf-ids) arm-ctx call))
     (define remaining-renamed renamed-leaves)
-    (define (rebuild-pat pat)
+    (define (rebuild-pat raw-pat)
+      (define pat (normalize-tag-pat raw-pat))
       (define pat-site (or (syntax-property pat source-key) call pat))
+      (define d (syntax-e pat))
       (cond
+        [(and (identifier? pat) (eq? (syntax-e pat) '_))
+         (datum->syntax pat '_ pat-site)]
         [(identifier? pat)
          (begin0 (car remaining-renamed)
            (set! remaining-renamed (cdr remaining-renamed)))]
+        [(or (exact-integer? d) (boolean? d))
+         (datum->syntax pat d pat-site)]
         [else
-         (define parts (syntax->list pat))
-         (define ctor (car parts))
-         (define ctor* (datum->syntax ctor (syntax-e ctor)
-                                      (or (syntax-property ctor source-key) call ctor)))
-         (datum->syntax pat (cons ctor* (map rebuild-pat (cdr parts))) pat-site)]))
-    (define pats* (map rebuild-pat pats-raw))
+         (define head (car d))
+         (define hsym (syntax-e head))
+         (define head* (datum->syntax head hsym (or (syntax-property head source-key) call head)))
+         (cond
+           [(eq? hsym 'variant)
+            (define parts (syntax->list pat))
+            (define k-stx (cadr parts))
+            (define k* (datum->syntax k-stx (syntax-e k-stx) (or (syntax-property k-stx source-key) call k-stx)))
+            (datum->syntax pat (list head* k* (rebuild-pat (caddr parts))) pat-site)]
+           [(eq? hsym 'list)
+            (define-values (fixed-pats rest-pat) (parse-improper-syntax-list (cdr d)))
+            (define fixed* (map rebuild-pat fixed-pats))
+            (define tail* (if rest-pat (rebuild-pat rest-pat) '()))
+            (datum->syntax pat
+                           (cons head* (let loop ([xs fixed*])
+                                         (if (null? xs) tail* (cons (car xs) (loop (cdr xs))))))
+                           pat-site)]
+           [else
+            (define parts (syntax->list pat))
+            (datum->syntax pat (cons head* (map rebuild-pat (cdr parts))) pat-site)])]))
+    (define pats* (map rebuild-pat norm-pats))
     (define bodies-in
       (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
     (values pats* (walk-body bodies-in arm-ctx call)))
@@ -294,43 +372,73 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values vector vector->values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
+            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view
                                begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd match match-let* match-let*-values match/values cond and or define-syntax define-syntax-rule syntax-rules)))
+                               '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values apply cond and or define-syntax define-syntax-rule syntax-rules)))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                          (syntax-e #'kw))
                                  site)]
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
-               [(([(x ...) rhs]) body)
+               [(([pat rhs]) body)
                 (define rhs* (sub #'rhs))
                 (define child (syntax-local-make-definition-context ctx))
-                (define xs (map (λ (x) (internal-definition-context-add-scopes child x))
-                                (syntax->list #'(x ...))))
+                (define-values (fixed-raw rest-raw)
+                  (cond
+                    [(identifier? #'pat) (values '() #'pat)]
+                    [else
+                     (define-values (fps rp) (parse-improper-syntax-list #'pat))
+                     (when (and rp (null? fps))
+                       (raise-syntax-error 'pre-racket "expected (id ...), (id ...+ . rest), or id"
+                                           (or (syntax-property #'pat source-key) call #'pat)))
+                     (values fps rp)]))
+                (for ([id (in-list (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))])
+                  (unless (identifier? id)
+                    (raise-syntax-error 'pre-racket "expected binding identifiers"
+                                        (or (syntax-property id source-key) call id))))
+                (define all-in
+                  (map (λ (x) (internal-definition-context-add-scopes child x))
+                       (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw)))
                 (define body-stx (internal-definition-context-add-scopes child #'body))
-                (define xs* (bind-group! xs child call))
-                (rebuild (list #'let-values (list (list xs* rhs*)) (walk body-stx child call)))]
-               [(([pattern rhs]) body)
-                (raise-syntax-error 'pre-racket "expected (id ...)"
-                                    (or (syntax-property #'pattern source-key) call #'pattern))]
+                (define all* (bind-group! all-in child call))
+                (define pat*
+                  (cond
+                    [(and (null? fixed-raw) rest-raw) (car all*)]
+                    [rest-raw
+                     (let loop ([xs all*])
+                       (if (null? (cddr xs))
+                           (cons (car xs) (cadr xs))
+                           (cons (car xs) (loop (cdr xs)))))]
+                    [else all*]))
+                (rebuild (list #'let-values (list (list pat* rhs*)) (walk body-stx child call)))]
                [_ (raise-syntax-error 'pre-racket
                                       "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
                                       site)])]
             [(values arg ...)
              (rebuild (cons #'values (map sub (syntax->list #'(arg ...)))))]
-            [(vector arg ...)
-             (rebuild (cons #'vector (map sub (syntax->list #'(arg ...)))))]
-            [(vector->values arg)
-             (rebuild (list #'vector->values (sub #'arg)))]
-            [(vector->values arg ...)
+            [(list arg ...)
+             (rebuild (cons #'list (map sub (syntax->list #'(arg ...)))))]
+            [(list->values arg)
+             (rebuild (list #'list->values (sub #'arg)))]
+            [(list->values arg ...)
              (raise-syntax-error 'pre-racket
-                                 (format "vector->values: expected 1 argument(s), got ~a"
+                                 (format "list->values: expected 1 argument(s), got ~a"
                                          (length (syntax->list #'(arg ...))))
                                  site)]
+            [(apply fn arg ...+)
+             (define fn*
+               (cond
+                 [(identifier? #'fn) #'fn]
+                 [(inst-at-head? #'fn) (walk-inst-at #'fn ctx call)]
+                 [else (raise-syntax-error 'pre-racket "apply requires a function name or (inst-at ...)"
+                                           (or (syntax-property #'fn source-key) call #'fn))]))
+             (rebuild (list* #'apply fn* (map sub (syntax->list #'(arg ...)))))]
+            [(apply . _)
+             (raise-syntax-error 'pre-racket "expected (apply f arg ... xs)" site)]
             [(if test yes no)
              (rebuild (list #'if (sub #'test) (sub #'yes) (sub #'no)))]
             [(ann value type)
@@ -365,18 +473,18 @@
                [_ (raise-syntax-error 'pre-racket "expected (view (id ...+) body ...+)" site)])]
             [(inst-at . _)
              (raise-syntax-error 'pre-racket "inst-at is only allowed in call-head position" site)]
-            [(values-at parts ...)
+            [(variant parts ...)
              (syntax-parse #'(parts ...)
                [(k arg)
                 (define tag (syntax-e #'k))
                 (unless (exact-nonnegative-integer? tag)
-                  (raise-syntax-error 'pre-racket "values-at requires a non-negative integer literal tag"
+                  (raise-syntax-error 'pre-racket "variant requires a non-negative integer literal tag"
                                       (or (syntax-property #'k source-key) call #'k)))
-                (rebuild (list #'values-at
+                (rebuild (list #'variant
                                (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
                                (sub #'arg)))]
-               [_ (raise-syntax-error 'pre-racket "expected (values-at k expr)" site)])]
-            [(match/values parts ...)
+               [_ (raise-syntax-error 'pre-racket "expected (variant k expr)" site)])]
+            [(match parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
                 (define scrutinee* (sub #'scrutinee))
@@ -384,23 +492,28 @@
                   (for/list ([arm (in-list (syntax->list #'(arm ...)))])
                     (define arm-site (or (syntax-property arm source-key) call arm))
                     (syntax-parse arm
-                      [((field ...) body ...)
+                      [(pat body ...)
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'pre-racket "match/values branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'pre-racket "match branch requires at least one body expression" arm-site))
+                       (when (eq? tier 'kernel)
+                         (syntax-parse #'pat
+                           #:datum-literals (variant)
+                           [(variant k:nat id:id)
+                            #:when (not (eq? (syntax-e #'id) '_))
+                            (void)]
+                           [_
+                            (raise-syntax-error 'pre-racket
+                                                "in pre-racket/kernel, match clauses must be [(variant k id) body ...]"
+                                                (or (syntax-property #'pat source-key) call #'pat))]))
                        (define-values (pats* body*)
-                         (expand-pattern-arm (syntax->list #'(field ...)) bodies ctx call))
-                       (datum->syntax arm
-                                      (list (datum->syntax arm pats* arm-site) body*)
-                                      arm-site)]
-                      [(pattern body ...)
-                       (raise-syntax-error 'pre-racket "expected (pattern ...)"
-                                           (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'pre-racket "expected [(pattern ...) body ...+]" arm-site)])))
-                (rebuild (list* #'match/values scrutinee* arms*))]
-               [_ (raise-syntax-error 'pre-racket "expected (match/values expr [(pattern ...) body ...+] ...)"
+                         (expand-pattern-arm (list #'pat) bodies ctx call))
+                       (datum->syntax arm (list (car pats*) body*) arm-site)]
+                      [_ (raise-syntax-error 'pre-racket "expected [pattern body ...+]" arm-site)])))
+                (rebuild (list* #'match scrutinee* arms*))]
+               [_ (raise-syntax-error 'pre-racket "expected (match expr [pattern body ...+] ...)"
                                       site)])]
-            [(match/values-at parts ...)
+            [(match+ parts ...)
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
                 (define scrutinee* (sub #'scrutinee))
@@ -408,30 +521,16 @@
                   (for/list ([arm (in-list (syntax->list #'(arm ...)))])
                     (define arm-site (or (syntax-property arm source-key) call arm))
                     (syntax-parse arm
-                      [((k field) body ...)
-                       (define tag (syntax-e #'k))
-                       (unless (exact-nonnegative-integer? tag)
-                         (raise-syntax-error 'pre-racket "match/values-at tag must be a non-negative integer literal"
-                                             (or (syntax-property #'k source-key) call #'k)))
+                      [(pat body ...)
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'pre-racket "match/values-at branch requires at least one body expression" arm-site))
+                         (raise-syntax-error 'pre-racket "match+ branch requires at least one body expression" arm-site))
                        (define-values (pats* body*)
-                         (expand-pattern-arm (list #'field) bodies ctx call))
-                       (define k* (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k)))
-                       (datum->syntax arm
-                                      (list (datum->syntax #'k (cons k* pats*) arm-site) body*)
-                                      arm-site)]
-                      [((k _ ...) body ...)
-                       #:when (not (exact-nonnegative-integer? (syntax-e #'k)))
-                       (raise-syntax-error 'pre-racket "match/values-at tag must be a non-negative integer literal"
-                                           (or (syntax-property #'k source-key) call #'k))]
-                      [(pattern body ...)
-                       (raise-syntax-error 'pre-racket "expected (tag pattern)"
-                                           (or (syntax-property #'pattern source-key) call #'pattern))]
-                      [_ (raise-syntax-error 'pre-racket "expected [(tag pattern) body ...+]" arm-site)])))
-                (rebuild (list* #'match/values-at scrutinee* arms*))]
-               [_ (raise-syntax-error 'pre-racket "expected (match/values-at expr [(tag pattern) body ...+] ...)"
+                         (expand-pattern-arm (list #'pat) bodies ctx call))
+                       (datum->syntax arm (list (car pats*) body*) arm-site)]
+                      [_ (raise-syntax-error 'pre-racket "expected [pattern body ...+]" arm-site)])))
+                (rebuild (list* #'match+ scrutinee* arms*))]
+               [_ (raise-syntax-error 'pre-racket "expected (match+ expr [pattern body ...+] ...)"
                                       site)])]
             [(_ arg ...)
              (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
@@ -443,18 +542,84 @@
   (syntax-parse (internal-definition-context-add-scopes
                  ctx
                  (internal-definition-context-add-scopes nat-ctx (mark-source def)))
-    [((~datum define) (name:id param ...) body ...+)
-     (define params* (bind-group! (syntax->list #'(param ...)) ctx))
-     (datum->syntax def
-                    (list #'define (datum->syntax #'name (cons #'name params*) def)
-                          (walk-body (syntax->list #'(body ...)) ctx #f))
-                    def)]
+    [((~datum define) (name:id . formals) body ...+)
+     (define-values (raw-params raw-rest) (parse-improper-syntax-list #'formals))
+     (define all-raw (if raw-rest (append raw-params (list raw-rest)) raw-params))
+     (define has-pattern? (not (andmap identifier? all-raw)))
+     (when (and has-pattern? (eq? tier 'kernel))
+       (raise-syntax-error 'pre-racket
+                           "parameter destructuring in define is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                           def))
+     (define destructure-clauses '())
+     (define formal-ids
+       (for/list ([p (in-list all-raw)])
+         (if (identifier? p)
+             p
+             (let ([tmp (internal-definition-context-add-scopes
+                         ctx (datum->syntax #'name (gensym 'arg) p))])
+               (set! destructure-clauses (cons (list p tmp) destructure-clauses))
+               tmp))))
+     (define bound-ids (bind-group! formal-ids ctx))
+     (define-values (params* rest*)
+       (if raw-rest
+           (values (take bound-ids (length raw-params)) (last bound-ids))
+           (values bound-ids #f)))
+     (define header*
+       (datum->syntax #'name
+                      (cons #'name
+                            (if rest*
+                                (let loop ([xs params*])
+                                  (if (null? xs) rest* (cons (car xs) (loop (cdr xs)))))
+                                params*))
+                      def))
+     (define bodies (syntax->list #'(body ...)))
+     (define body-expr
+       (if (null? destructure-clauses)
+           (walk-body bodies ctx #f)
+           (let ([wrapped (datum->syntax
+                           def
+                           (list* (datum->syntax def 'match-let* def)
+                                  (datum->syntax def (reverse destructure-clauses) def)
+                                  bodies)
+                           def)])
+             (walk wrapped ctx #f))))
+     (datum->syntax def (list #'define header* body-expr) def)]
     [_ def]))
 
-(define (expand-module forms #:tier [tier (current-pre-racket-tier)])
-  (define top-level-names (collect-top-level-names forms))
-  (define sig-erased-ids (collect-sig-erased-ids forms))
+(define (desugar-define/match forms tier)
   (for/list ([form (in-list forms)])
+    (syntax-parse form
+      [((~datum define/match) (name:id param ...) clause ...)
+       (when (eq? tier 'kernel)
+         (raise-syntax-error 'pre-racket
+                             "define/match is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                             form))
+       (define params (syntax->list #'(param ...)))
+       (for ([p (in-list params)])
+         (unless (identifier? p)
+           (raise-syntax-error 'pre-racket "define/match parameters must be plain identifiers" p)))
+       (datum->syntax form
+                      (list (datum->syntax form 'define form)
+                            (datum->syntax form (cons #'name params) form)
+                            (datum->syntax form
+                                           (list* (datum->syntax form 'match* form)
+                                                  (datum->syntax form params form)
+                                                  (syntax->list #'(clause ...)))
+                                           form))
+                      form)]
+      [((~datum define/match) . _)
+       (when (eq? tier 'kernel)
+         (raise-syntax-error 'pre-racket
+                             "define/match is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                             form))
+       (raise-syntax-error 'pre-racket "expected (define/match (name arg ...) clause ...+)" form)]
+      [_ form])))
+
+(define (expand-module forms #:tier [tier (current-pre-racket-tier)])
+  (define forms* (desugar-define/match forms tier))
+  (define top-level-names (collect-top-level-names forms*))
+  (define sig-erased-ids (collect-sig-erased-ids forms*))
+  (for/list ([form (in-list forms*)])
     (syntax-parse form
       [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids tier)]
       [_ form])))
