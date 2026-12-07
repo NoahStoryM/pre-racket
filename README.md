@@ -117,9 +117,12 @@ form `(→ (⊕ (⊗ ...) ...) (⊕ (⊗ ...) ...))`:
   `(→ (⊕ (⊗ (⊕ i32 1) i32)) (⊕ (⊗ i32) (⊗)))`).
 
 When an input SOP has 1 arm `(⊕ (⊗ T ...))`, `(define (f x ...) ...)` binds one
-parameter per `T` (0 parameters for `(⊕ (⊗))`). When an input SOP has 0 arms `(⊕)`
-or `n ≥ 2` arms, `(define (f x) ...)` binds 1 parameter of type `0` or `(⊕ ...)`.
-Calls and returns follow the same convention.
+parameter per `T` (0 parameters for `(⊕ (⊗))`). When an input SOP has `n ≥ 2`
+arms, `(define (f x) ...)` binds 1 parameter of type `(⊕ ...)`. Function
+parameters cannot have uninhabited `zero-factor?` types (`0` / `Nothing`,
+`(⊗ 0 i32)`, etc.), while `0` / `Nothing` remains valid in function return types
+(e.g., `(: diverge (→ Nothing))`) and `⊕` sum arms. Calls and returns follow the
+same SOP convention.
 
 The checker stores callable signatures as `∀` schemes with explicit kinds, for example
 `(∀ ([t : Type]) (→ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀`/`All` schemes such as
@@ -151,7 +154,7 @@ width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
 - **Zero-slot logical arities**: `0` (`Nothing`), `1` (`Void`), and 0-field nominal
   `struct`s (such as `Unit`) all occupy `0` Wasm stack slots, yet differ in
   inhabitance and logical value arity: `0` is uninhabited with **1** logical
-  channel value (and disallowed in `Box`/`struct` fields), `1` / `Void` is
+  channel value (and disallowed in user function parameters and `Box`/`EBox`/`struct` fields), `1` / `Void` is
   inhabited with **0** logical values (`(Values)`), and a 0-field nominal `struct`
   is inhabited with **1** logical value (passed explicitly as `(unit)` and matched
   as `(unit)`).
@@ -353,7 +356,9 @@ traversals without lifetime annotations:
   constructor, distinct from `1` / `Void` / `(values)`). Eliminating `e : 0` via
   `(match/values-at e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
-  vacuously satisfied on that path.
+  vacuously satisfied on that path. `0` / `Nothing` (and any `zero-factor?` type
+  such as `(⊗ 0 i32)`) is valid in function return types and `⊕` sum arms, and
+  disallowed in user function parameter positions (alongside `Box`/`EBox`/`struct` fields).
 - `(⊕ T)` (also written `(⊎ T)` or `(U T)`) normalizes to `T` (tagless 1-ary sum).
 - Unlike Typed Racket's untagged set union `∪`, `(U A B ...)` is a **tagged disjoint union** (`⊕` / `⊎`): `(U i32 i32)` has two distinct arms (tags `0` and `1`), `(U A B)` is distinct from `(U B A)`, and `(U 1 1)` normalizes to `2`.
 - `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
@@ -531,7 +536,7 @@ Out-of-space allocation traps.
 Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
 unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
 multi-inhabited boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))`
-(or via a 2-line user `define-syntax-rule` expanding to it), `private/lower.rkt`
+(or via a 2-line user `define-syntax-rule` macro expanding to it), `private/lower.rkt`
 fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only
 the tag at offset `0`, dispatches, and loads only the active arm's payload slots
 before the arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.
