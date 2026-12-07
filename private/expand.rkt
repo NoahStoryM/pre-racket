@@ -31,27 +31,29 @@
     [(inst-at . _) #t]
     [_ #f]))
 
-(define (collect-sig-nat-ids forms)
+(define (collect-sig-erased-ids forms)
   (define table (make-hasheq))
   (for ([form (in-list forms)])
     (syntax-parse form
       [((~datum :) name:id scheme)
-       (define nats '())
+       (define erased '())
        (let loop ([s #'scheme])
          (syntax-parse s
            [((~or (~datum ∀) (~datum All)) (binder ...) body)
             (for ([b (in-list (syntax->list #'(binder ...)))])
               (syntax-parse b
                 [(n:id (~datum :) (~datum Nat))
-                 (set! nats (cons #'n nats))]
+                 (set! erased (cons (cons 'nat #'n) erased))]
+                [(p:id (~datum :) (~datum Prov))
+                 (set! erased (cons (cons 'prov #'p) erased))]
                 [_ (void)]))
             (loop #'body)]
            [_ (void)]))
-       (hash-set! table (syntax-e #'name) (reverse nats))]
+       (hash-set! table (syntax-e #'name) (reverse erased))]
       [_ (void)]))
   table)
 
-(define (expand-definition def top-level-names sig-nat-ids tier)
+(define (expand-definition def top-level-names sig-erased-ids tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -69,16 +71,19 @@
                          stx stx)
           stx))
     (syntax-property marked source-key stx))
-  (define def-nat-ids
+  (define def-erased-ids
     (match (syntax->datum def)
-      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-nat-ids fn '())]
+      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-erased-ids fn '())]
       [_ '()]))
   (define def-nat-name-set
-    (for/hasheq ([nat-id (in-list def-nat-ids)])
-      (values (syntax-e nat-id) #t)))
+    (for/hasheq ([entry (in-list def-erased-ids)] #:when (eq? (car entry) 'nat))
+      (values (syntax-e (cdr entry)) #t)))
+  (define def-prov-name-set
+    (for/hasheq ([entry (in-list def-erased-ids)] #:when (eq? (car entry) 'prov))
+      (values (syntax-e (cdr entry)) #t)))
   (define used (make-hasheq))
-  ;; Preserve any module-level pre-racket-rule shadowed by a local value or Nat binding so
-  ;; value/Nat names and syntax-head names stay in separate namespaces.
+  ;; Preserve any module-level pre-racket-rule shadowed by a local value or Nat/Prov binding so
+  ;; value/Nat/Prov names and syntax-head names stay in separate namespaces.
   (define shadowed-rules (make-hasheq))
   (define shadowed-nat-rules (make-hasheq))
   (define (binding id ctx)
@@ -88,7 +93,7 @@
     (cond
       [(pre-racket-rule? found) found]
       [(symbol? found) (hash-ref shadowed-rules found #f)]
-      [(and (pair? found) (eq? (car found) 'nat))
+      [(and (pair? found) (memq (car found) '(nat prov)))
        (hash-ref shadowed-nat-rules (cdr found) #f)]
       [else #f]))
   (define (fresh-name! base)
@@ -98,6 +103,7 @@
         [(or (hash-has-key? used candidate)
              (reserved-name? candidate)
              (hash-has-key? def-nat-name-set candidate)
+             (hash-has-key? def-prov-name-set candidate)
              (hash-has-key? top-level-names candidate))
          (loop (add1 i))]
         [else
@@ -105,16 +111,18 @@
          candidate])))
   (define nat-ctx (syntax-local-make-definition-context))
   (define seen-nats '())
-  (for ([nat-id (in-list def-nat-ids)])
-    (define nat-sym (syntax-e nat-id))
-    (define rule (head-rule nat-id nat-ctx))
-    (when rule (hash-set! shadowed-nat-rules nat-sym rule))
-    (define nat-in (internal-definition-context-add-scopes nat-ctx nat-id))
-    (define binder (syntax-local-identifier-as-binding nat-in nat-ctx))
+  (for ([entry (in-list def-erased-ids)])
+    (define tag (car entry))
+    (define eid (cdr entry))
+    (define esym (syntax-e eid))
+    (define rule (head-rule eid nat-ctx))
+    (when rule (hash-set! shadowed-nat-rules esym rule))
+    (define eid-in (internal-definition-context-add-scopes nat-ctx eid))
+    (define binder (syntax-local-identifier-as-binding eid-in nat-ctx))
     (unless (ormap (λ (prev) (bound-identifier=? prev binder)) seen-nats)
       (set! seen-nats (cons binder seen-nats))
       (syntax-local-bind-syntaxes (list binder)
-                                  #`(cons 'nat (quote #,nat-sym))
+                                  #`(cons (quote #,tag) (quote #,esym))
                                   nat-ctx)))
   ;; A lexical binding's transformer-phase value is its α-renamed symbol.
   ;; Racket resolves scopes both for these lookups and for syntax-rules literals.
@@ -211,6 +219,12 @@
          [(cons 'nat nat-sym) (datum->syntax type-stx nat-sym site)]
          [_ (syntax-property (datum->syntax type-stx (syntax-e type-stx) site)
                              unbound-nat-key #t)])]
+      [(and (identifier? type-stx)
+            (hash-has-key? def-prov-name-set (syntax-e type-stx)))
+       (match (binding type-stx nat-ctx)
+         [(cons 'prov prov-sym) (datum->syntax type-stx prov-sym site)]
+         [_ (syntax-property (datum->syntax type-stx (syntax-e type-stx) site)
+                             unbound-prov-key #t)])]
       [else type-stx]))
   (define (walk-body bodies ctx call)
     (match bodies
@@ -279,7 +293,7 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
-                              begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
+                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
@@ -424,8 +438,8 @@
 
 (define (expand-module forms #:tier [tier (current-pre-racket-tier)])
   (define top-level-names (collect-top-level-names forms))
-  (define sig-nat-ids (collect-sig-nat-ids forms))
+  (define sig-erased-ids (collect-sig-erased-ids forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names sig-nat-ids tier)]
+      [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids tier)]
       [_ form])))
