@@ -226,6 +226,8 @@
          [(or `(const ,_) `(bool ,_) `(var ,_)) #t]
          [`(ann ,v ,_) (expr-pure-memory? v)]
          [`(values ,args) (andmap expr-pure-memory? args)]
+         [`(vector ,args) (andmap expr-pure-memory? args)]
+         [`(vector->values ,arg) (expr-pure-memory? arg)]
          [`(values-at ,_ ,args) (andmap expr-pure-memory? args)]
          [`(let-values ,_ ,rhs ,body)
           (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
@@ -233,8 +235,7 @@
           (and (expr-pure-memory? test) (expr-pure-memory? yes) (expr-pure-memory? no))]
          [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
           (and (andmap expr-pure-memory? args)
-               (or (eq? callee 'void)
-                   (and (assq callee scalar-ops) #t)
+               (or (and (assq callee scalar-ops) #t)
                    (match (hash-ref operations callee #f)
                      [(nominal-operation _ action _ _ _ _ _) (memq action '(pack unpack))]
                      [_ #f])))]
@@ -261,10 +262,11 @@
       (match (expression-form e)
         [`(var ,b) (eq? b target)]
         [`(ann ,inner ,_) (walk inner)]
+        [`(vector->values ,inner) (walk inner)]
         [`(view ,frozen-pairs ,body)
          (or (ormap (λ (p) (eq? (cdr p) target)) frozen-pairs)
              (walk body))]
-        [(or `(values ,args) `(values-at ,_ ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
+        [(or `(values ,args) `(vector ,args) `(values-at ,_ ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
          (ormap walk args)]
         [`(let-values ,_ ,rhs ,body)
          (or (walk rhs) (walk body))]
@@ -403,15 +405,17 @@
         0
         (for/sum ([t (in-list ts)]) (type-slots t type-names))))
 
-  ;; Flatten pure structural wrappers (ann, values, struct pack) into per-slot
-  ;; var references or arbitrary expressions while preserving exact left-to-right
-  ;; evaluation order of all non-var and 0-slot side-effecting expressions.
+  ;; Flatten pure structural wrappers (ann, values, vector, vector->values, struct pack)
+  ;; into per-slot var references or arbitrary expressions while preserving exact
+  ;; left-to-right evaluation order of all non-var and 0-slot side-effecting expressions.
   (define (flatten-slot-items es env)
     (append-map
      (λ (e)
        (match (expression-form e)
          [`(ann ,inner ,_) (flatten-slot-items (list inner) env)]
          [`(values ,inner-args) (flatten-slot-items inner-args env)]
+         [`(vector ,inner-args) (flatten-slot-items inner-args env)]
+         [`(vector->values ,inner) (flatten-slot-items (list inner) env)]
          [`(values-at ,tag ,inner-args)
           #:when (match (hash-ref results e)
                    [`(,target)
@@ -535,6 +539,11 @@
       [`(values ,args)
        (define-values (code _) (lower-operands args env facts))
        code]
+      [`(vector ,args)
+       (define-values (code _) (lower-operands args env facts))
+       code]
+      [`(vector->values ,arg)
+       (lower arg env facts)]
       [`(values-at ,tag ,args)
        (define-values (arg-code dead?) (lower-operands args env facts))
        (cond
@@ -553,7 +562,7 @@
                 (define pad (- total-payload arm-slots))
                 `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))])]
             [`(,(? exact-nonnegative-integer?))
-             `((i32.const ,tag))]
+             `(,@arg-code (i32.const ,tag))]
             [_ arg-code])])]
       [`(let-values ,bindings ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
@@ -757,7 +766,7 @@
                 (define label (hash-ref label-by-tag tag))
                 (define arm (hash-ref arm-by-tag tag))
                 `((block ,label ,@body)
-                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '1))
+                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '(Vector)))
                   (br ,done-label))))
             `(,@scrutinee-code
               ,@(local-sets (cons tag-local payload-locals))
@@ -1093,7 +1102,6 @@
          [(ebox)
           (define size (ebox-size expr))
           (if (zero? size) '((i32.const 1)) (list (allocator-call 'alloc size)))]
-         [(void) '()]
          [(debox)
           (define size (ebox-size (car args)))
           (if (zero? size) '((drop)) (list (allocator-call 'free size)))]
