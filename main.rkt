@@ -4,6 +4,9 @@
          syntax/strip-context
          "private/ast.rkt"
          "private/check.rkt"
+         "private/lower.rkt"
+         "private/wasm-opt.rkt"
+         "private/wat.rkt"
          (only-in "private/language.rkt")
          (only-in (submod "private/language.rkt" expand-lang))
          (only-in (submod "private/language.rkt" expand-kernel-lang))
@@ -18,6 +21,7 @@
 (define-runtime-path kernel-path "kernel.rkt")
 (define-runtime-path base-path "base.rkt")
 (define-runtime-path wasm-ir-path "private/wasm-ir.rkt")
+(define-runtime-path wasm-opt-path "private/wasm-opt.rkt")
 
 (define base-namespace (current-namespace))
 
@@ -25,6 +29,7 @@
   (let ([ns (make-base-empty-namespace)])
     (namespace-attach-module base-namespace 'racket/base ns)
     (namespace-attach-module base-namespace wasm-ir-path ns)
+    (namespace-attach-module base-namespace wasm-opt-path ns)
     (namespace-attach-module base-namespace language-path ns)
     (namespace-attach-module base-namespace `(submod ,language-path expand-lang) ns)
     (namespace-attach-module base-namespace `(submod ,language-path expand-kernel-lang) ns)
@@ -55,17 +60,21 @@
 
 ;; Compile a list of PreRacket source forms represented by syntax objects through
 ;; the same hygienic macro expander and compiler pipeline as #lang pre-racket.
-(define (compile-pre-racket forms #:tier [tier 'main])
-  (parameterize ([current-namespace compile-namespace])
-    (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
-    (dynamic-require `',mod-name 'wat)))
+(define (compile-pre-racket forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
+  (if opt?
+      (parameterize ([current-namespace compile-namespace])
+        (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
+        (dynamic-require `',mod-name 'wat))
+      (wasm-module->wat (compile-pre-racket-wasm forms #:tier tier #:opt? #f))))
 
 ;; Lower a list of PreRacket source forms through the same #lang pre-racket front-end
 ;; pipeline and return the structured wasm-module IR directly.
-(define (compile-pre-racket-wasm forms #:tier [tier 'main])
-  (parameterize ([current-namespace compile-namespace])
-    (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
-    (dynamic-require `(submod ',mod-name pre-racket-wasm) 'wasm)))
+(define (compile-pre-racket-wasm forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
+  (if opt?
+      (parameterize ([current-namespace compile-namespace])
+        (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
+        (dynamic-require `(submod ',mod-name pre-racket-wasm) 'wasm))
+      (lower-to-wasm (compile-pre-racket-checked forms #:tier tier) #:opt? #f)))
 
 ;; Expand, parse, and check a list of PreRacket source forms through the exact same
 ;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
