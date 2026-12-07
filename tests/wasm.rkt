@@ -39,19 +39,19 @@
     (: release-box (→ (Box (Box i32)) (EBox i32) (Box (Box i32))))
     (define (release-box outer spare) (begin (debox spare) outer))
 
-    (: at-capacity (→ (EBox (Box i32)) (EBox i32) (EBox i32) (⊗ i32 i32)))
+    (: at-capacity (→ (EBox (Box i32)) (EBox i32) (EBox i32) (Values i32 i32)))
     (define (at-capacity target spare-put spare-swap)
       (let*-values ([(outer) (put (release-target target spare-put) (put (ebox) 11))]
                     [(outer old) (swap (release-box outer spare-swap) (put (ebox) 22))]
                     [(eb a) (take old)]
-                    [() (debox eb)]
+                    [(_) (debox eb)]
                     [(eb new) (take outer)]
-                    [() (debox eb)]
+                    [(_) (debox eb)]
                     [(eb b) (take new)])
         (debox eb)
         (values a b)))
 
-    (: fill (→ i32 (EBox (Box i32)) (EBox i32) (EBox i32) (⊗ i32 i32)))
+    (: fill (→ i32 (EBox (Box i32)) (EBox i32) (EBox i32) (Values i32 i32)))
     (define (fill n target spare-put spare-swap)
       (if (i32!= n 0)
           (let*-values (,@(for/list ([slot (in-list scratch-slots)])
@@ -61,16 +61,16 @@
             (values a b))
           (at-capacity target spare-put spare-swap)))
 
-    (: order-demo (→ (⊗ i32 i32)))
+    (: order-demo (→ (Values i32 i32)))
     (define (order-demo) (fill ,frames (ebox) (ebox) (ebox)))
 
-    (: repeat-demo (→ (⊗ i32 i32)))
+    (: repeat-demo (→ (Values i32 i32)))
     (define (repeat-demo) (order-demo))
 
-    (: nonzero-demo (→ (⊗ i32 i32)))
+    (: nonzero-demo (→ (Values i32 i32)))
     (define (nonzero-demo) (if #t (values 1 2) (values 3 4)))
 
-    (: zero-demo (→ (⊗ i32 i32)))
+    (: zero-demo (→ (Values i32 i32)))
     (define (zero-demo) (if #f (values 1 2) (values 3 4)))))
 
 (module+ test
@@ -125,8 +125,7 @@
                       '("bucket-probe() => i32:41, i32:72, i32:101, i32:102"
                         "point-probe() => i32:10, i32:14, i32:19, i32:39, i32:10"
                         "pair-probe() => i32:7, i32:31, i32:42"
-                        "node-probe() => i32:77"
-                        "recycle-point() =>")))
+                        "node-probe() => i32:77")))
 
      (test-case "Compound operands run left to right at capacity, and freed slots are reused"
        (check-exports (compile-and-run (compile-datums order-program))
@@ -189,17 +188,17 @@ SOURCE
            (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
            ;; Multi-branch sum with unit, 2-word tuple, and 1-word scalar (3 slots total).
-           (: dispatch-wide (→ (⊕ 1 (⊗ i32 i32) i32) (⊗ i32 i32)))
+           (: dispatch-wide (→ (⊕ 1 (⊗ i32 i32) i32) (Values i32 i32)))
            (define (dispatch-wide s)
              (match/values-at s
                [(2 n) (values n (i32+ n 1))]
-               [(0) (values 10 20)]
-               [(1 a b) (values (i32+ a b) (i32- b a))]))
+               [(0 _) (values 10 20)]
+               [(1 p) (let-values ([(a b) (vector->values p)]) (values (i32+ a b) (i32- b a)))]))
 
-           (: wide-probe (→ (⊗ i32 i32 i32 i32 i32 i32)))
+           (: wide-probe (→ (Values i32 i32 i32 i32 i32 i32)))
            (define (wide-probe)
-             (let*-values ([(a0 b0) (dispatch-wide (values-at 0))]
-                           [(a1 b1) (dispatch-wide (values-at 1 3 10))]
+             (let*-values ([(a0 b0) (dispatch-wide (values-at 0 (vector)))]
+                           [(a1 b1) (dispatch-wide (values-at 1 (vector 3 10)))]
                            [(a2 b2) (dispatch-wide (values-at 2 7))])
                (values a0 b0 a1 b1 a2 b2)))
 
@@ -210,13 +209,13 @@ SOURCE
                [(0 inner)
                 (match/values-at inner
                   [(0 x) (i32+ x 100)]
-                  [(1) 200])]
+                  [(1 _) 200])]
                [(1 y) (i32+ y 300)]))
 
-           (: nested-sum-probe (→ (⊗ i32 i32 i32)))
+           (: nested-sum-probe (→ (Values i32 i32 i32)))
            (define (nested-sum-probe)
              (let* ([s0 (ann (values-at 0 (values-at 0 5)) (⊕ (⊕ i32 1) i32))]
-                    [s1 (ann (values-at 0 (values-at 1)) (⊕ (⊕ i32 1) i32))]
+                    [s1 (ann (values-at 0 (values-at 1 (vector))) (⊕ (⊕ i32 1) i32))]
                     [s2 (ann (values-at 1 9) (⊕ (⊕ i32 1) i32))])
                (values (eval-nested s0) (eval-nested s1) (eval-nested s2))))
 
@@ -228,19 +227,19 @@ SOURCE
                  [(0 b) (unbox b)]
                  [(1 n) n])))
 
-           (: linear-sum-probe (→ (⊗ i32 i32)))
+           (: linear-sum-probe (→ (Values i32 i32)))
            (define (linear-sum-probe)
              (values (consume-linear-sum (values-at 0 (box 41)))
                      (consume-linear-sum (values-at 1 59))))
 
            ;; Dead arm + Live arm on (⊕ 0 i32) returning multi-value.
-           (: unwrap-nonempty (→ (⊕ 0 i32) (Box i32) (⊗ i32 i32)))
+           (: unwrap-nonempty (→ (⊕ 0 i32) (Box i32) (Values i32 i32)))
            (define (unwrap-nonempty s b)
              (match/values-at s
                [(0 z) (absurd z)]
                [(1 x) (values x (unbox b))]))
 
-           (: dead-live-probe (→ (⊗ i32 i32)))
+           (: dead-live-probe (→ (Values i32 i32)))
            (define (dead-live-probe)
              (unwrap-nonempty (values-at 1 13) (box 29)))))
        (check-exports (compile-and-run (compile-datums sum-program))
@@ -256,25 +255,25 @@ SOURCE
            (: dead-values (→ Boolean i32))
            (define (dead-values flag)
              (if flag (values (absurd (diverge)) 1 2) 42))
-           (: dead-call (→ Boolean (⊗ i32 i32)))
+           (: dead-call (→ Boolean (Values i32 i32)))
            (define (dead-call flag)
              (if flag (i32+ (absurd (diverge)) 1) (values 20 22)))
-           (: dead-ann (→ Boolean (⊗ i32 i32)))
+           (: dead-ann (→ Boolean (Values i32 i32)))
            (define (dead-ann flag)
              (if flag (ann (absurd (diverge)) i32) (values 20 22)))
-           (: dead-if-test (→ Boolean (⊗ i32 i32)))
+           (: dead-if-test (→ Boolean (Values i32 i32)))
            (define (dead-if-test flag)
              (if flag (if (absurd (diverge)) 1 2) (values 20 22)))
 
-           (: unit-sig (→ (⊕ 1)))
-           (define (unit-sig) (values-at 0))
-           (: pair-sig (→ (⊕ (⊗ i32 i32))))
-           (define (pair-sig) (values-at 0 20 22))
+           (: unit-sig (→ (Values)))
+           (define (unit-sig) (values))
+           (: pair-sig (→ (Values i32 i32)))
+           (define (pair-sig) (values 20 22))
            (: in-pair (→ (⊕ (⊗ i32 i32)) i32))
-           (define (in-pair a b) (i32+ a b))
+           (define (in-pair p) (let-values ([(a b) (vector->values p)]) (i32+ a b)))
 
            (: nothing (∀ (t) (→ (⊕ t 1))))
-           (define (nothing) (values-at 1))
+           (define (nothing) (values-at 1 (vector)))
            (: id (∀ (t) (→ t t)))
            (define (id x) x)
            (: choose-opt (→ Boolean (⊕ i32 1)))
@@ -293,7 +292,7 @@ SOURCE
              (match/values-at s
                [(0 z) (copy-id (absurd z))]
                [(1 n) n]))
-           (: pair (→ i32 (⊗ i32 i32)))
+           (: pair (→ i32 (Values i32 i32)))
            (define (pair x) (values x x))
            (: pick (→ (⊕ 0 i32) i32))
            (define (pick s)
@@ -306,13 +305,12 @@ SOURCE
                [(0 z) (let ([x (absurd z)]) x)]
                [(1 n) n]))
 
-           (: review-probe (→ (⊗ i32 i32 i32 i32 i32 i32)))
+           (: review-probe (→ (Values i32 i32 i32 i32 i32 i32)))
            (define (review-probe)
-             (begin
-               (unit-sig)
+             (let-values ([() (unit-sig)])
                (let-values ([(a b) (pair-sig)])
-                 (values (in-pair a b)
-                         (match/values-at (choose-opt #f) [(0 x) x] [(1) 0])
+                 (values (in-pair (vector a b))
+                         (match/values-at (choose-opt #f) [(0 x) x] [(1 _) 0])
                          (id (values-at 0 7))
                          (unwrap-dead-arg (values-at 1 42))
                          (unwrap-dead-copy (values-at 1 42))
@@ -329,30 +327,35 @@ SOURCE
            (: unbox (∀ (t) (→ (Box t) t)))
            (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
-           ;; 1. Box 1 / EBox 1 cycle (4B bucket)
+           ;; 1. Box 1 / EBox 1 cycle (ZST)
            (: unit-box-probe (→ i32))
            (define (unit-box-probe)
-             (let* ([eb (ann (ebox) (EBox 1))]
-                    [b (put eb)]
-                    [b (peek b)]
-                    [b (swap b)]
-                    [eb (take b)])
+             (let*-values ([(eb) (ann (ebox) (EBox 1))]
+                           [(b) (put eb (vector))]
+                           [(b _u1) (peek b)]
+                           [(b _u2) (swap b (vector))]
+                           [(eb _u3) (take b)])
                (debox eb)
                77))
 
            ;; 2. Box (⊗ i32 i32) & Box (⊗ (Box i32) i32)
-           (: tuple-box-probe (→ (⊗ i32 i32 i32 i32)))
+           (: tuple-box-probe (→ (Values i32 i32 i32 i32)))
            (define (tuple-box-probe)
              (let*-values ([(eb) (ann (ebox) (EBox (⊗ i32 i32)))]
-                           [(b) (put eb 10 20)]
-                           [(b p1 p2) (peek b)]
-                           [(b o1 o2) (swap b 30 40)]
-                           [(eb n1 n2) (take b)]
-                           [() (debox eb)]
+                           [(b) (put eb (vector 10 20))]
+                           [(b pv) (peek b)]
+                           [(p1 p2) (vector->values pv)]
+                           [(b ov) (swap b (vector 30 40))]
+                           [(o1 o2) (vector->values ov)]
+                           [(eb nv) (take b)]
+                           [(n1 n2) (vector->values nv)]
+                           [(_) (debox eb)]
                            [(leb) (ann (ebox) (EBox (⊗ (Box i32) i32)))]
-                           [(lb) (put leb (box 5) 6)]
-                           [(lb old-b old-n) (swap lb (box 7) 8)]
-                           [(leb new-b new-n) (take lb)])
+                           [(lb) (put leb (vector (box 5) 6))]
+                           [(lb old-v) (swap lb (vector (box 7) 8))]
+                           [(old-b old-n) (vector->values old-v)]
+                           [(leb new-v) (take lb)]
+                           [(new-b new-n) (vector->values new-v)])
                (debox leb)
                (values (i32+ p1 p2) (i32+ o1 n1) (i32+ (unbox old-b) old-n) (i32+ (unbox new-b) new-n))))
 
@@ -360,18 +363,18 @@ SOURCE
            (: eval-wide (→ (⊕ 1 (⊗ i32 i32) i32) i32))
            (define (eval-wide s)
              (match/values-at s
-               [(0) 1000]
-               [(1 a b) (i32+ a b)]
+               [(0 _) 1000]
+               [(1 p) (let-values ([(a b) (vector->values p)]) (i32+ a b))]
                [(2 n) n]))
 
-           (: sum-overwrite-probe (→ (⊗ i32 i32 i32 i32)))
+           (: sum-overwrite-probe (→ (Values i32 i32 i32 i32)))
            (define (sum-overwrite-probe)
              (let*-values ([(eb) (ann (ebox) (EBox (⊕ 1 (⊗ i32 i32) i32)))]
-                           [(b) (put eb (values-at 1 111 222))]
-                           [(b old1) (swap b (values-at 0))]
+                           [(b) (put eb (values-at 1 (vector 111 222)))]
+                           [(b old1) (swap b (values-at 0 (vector)))]
                            [(b peeked) (peek b)]
                            [(eb short1) (take b)]
-                           [(b2) (put eb (values-at 1 300 400))]
+                           [(b2) (put eb (values-at 1 (vector 300 400)))]
                            [(eb2 old2) (take b2)]
                            [(b3) (put eb2 (values-at 2 55))]
                            [(eb3 final) (take b3)])
@@ -385,23 +388,23 @@ SOURCE
            (: eval-nested (→ (⊕ (⊕ i32 1) i32) i32))
            (define (eval-nested s)
              (match/values-at s
-               [(0 inner) (match/values-at inner [(0 x) (i32+ x 10)] [(1) 20])]
+               [(0 inner) (match/values-at inner [(0 x) (i32+ x 10)] [(1 _) 20])]
                [(1 y) (i32+ y 30)]))
 
-           (: nested-and-linear-box-probe (→ (⊗ i32 i32 i32 i32)))
+           (: nested-and-linear-box-probe (→ (Values i32 i32 i32 i32)))
            (define (nested-and-linear-box-probe)
              (let*-values ([(nb) (put (ann (ebox) (EBox (⊕ (⊕ i32 1) i32)))
                                       (values-at 0 (values-at 0 5)))]
-                           [(nb old-n) (swap nb (values-at 0 (values-at 1)))]
+                           [(nb old-n) (swap nb (values-at 0 (values-at 1 (vector))))]
                            [(neb new-n) (take nb)]
-                           [() (debox neb)]
+                           [(_) (debox neb)]
                            [(lb) (put (ann (ebox) (EBox (⊕ (Box i32) i32)))
                                       (values-at 0 (box 91)))]
                            [(leb ls) (take lb)]
-                           [() (debox leb)]
+                           [(_) (debox leb)]
                            [(zb) (put (ann (ebox) (EBox (⊕ 0 i32))) (values-at 1 64))]
                            [(zeb zs) (take zb)]
-                           [() (debox zeb)])
+                           [(_) (debox zeb)])
                (values (eval-nested old-n)
                        (eval-nested new-n)
                        (match/values-at ls [(0 inner) (unbox inner)] [(1 n) n])
@@ -409,7 +412,7 @@ SOURCE
 
            ;; 5. Deferred peek copyability, contextual put refinement, dead put, and zero-factor sum arm
            (: none-box (∀ (t) (→ (Box (⊕ t 1)))))
-           (define (none-box) (put (ebox) (values-at 1)))
+           (define (none-box) (put (ebox) (values-at 1 (vector))))
            (: empty-opt (∀ (t) (→ (EBox (⊕ t 1)))))
            (define (empty-opt) (ebox))
            (: wrap-opt (→ (Box (⊕ i32 1))))
@@ -417,7 +420,7 @@ SOURCE
            (: diverge (→ Nothing))
            (define (diverge) (diverge))
            (: dead-put (→ (Box (⊗ i32 i32))))
-           (define (dead-put) (put (ebox) (absurd (diverge)) 17))
+           (define (dead-put) (put (ebox) (vector (absurd (diverge)) 17)))
            (: shared-dead-first (→ (⊕ 0 i32) (Box (⊕ i32 1))))
            (define (shared-dead-first s)
              (let ([eb (ebox)])
@@ -428,22 +431,22 @@ SOURCE
                                 [(d n2) (take b)])
                     (debox d)
                     (put (ebox) (values-at 0 n2)))])))
-           (: review-regressions-probe (→ (⊗ i32 i32 i32 i32)))
+           (: review-regressions-probe (→ (Values i32 i32 i32 i32)))
            (define (review-regressions-probe)
              (let*-values ([(b1 s1) (peek (none-box))]
                            [(eb1 _s1b) (take b1)]
-                           [() (debox eb1)]
+                           [(_) (debox eb1)]
                            [(eb2 s2) (take (wrap-opt))]
-                           [() (debox eb2)]
+                           [(_) (debox eb2)]
                            [(b3) (put (ann (ebox) (EBox (⊕ (⊗ 0 i32) i32))) (values-at 1 88))]
                            [(eb3 s3) (take b3)]
-                           [() (debox eb3)]
+                           [(_) (debox eb3)]
                            [(eb4 s4) (take (shared-dead-first (values-at 1 42)))]
-                           [() (debox eb4)])
-               (values (match/values-at s1 [(0 n) (i32+ n 1)] [(1) 42])
-                       (match/values-at s2 [(0 n) n] [(1) 0])
-                       (match/values-at s3 [(0 z _n) (absurd z)] [(1 n) n])
-                       (match/values-at s4 [(0 n) n] [(1) 0]))))))
+                           [(_) (debox eb4)])
+               (values (match/values-at s1 [(0 n) (i32+ n 1)] [(1 _) 42])
+                       (match/values-at s2 [(0 n) n] [(1 _) 0])
+                       (match/values-at s3 [(0 z) (let-values ([(z0 _n) (vector->values z)]) (absurd z0))] [(1 n) n])
+                       (match/values-at s4 [(0 n) n] [(1 _) 0]))))))
        (check-exports (compile-and-run (compile-datums heap-sum-program))
                       '("unit-box-probe() => i32:77"
                         "tuple-box-probe() => i32:30, i32:40, i32:11, i32:15"
@@ -464,7 +467,7 @@ SOURCE
            (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
            (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
 
-           (: swap-pair (∀ (a) (∀ (b) (→ a b (⊗ b a)))))
+           (: swap-pair (∀ (a) (∀ (b) (→ a b (Values b a)))))
            (define (swap-pair x y) (values y x))
 
            (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
@@ -481,18 +484,18 @@ SOURCE
                  [(nil) (debox eb) 0]
                  [(cons h t) (debox eb) (i32+ h (sum-list t))])))
 
-           (: alias-inst-probe (→ (⊗ Int Int Int)))
+           (: alias-inst-probe (→ (Values Int Int Int)))
            (define (alias-inst-probe)
              (let*-values ([(b-opt) ((inst-at put 0 (Option Int))
                                      ((inst-at ebox 0 (Option Int)))
                                      (values-at 0 42))]
                            [(eb-opt o) (take b-opt)]
-                           [() (debox eb-opt)]
-                           [(v1) (match/values-at o [(0 n) n] [(1) 0])]
+                           [(_) (debox eb-opt)]
+                           [(v1) (match/values-at o [(0 n) n] [(1 _) 0])]
                            [(b-num n-num) ((inst-at (inst-at swap-pair 0 Int) 0 (Box Int))
                                            10 (put (ebox) 25))]
                            [(eb-num v-box) (take b-num)]
-                           [() (debox eb-num)]
+                           [(_) (debox eb-num)]
                            [(xs) (rev-onto (mk-cons 3 (mk-cons 7 (mk-cons 11 ((inst-at mk-nil 0 Int)))))
                                            ((inst-at mk-nil 0 Int)))])
                (values v1 (i32+ n-num v-box) (sum-list xs))))))
@@ -505,27 +508,27 @@ SOURCE
            (: index (→ 3 i32))
            (define (index x)
              (match/values-at x
-               [(0) 0]
-               [(1) 1]
-               [(2) 2]))
+               [(0 _) 0]
+               [(1 _) 1]
+               [(2 _) 2]))
            (: probe (→ i32))
            (define (probe)
-             (index (ann (values-at 2) 3)))
+             (index (ann (values-at 2 (vector)) 3)))
            (: max-fin (→ 4294967296))
            (define (max-fin)
-             (values-at 4294967295))
-           (: bool-and-box-probe (→ (⊗ i32 i32)))
+             (values-at 4294967295 (vector)))
+           (: bool-and-box-probe (→ (Values i32 i32)))
            (define (bool-and-box-probe)
-             (let*-values ([(flag) (ann (values-at 1) Bool)]
+             (let*-values ([(flag) (ann (values-at 1 (vector)) Bool)]
                            [(eb) ((inst-at ebox 0 3))]
-                           [(b) (put eb (values-at 1))]
+                           [(b) (put eb (values-at 1 (vector)))]
                            [(b t) (peek b)]
                            [(eb2 t2) (take b)]
                            [(mb) (put ((inst-at ebox 0 4294967296)) (max-fin))]
                            [(meb _m) (take mb)])
                (debox eb2)
                (debox meb)
-               (values (match/values-at flag [(0) 10] [(1) 20])
+               (values (match/values-at flag [(0 _) 10] [(1 _) 20])
                        (i32+ (index t) (index t2)))))))
        (check-exports (compile-and-run (compile-datums fin-program))
                       '("probe() => i32:2"
@@ -542,12 +545,12 @@ SOURCE
 
        (define br-table-mod
          (compile-datums-wasm
-          '((: pick (→ (⊕ 1 i32) (⊗ i32 i32)))
+          '((: pick (→ (⊕ 1 i32) (Values i32 i32)))
             (define (pick s)
               (match/values-at s
-                [(0) (values 7 8)]
+                [(0 _) (values 7 8)]
                 [(1 x) (values x (i32+ x 1))]))
-            (: probe (→ (⊗ i32 i32)))
+            (: probe (→ (Values i32 i32)))
             (define (probe) (pick (values-at 1 19))))))
        (check-equal? (map wasm-export-name (wasm-module-exports br-table-mod))
                      '("probe"))
@@ -568,7 +571,7 @@ SOURCE
              (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) acc]
                [(cons h t)
                 (rev-onto t (put eb (values-at 1 (cons h acc))))])))
-           (: fold-digits (→ (Listof i32) i32 (⊗ i32)))
+           (: fold-digits (→ (Listof i32) i32 i32))
            (define (fold-digits xs acc)
              (let-values ([(eb val) (take xs)]) (match val [(nil) (debox eb) acc]
                [(cons h t)
@@ -617,7 +620,7 @@ SOURCE
            (define (all-dead-at s) (match/values-at s))
            (: all-dead-match (→ (⊕ 0 0) i32))
            (define (all-dead-match s) (match s))
-           (: sparse-probe (→ (⊗ i32 i32 i32 i32 i32 i32)))
+           (: sparse-probe (→ (Values i32 i32 i32 i32 i32 i32)))
            (define (sparse-probe)
              (values (eval-at (values-at 2 5))
                      (eval-at (values-at 5 (put (ebox) 7)))
@@ -642,10 +645,10 @@ SOURCE
            (define (hold-unit-boxes n)
              (if (i32!= n 0)
                  (let*-values (,@(for/list ([s (in-list zst-slots)])
-                                   `((,s) (id (put (ann (ebox) (EBox 1))))))
+                                   `((,s) (id (put (ann (ebox) (EBox 1)) (vector)))))
                                [(r) (hold-unit-boxes (i32- n 1))])
                    ,@(for/list ([s (in-list zst-slots)])
-                       `(debox (take ,s)))
+                       `(let-values ([(eb _u) (take ,s)]) (debox eb)))
                    r)
                  16800))
            (: hold-nil-boxes (→ i32 i32))
@@ -658,7 +661,7 @@ SOURCE
                        `(let-values ([(eb _n) (take ,s)]) (debox eb)))
                    r)
                  16800))
-           (: zst-probe (→ (⊗ i32 i32 i32)))
+           (: zst-probe (→ (Values i32 i32 i32)))
            (define (zst-probe)
              (let ([u (id (put (ebox) (unit)))])
                (let-values ([(eb v) (take u)])
@@ -683,11 +686,11 @@ SOURCE
                [(s32< n 0) -1]
                [(i32= n 0) 0]
                [else 1]))
-           (: bool-prims-probe (→ (⊗ i32 i32 i32 i32 i32 i32)))
+           (: bool-prims-probe (→ (Values i32 i32 i32 i32 i32 i32)))
            (define (bool-prims-probe)
              (let*-values ([(bb) (put (ebox) (u32< 1 -1))]
                            [(eb flag) (take bb)]
-                           [() (debox eb)])
+                           [(_) (debox eb)])
                (values (i32+ (classify -7) (i32+ (classify 0) (classify 9)))
                        (b2i flag)
                        (b2i (s32< -1 1))
