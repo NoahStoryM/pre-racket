@@ -39,12 +39,12 @@
       (check-module
        (parse-module
         (map (λ (form) (datum->syntax #f form))
-             '((: pick (→ (⊕ 1 i32) (⊗ i32 i32)))
+             '((: pick (→ (⊕ 1 i32) (Values i32 i32)))
                (define (pick s)
                  (match/values-at s
-                   [(0) (values 7 8)]
+                   [(0 _) (values 7 8)]
                    [(1 x) (values x (i32+ x 1))]))
-               (: probe (→ (⊗ i32 i32)))
+               (: probe (→ (Values i32 i32)))
                (define (probe) (pick (values-at 1 19))))))))
     (define mod (lower-to-wasm checked))
     (check-true (wasm-module? mod))
@@ -353,11 +353,11 @@
       (compile-datums-wasm
        '((: zst-sum-box (→ i32))
          (define (zst-sum-box)
-           (let* ([b (put (ann (ebox) (EBox (⊕ 0 1))) (values-at 1))]
-                  [r (view (b) (match/values-at (box-ref b) [(1) 7]))])
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 1))) (values-at 1 (vector)))]
+                  [r (view (b) (match/values-at (box-ref b) [(1 _) 7]))])
              (let*-values ([(eb v) (take b)])
                (debox eb)
-               (match/values-at v [(1) r])))))))
+               (match/values-at v [(1 _) r])))))))
     (define zst-wat (wasm-module->wat zst-mod))
     (check-false (regexp-match? #rx"[$]alloc-|[$]free-" zst-wat))
     (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'br_table) 0)
@@ -384,7 +384,7 @@
          ;; $f3: (⊕ 0 1) -> 0 param slots, 0 result slots, 0 br_table
          (: id-unit-sum (→ (⊕ 0 1) (⊕ 0 1)))
          (define (id-unit-sum s)
-           (match/values-at s [(1) (values-at 1)]))
+           (match/values-at s [(1 u) (values-at 1 u)]))
          ;; $f4: (Box (⊕ 0 i32)) uses $alloc-4 / $free-4 (not 8-byte)
          (: box-i32-sum (→ i32))
          (define (box-i32-sum)
@@ -492,13 +492,13 @@
          (: zst-and-zero-cap (→ i32))
          (define (zst-and-zero-cap)
            (let* ([v0 (ann (empty-vector) (Empty-Vectorof Void 2147483647))]
-                  [v1 (vector-push v0 0)]
-                  [v2 (vector-pop v1 1)]
-                  [vz (ann (empty-vector) (Empty-Vectorof i32 0))])
-             (begin
-               (drop-empty-vector v2)
-               (drop-empty-vector vz)
-               1))))))
+                  [v1 (vector-push v0 0 (void))])
+             (let*-values ([(v2 _) (vector-pop v1 1)]
+                           [(vz) (ann (empty-vector) (Empty-Vectorof i32 0))])
+               (begin
+                 (drop-empty-vector v2)
+                 (drop-empty-vector vz)
+                 1)))))))
 
     ;; $f0: dynamic vector-ref -> 1 load, 0 stores, 0 branches
     (define f0 (func-body-by-id mod '$f0))

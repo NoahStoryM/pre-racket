@@ -83,8 +83,8 @@
       (check-false (zero-factor? t))
       ;; Host boundary: Refine is not a bare scalar export type.
       (check-false (scalar-type? t))
-      (check-false (scalar-export-scheme? `(∀ () (→ (⊕ (⊗ ,t)) (⊕ (⊗ i32))))))
-      (check-false (scalar-export-scheme? `(∀ () (→ (⊕ (⊗)) (⊕ (⊗ ,t)))))))
+      (check-false (scalar-export-scheme? `(∀ () (→ (,t) i32))))
+      (check-false (scalar-export-scheme? `(∀ () (→ () ,t)))))
     ;; CRITICAL ABI RED LINE (#47): (⊕ (Refine [x : i32] #f) i32) MUST stay 2 slots (no niche elision)!
     (check-false (single-inhabited-sum-arm `(⊕ ,false-ref i32)))
     (check-equal? (type-slots `(⊕ ,false-ref i32)) 2)
@@ -133,22 +133,22 @@
          (: parse-ascii (→ i32 (⊕ Void ASCII)))
          (define (parse-ascii x)
            (if (or (s32< x 0) (s32>= x 128))
-               (values-at 0)
+               (values-at 0 (void))
                (values-at 1 x)))
          (: parse-byte (→ i32 (⊕ Void Byte)))
          (define (parse-byte x)
            (cond
-             [(not (and (s32>= x 0) (s32< x 256))) (values-at 0)]
+             [(not (and (s32>= x 0) (s32< x 256))) (values-at 0 (void))]
              [else (values-at 1 x)]))
          (: unwrap-or (→ (⊕ Void ASCII) i32 i32))
          (define (unwrap-or r fallback)
            (match/values-at r
-             [(0) fallback]
+             [(0 _) fallback]
              [(1 c) c]))
          (: unwrap-byte (→ (⊕ Void Byte) i32 i32))
          (define (unwrap-byte r fallback)
            (match/values-at r
-             [(0) fallback]
+             [(0 _) fallback]
              [(1 b) b]))
          (: probe (→ (Values i32 i32 i32 i32)))
          (define (probe)
@@ -260,7 +260,7 @@
        (: bad (→ i32 (⊕ Void ASCII)))
        (define (bad x)
          (if (and (s32>= x 0) (s32< x 128))
-             (values-at 0)
+             (values-at 0 (void))
              (values-at 1 x))))
      #rx"refinement failed \\(refuted\\)")
     ;; Unsigned u32< must NOT derive signed facts
@@ -337,7 +337,7 @@
          (let*-values ([(d) (ann (ebox) (Empty-Boxof Two))]
                        [(b) (put d (ann 2 Two))]
                        [(r n) (take (ann b (Box Four)))]
-                       [() (debox r)])
+                       [(_) (debox r)])
            (use-four n))))
      #rx"expected \\(Box \\(Refine"))
 
@@ -437,8 +437,8 @@
          (: f-match-fin (→ 2 i32))
          (define (f-match-fin tag)
            (let ([x (match/values-at tag
-                      [(0) (ann 1 Positive)]
-                      [(1) 0])])
+                      [(0 _) (ann 1 Positive)]
+                      [(1 _) 0])])
              x))
 
          (: probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32)))
@@ -447,8 +447,8 @@
                    (f-if-swap #t) (f-if-swap #f)
                    (f-match-sum (values-at 0 (left)))
                    (f-match-sum (values-at 1 (right)))
-                   (f-match-fin (values-at 0))
-                   (f-match-fin (values-at 1)))))))
+                   (f-match-fin (values-at 0 (vector)))
+                   (f-match-fin (values-at 1 (vector))))))))
     (check-equal? (eval-pre-racket-export checked 'probe)
                   (eval-ok '(1 0 0 1 1 0 1 0)))
     ;; Enclosing expected refinement must still enforce both arms:
@@ -463,8 +463,8 @@
        (: bad-match (→ 2 Positive))
        (define (bad-match tag)
          (match/values-at tag
-           [(0) (ann 1 Positive)]
-           [(1) 0])))
+           [(0 _) (ann 1 Positive)]
+           [(1 _) 0])))
      #rx"refinement failed \\(refuted\\)"))
 
   (test-case "Identical refinements returned by both arms through values and let are preserved"
@@ -486,8 +486,8 @@
          (: f-match-values (→ 2 i32))
          (define (f-match-values tag)
            (let-values ([(x y) (match/values-at tag
-                                 [(0) (values (ann 3 Positive) 10)]
-                                 [(1) (values (ann 4 Positive) 20)])])
+                                 [(0 _) (values (ann 3 Positive) 10)]
+                                 [(1 _) (values (ann 4 Positive) 20)])])
              (ann x Positive)))
          (: f-values-at0 (→ Boolean i32))
          (define (f-values-at0 b)
@@ -512,8 +512,8 @@
          (define (probe)
            (values (f-values #t) (f-values #f)
                    (f-let #t) (f-let #f)
-                   (f-match-values (values-at 0))
-                   (f-match-values (values-at 1))
+                   (f-match-values (values-at 0 (vector)))
+                   (f-match-values (values-at 1 (vector)))
                    (f-values-at0 #t) (f-values-at0 #f)
                    (f-values-at0-mixed #t) (f-values-at0-mixed #f)
                    (unbox-i32 (mk-box-from-values))
@@ -535,18 +535,18 @@
         '((define-type Positive (Refine [v : i32] (> v 0)))
           (: diverge (→ Nothing))
           (define (diverge) (diverge))
-          (: f (→ (Box (Values i32 Positive))))
+          (: f (→ (Box (Vector i32 Positive))))
           (define (f)
-            (put (ebox) (ann (absurd (diverge)) i32) 0))))))
+            (put (ebox) (vector (ann (absurd (diverge)) i32) 0)))))))
     ;; Ordering control: reachable bad payload before annotated absurd must still be rejected:
     (check-rejected
      '((define-type Positive (Refine [v : i32] (> v 0)))
        (: diverge (→ Nothing))
        (define (diverge) (diverge))
-       (: f (→ (Box (Values Positive i32))))
+       (: f (→ (Box (Vector Positive i32))))
        (define (f)
-         (put (ebox) 0 (ann (absurd (diverge)) i32))))
-     #rx"put argument 2: refinement failed \\(refuted\\)")
+         (put (ebox) (vector 0 (ann (absurd (diverge)) i32)))))
+     #rx"vector element: refinement failed \\(refuted\\)")
     ;; Non-returning annotated absurd argument itself never produces a value for scalar proof:
     (check-not-exn
      (λ ()

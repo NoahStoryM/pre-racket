@@ -259,10 +259,11 @@
         [(0 n)
          (if (s32<= n 0)
              acc
-             (step-sum (values-at 1 (i32- n 1) 2) (i32+ acc n)))]
-        [(1 n k)
-         (step-sum (values-at 0 n) (i32+ acc k))]
-        [(2) acc]))
+             (step-sum (values-at 1 (vector (i32- n 1) 2)) (i32+ acc n)))]
+        [(1 p)
+         (let-values ([(n k) (vector->values p)])
+           (step-sum (values-at 0 n) (i32+ acc k)))]
+        [(2 _) acc]))
 
     (: fact (→ i32 i32))
     (define (fact n)
