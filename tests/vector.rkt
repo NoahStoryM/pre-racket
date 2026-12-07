@@ -541,4 +541,35 @@ SOURCE
       )
     (define alias-and-nat-checked (compile-pre-racket-checked (read-forms alias-and-nat-ok-src)))
     (check-equal? (eval-pre-racket-export alias-and-nat-checked 'probe) (eval-ok '(49)))
-    (check-not-exn (λ () (lower-to-wasm alias-and-nat-checked)))))
+    (check-not-exn (λ () (lower-to-wasm alias-and-nat-checked)))
+    ;; Positive: `+` operator in macro template works when caller has a `[+ : Nat]` binder
+    (define plus-binder-ok-src
+      #<<SOURCE
+(: witness (∀ ([n : Nat]) (→ (Refine [x : i32] (= x n)) i32)))
+(define (witness x) x)
+(define-syntax-rule (check-next idx x)
+  ((inst-at witness 0 (+ idx 1)) x))
+(: call (∀ ([+ : Nat]) (→ (Refine [x : i32] (= x (+ + 1))) i32)))
+(define (call x) (check-next + x))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2) 3))
+SOURCE
+      )
+    (define plus-binder-checked (compile-pre-racket-checked (read-forms plus-binder-ok-src)))
+    (check-equal? (eval-pre-racket-export plus-binder-checked 'probe) (eval-ok '(3)))
+    (check-not-exn (λ () (lower-to-wasm plus-binder-checked)))
+    ;; Negative: macro-introduced free `+` in operand position stays unbound even with `[+ : Nat]`
+    (define plus-binder-free-src
+      #<<SOURCE
+(: witness (∀ ([n : Nat]) (→ (Refine [x : i32] (= x n)) i32)))
+(define (witness x) x)
+(define-syntax-rule (check-free-plus x)
+  ((inst-at witness 0 (+ + 1)) x))
+(: call (∀ ([+ : Nat]) (→ (Refine [x : i32] (= x (+ + 1))) i32)))
+(define (call x) (check-free-plus x))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2) 3))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Nat variable \\+" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms plus-binder-free-src))))))

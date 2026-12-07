@@ -688,12 +688,12 @@
                  (raise-syntax-error 'pre-racket
                                      (format "Nat index expression: unbound Nat variable ~a" s)
                                      source)))]
-    [`(+ ,e1 ,e2 ,rest ...)
+    [`(,(or '+ (unbound-nat-id '+)) ,e1 ,e2 ,rest ...)
      (for/fold ([acc (lin-add (normalize-nat-datum e1 nat-env source)
                               (normalize-nat-datum e2 nat-env source))])
                ([e (in-list rest)])
        (lin-add acc (normalize-nat-datum e nat-env source)))]
-    [`(- ,_ ...)
+    [`(,(or '- (unbound-nat-id '-)) ,_ ...)
      (raise-syntax-error 'pre-racket
                          "Nat index expression cannot use subtraction (-)"
                          source)]
@@ -903,11 +903,11 @@
      ;; Lexically NOT a Nat variable: resolve only in Type/alias/nominal namespaces.
      (normalize-channel-datum name type-env nat-env kind-env nominals aliases source active
                               #:defer-checks? defer-checks?)]
+    [`(,(or '+ (unbound-nat-id '+)) ,_ ...) (normalize-nat-datum datum nat-env source)]
+    [`(,(or '- (unbound-nat-id '-)) ,_ ...) (normalize-nat-datum datum nat-env source)]
     [`(,(unbound-nat-id name) ,args ...)
      (normalize-channel-datum (cons name args) type-env nat-env kind-env nominals aliases source active
                               #:defer-checks? defer-checks?)]
-    [`(+ ,_ ...) (normalize-nat-datum datum nat-env source)]
-    [`(- ,_ ...) (normalize-nat-datum datum nat-env source)]
     [(? symbol? name) #:when (hash-has-key? nat-env name)
      (hash-ref nat-env name)]
     [(? symbol? name) #:when (hash-has-key? type-env name)
