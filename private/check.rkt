@@ -12,7 +12,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations results dead resolved-matches) #:transparent)
+(struct checked-module (definitions operations results dead resolved-matches vector-sizes) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -83,12 +83,13 @@
   (define results (make-hasheq))
   (define dead (make-hasheq))
   (define resolved-matches (make-hasheq))
+  (define vector-sizes (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations results dead resolved-matches))
+    (define inputs (check-types def schemes operations results dead resolved-matches vector-sizes))
     (check-linearity def inputs results resolved-matches))
-  (checked-module definitions operations results dead resolved-matches)))
+  (checked-module definitions operations results dead resolved-matches vector-sizes)))
 
-(define (check-types def schemes operations results dead resolved-matches)
+(define (check-types def schemes operations results dead resolved-matches vector-sizes)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
@@ -465,6 +466,20 @@
   (define (dead-expr? expr)
     (hash-has-key? dead expr))
 
+  (define (resolve-inst-arg raw-arg kind callee inst-source)
+    (match-define (raw-inst-arg type-stx tbindings nominals aliases) raw-arg)
+    (cond
+      [(eq? kind 'Nat)
+       (substitute-nat-expr (normalize-nat-arg type-stx tbindings) rigid-types)]
+      [else
+       (define raw-type (normalize-inst-type type-stx tbindings nominals aliases))
+       (when (lin-expr? raw-type)
+         (raise-syntax-error 'pre-racket
+                             (format "~a: type parameter cannot be instantiated with Nat index ~s"
+                                     callee (lin-expr->datum raw-type))
+                             inst-source))
+       (substitute-type raw-type rigid-types)]))
+
   (define (call-signature expr name source reachable? [insts '()])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(void not)))
       (raise-syntax-error 'pre-racket
@@ -496,21 +511,9 @@
         (define inst-val
           (cond
             [(eq? kind 'Nat)
-             (cond
-               [(exact-nonnegative-integer? raw-type) (lin-const raw-type)]
-               [(lin-expr? raw-type) (substitute-nat-expr raw-type rigid-types)]
-               [else
-                (raise-syntax-error 'pre-racket
-                                    (format "~a: Nat parameter requires a non-negative integer index, got ~s"
-                                            name (type-datum raw-type))
-                                    inst-source)])]
-            [(lin-expr? raw-type)
-             (raise-syntax-error 'pre-racket
-                                 (format "~a: type parameter cannot be instantiated with Nat index ~s"
-                                         name (lin-expr->datum raw-type))
-                                 inst-source)]
+             (resolve-inst-arg raw-type 'Nat name inst-source)]
             [else
-             (define inst-type (substitute-type raw-type rigid-types))
+             (define inst-type (resolve-inst-arg raw-type kind name inst-source))
              (cond
                [(memq name '(ebox debox))
                 (unless (type-layout inst-type)
@@ -1218,7 +1221,7 @@
                             (format "inst-at: type parameter index ~a out of range for box-ref (~a remaining)"
                                     idx remaining-params)
                             inst-source))
-      (define inst-type (substitute-type raw-type rigid-types))
+      (define inst-type (resolve-inst-arg raw-type 'BoxRef 'box-ref inst-source))
       (check-box-ref-payload! inst-type inst-source)
       (unify! elem-var inst-type inst-source "box-ref inst-at")
       (set! remaining-params (sub1 remaining-params)))
@@ -1283,13 +1286,15 @@
          (raise-syntax-error 'pre-racket
                              (format "~a: static capacity ~a with element stride ~a bytes exceeds maximum 65532 bytes (~a bytes)"
                                      callee cap-val stride total-bytes)
-                             source))]
+                             source))
+       total-bytes]
       [else
        (when (> cap-val S32-MAX)
          (raise-syntax-error 'pre-racket
                              (format "~a: ZST capacity ~a exceeds maximum signed 32-bit cursor limit ~a"
                                      callee cap-val S32-MAX)
-                             source))]))
+                             source))
+       0]))
 
   (define (infer-vector-op expr name args env source expected reachable? [insts '()] [gamma '()])
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
@@ -1323,21 +1328,9 @@
         (define inst-val
           (cond
             [(eq? pkind 'Nat)
-             (cond
-               [(exact-nonnegative-integer? raw-type) (lin-const raw-type)]
-               [(lin-expr? raw-type) (substitute-nat-expr raw-type rigid-types)]
-               [else
-                (raise-syntax-error 'pre-racket
-                                    (format "~a: Nat parameter requires a non-negative integer index, got ~s"
-                                            name (type-datum raw-type))
-                                    inst-source)])]
-            [(lin-expr? raw-type)
-             (raise-syntax-error 'pre-racket
-                                 (format "~a: type parameter cannot be instantiated with Nat index ~s"
-                                         name (lin-expr->datum raw-type))
-                                 inst-source)]
+             (resolve-inst-arg raw-type 'Nat name inst-source)]
             [else
-             (define it (substitute-type raw-type rigid-types))
+             (define it (resolve-inst-arg raw-type pkind name inst-source))
              (check-vector-payload! name it inst-source)
              it]))
         (values (append (take rem idx) (drop rem (add1 idx)))
@@ -1599,7 +1592,7 @@
                             (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
                                     idx name remaining-params)
                             inst-source))
-      (define inst-type (substitute-type raw-type rigid-types))
+      (define inst-type (resolve-inst-arg raw-type (if (eq? name 'peek) 'Peek 'Stack) name inst-source))
       (if (eq? name 'peek)
           (check-peek-payload! inst-type inst-source)
           (check-stack-payload! name inst-type inst-source))
@@ -1785,11 +1778,13 @@
           (raise-syntax-error 'pre-racket
                               (format "view: result type cannot contain View, got ~s" (type-datum rt))
                               view-source)))))
-  ;; Validate static capacity bounds on empty-vector and drop-empty-vector after unification.
+  ;; Validate static capacity bounds on empty-vector and drop-empty-vector after unification,
+  ;; and record the verified total byte size for lowering.
   (for ([vc (in-list (reverse vector-caps))])
     (match-define (list call-expr callee cap-source elem-var cap-expr cap-reachable?) vc)
     (when (and cap-reachable? (not (dead-expr? call-expr)))
-      (check-vector-cap! callee elem-var cap-expr cap-source)))
+      (define total-bytes (check-vector-cap! callee elem-var cap-expr cap-source))
+      (hash-set! vector-sizes call-expr total-bytes)))
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
