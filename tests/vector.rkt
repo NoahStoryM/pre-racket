@@ -184,9 +184,9 @@
       (compile-datums-checked '((: f (→ i32))
                                 (define (f)
                                   (let* ([v0 (ann (empty-vector) (Empty-Vectorof Void 2147483647))]
-                                         [v1 (vector-push v0 0)]
-                                         [v2 (vector-pop v1 1)])
-                                    (begin (drop-empty-vector v2) 7))))))
+                                         [v1 (vector-push v0 0 (void))])
+                                    (let-values ([(v2 _) (vector-pop v1 1)])
+                                      (begin (drop-empty-vector v2) 7)))))))
     (check-equal? (eval-pre-racket-export ok-zst 'f) (eval-ok '(7)))
     ;; ZST over S32-MAX = 2147483648
     (check-rejects '((: f (→ i32))
@@ -250,7 +250,7 @@
                    (let-values ([(r) (view (v1) (vector-ref v1 0))])
                      (let-values ([(v1s old) (vector-swap v1 0 77)])
                        (let-values ([(v0b x) (vector-pop v1s 1)])
-                         (let-values ([() (drop-empty-vector v0b)])
+                         (let-values ([(_) (drop-empty-vector v0b)])
                            (i32+ r (i32+ old x))))))))))))
     (define kprog (compile-pre-racket-checked kforms #:tier 'kernel))
     (check-equal? (eval-pre-racket-export kprog 'run) (eval-ok '(187))))
