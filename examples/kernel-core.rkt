@@ -3,7 +3,7 @@
 ;; Irreducible `pre-racket/kernel` core tier (no base macros, no define-type).
 ;;
 ;; Highlights:
-;;   - Explicit `let-values`, `values`, `values-at`, `match/values-at`, `if`, `ann`
+;;   - Explicit single-clause `let-values`, `values`, `values-at`, `match/values-at`, `if`, `ann`
 ;;   - Positional type instantiation with `inst-at`
 ;;   - Kernel `view` + `box-ref`
 ;;   - Explicit signed (`s32*`) vs unsigned (`u32*`) trap-free 32-bit primitives
@@ -27,15 +27,15 @@
 ;; Expected output: (42 1 0 30)
 (: kernel-demo (→ (Values i32 i32 i32 i32)))
 (define (kernel-demo)
-  (let-values ([(b1) ((inst-at id-word 0 (Box i32)) (put (ann (ebox) (EBox i32)) 21))]
-               [(b2) (put (ann (ebox) (EBox i32)) 9)])
-    (let-values ([(doubled) (view (b1) (read-twice b1))]
-                 [(s-lt u-lt) (signed-vs-unsigned -1)]
-                 [(pb) (pair-box b1 b2)])
-      (match/values-at pb
-        [(0 (pair-box l r))
-         (let-values ([(eb1 v1) (take l)]
-                      [(eb2 v2) (take r)])
-           (let-values ([() (debox eb1)]
-                        [() (debox eb2)])
-             (values doubled s-lt u-lt (i32+ v1 v2))))]))))
+  (let-values ([(b1) ((inst-at id-word 0 (Box i32)) (put (ann (ebox) (EBox i32)) 21))])
+    (let-values ([(b2) (put (ann (ebox) (EBox i32)) 9)])
+      (let-values ([(doubled) (view (b1) (read-twice b1))])
+        (let-values ([(s-lt u-lt) (signed-vs-unsigned -1)])
+          (let-values ([(pb) (pair-box b1 b2)])
+            (match/values-at pb
+              [(0 (pair-box l r))
+               (let-values ([(eb1 v1) (take l)])
+                 (let-values ([(eb2 v2) (take r)])
+                   (let-values ([() (debox eb1)])
+                     (let-values ([() (debox eb2)])
+                       (values doubled s-lt u-lt (i32+ v1 v2))))))])))))))
