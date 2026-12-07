@@ -1061,13 +1061,16 @@ SOURCE
       (match s
         [b (let*-values ([(eb v) (take b)]) (debox eb) v)]))
 
-    (: dead-tag-helper (→ 0 (⊕ 0 i32)))
-    (define (dead-tag-helper z)
-      (values-at 0 z))
+    (: diverge (→ Nothing))
+    (define (diverge) (diverge))
 
-    (: live-or-dead (→ Boolean 0 (⊕ 0 i32)))
-    (define (live-or-dead flag z)
-      (if flag (dead-tag-helper z) (values-at 1 19)))
+    (: dead-tag-helper (→ (⊕ 0 i32)))
+    (define (dead-tag-helper)
+      (values-at 0 (diverge)))
+
+    (: live-or-dead (→ Boolean (⊕ 0 i32)))
+    (define (live-or-dead flag)
+      (if flag (dead-tag-helper) (values-at 1 19)))
 
     (: sum-nested (→ (⊕ (⊕ 0 i32) (⊕ 0 (Box i32))) i32))
     (define (sum-nested s)
