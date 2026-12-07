@@ -31,7 +31,26 @@
     [(inst-at . _) #t]
     [_ #f]))
 
-(define (expand-definition def top-level-names tier)
+(define (collect-sig-nat-names forms)
+  (define table (make-hasheq))
+  (for ([form (in-list forms)])
+    (match (syntax->datum form)
+      [`(: ,(? symbol? name) ,scheme)
+       (define nats (make-hasheq))
+       (let loop ([s scheme])
+         (match s
+           [`(,(or '∀ 'All) (,binders ...) ,body)
+            (for ([b (in-list binders)])
+              (match b
+                [`(,(? symbol? n) : Nat) (hash-set! nats n #t)]
+                [_ (void)]))
+            (loop body)]
+           [_ (void)]))
+       (hash-set! table name nats)]
+      [_ (void)]))
+  table)
+
+(define (expand-definition def top-level-names sig-nat-names tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -120,11 +139,14 @@
       (cond
         [(identifier? p-stx)
          (define renamed (binding p-stx pred-ctx))
-         (unless (symbol? renamed)
-           (raise-syntax-error 'pre-racket
-                               (format "Refine predicate: unbound variable ~a" (syntax-e p-stx))
-                               psite))
-         (datum->syntax p-stx renamed psite)]
+         (cond
+           [(symbol? renamed) (datum->syntax p-stx renamed psite)]
+           [(and (not call) (hash-has-key? def-nat-names (syntax-e p-stx)))
+            (datum->syntax p-stx (syntax-e p-stx) psite)]
+           [else
+            (raise-syntax-error 'pre-racket
+                                (format "Refine predicate: unbound variable ~a" (syntax-e p-stx))
+                                psite)])]
         [(syntax->list p-stx)
          => (λ (parts)
               (match parts
@@ -227,7 +249,7 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values if cond ann match match-let* match-let*-values values-at match/values match/values-at inst-at view
-                              begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
+                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
@@ -358,6 +380,10 @@
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
        (rebuild (cons (walk-inst-at #'head-form ctx call) (map sub (syntax->list #'(arg ...)))))]
       [_ (raise-syntax-error 'pre-racket "invalid expression" site)]))
+  (define def-nat-names
+    (match (syntax->datum def)
+      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-nat-names fn (hasheq))]
+      [_ (hasheq)]))
   (define ctx (syntax-local-make-definition-context))
   (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))
     [((~datum define) (name:id param ...) body ...+)
@@ -370,7 +396,8 @@
 
 (define (expand-module forms #:tier [tier (current-pre-racket-tier)])
   (define top-level-names (collect-top-level-names forms))
+  (define sig-nat-names (collect-sig-nat-names forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names tier)]
+      [((~datum define) . _) (expand-definition form top-level-names sig-nat-names tier)]
       [_ form])))
