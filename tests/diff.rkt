@@ -1301,7 +1301,116 @@ SOURCE
             (let*-values ([(a b) (view (p1) (read-pair-untaken-neg p1))]
                           [(p0b _x _y) (vector-pop p1 1)])
               (drop-empty-vector p0b)
-              (values r1 r2 (i32+ a b)))))))))
+              (values r1 r2 (i32+ a b)))))))
+
+    ;; 6. Stage 3 end-to-end linear (Box i32) checkout at symbolic index j via split(j+1) -> pop -> mutate -> push -> append
+    (: bump-box-at (∀ ([p : Prov] [f : Nat] [e : Nat] [j : Nat])
+                      (→ (Slice p (Box i32) f e)
+                         (Refine [i : i32] (and (= i j) (< i f)))
+                         i32
+                         (Slice p (Box i32) f e))))
+    (define (bump-box-at v i delta)
+      (let*-values ([(l r) (vector-split-at v (i32+ i 1))]
+                    [(l1 b) (vector-pop l (i32+ i 1))]
+                    [(eb x) (take b)]
+                    [(b2) (put eb (i32+ x delta))]
+                    [(l2) (vector-push l1 i b2)])
+        (vector-append l2 r)))
+
+    (: slice-checkout-probe (→ (Values i32 i32 i32)))
+    (define (slice-checkout-probe)
+      (let* ([v0 (ann (empty-vector) (Empty-Vectorof (Box i32) 3))]
+             [v1 (vector-push v0 0 (put (ebox) 10))]
+             [v2 (vector-push v1 1 (put (ebox) 20))]
+             [v3 (vector-push v2 2 (put (ebox) 30))]
+             [v3 ((inst-at bump-box-at 3 1) v3 1 100)])
+        (let*-values ([(v2b b2) (vector-pop v3 3)]
+                      [(eb2 x2) (take b2)]
+                      [(v1b b1) (vector-pop v2b 2)]
+                      [(eb1 x1) (take b1)]
+                      [(v0b b0) (vector-pop v1b 1)]
+                      [(eb0 x0) (take b0)])
+          (debox eb2)
+          (debox eb1)
+          (debox eb0)
+          (drop-empty-vector v0b)
+          (values x0 x1 x2))))
+
+    ;; 7. Stage 3 boundary probes: page-end 65536 tail slice, multi-word stride, cap=0 root, ZST S32-MAX,
+    ;;    and trapping second operand in ZST split / append beside a live branch.
+    (: zst-trap-split (→ (⊕ 0 i32) (Empty-Vectorof Void 2147483647) i32))
+    (define (zst-trap-split s v)
+      (match/values-at s
+        [(0 z)
+         (let*-values ([(l r) (vector-split-at v (absurd z))]
+                       [(v2) (vector-append l r)])
+           (drop-empty-vector v2)
+           0)]
+        [(1 n)
+         (let*-values ([(l r) (vector-split-at v 1000)]
+                       [(l1) (vector-push l 0)]
+                       [(l0) (vector-pop l1 1)]
+                       [(v2) (vector-append l0 r)])
+           (drop-empty-vector v2)
+           n)]))
+
+    (: append-trap-rhs (→ (⊕ 0 i32) (Vectorof i32 2 0) i32))
+    (define (append-trap-rhs s v)
+      (match/values-at s
+        [(0 z)
+         (let*-values ([(l r) (vector-split-at v 1)]
+                       [(v2) (vector-append l (absurd z))]
+                       [(v1 _b) (vector-pop v2 2)]
+                       [(v0 _a) (vector-pop v1 1)])
+           (drop-empty-vector v0)
+           0)]
+        [(1 n)
+         (let*-values ([(l r) (vector-split-at v 1)]
+                       [(v2) (vector-append l r)]
+                       [(v1 _b) (vector-pop v2 2)]
+                       [(v0 _a) (vector-pop v1 1)])
+           (drop-empty-vector v0)
+           n)]))
+
+    (: slice-boundaries-probe (→ (Values i32 i32 i32)))
+    (define (slice-boundaries-probe)
+      ;; cap = 0 non-ZST root split at 0 + append + drop
+      (let*-values ([(c0) (ann (empty-vector) (Empty-Vectorof i32 0))]
+                    [(c0l c0r) (vector-split-at c0 0)]
+                    [(c0b) (vector-append c0l c0r)])
+        (drop-empty-vector c0b)
+        ;; Multi-word stride (⊗ i32 i32) split/swap/append
+        (let*-values ([(p0) (ann (empty-vector) (Empty-Vectorof (⊗ i32 i32) 2))]
+                      [(p1) (vector-push p0 0 1 2)]
+                      [(p2) (vector-push p1 1 3 4)]
+                      [(pl pr) (vector-split-at p2 1)]
+                      [(pr2 _ox _oy) (vector-swap pr 0 30 40)]
+                      [(p2b) (vector-append pl pr2)]
+                      [(s) (view (p2b)
+                             (let*-values ([(a b) (vector-ref p2b 0)]
+                                           [(c d) (vector-ref p2b 1)])
+                               (i32+ (i32+ a b) (i32+ c d))))]
+                      [(p1b _c _d) (vector-pop p2b 2)]
+                      [(p0b _a _b) (vector-pop p1b 1)])
+          (drop-empty-vector p0b)
+          (let* ([zres (zst-trap-split (values-at 1 55) (ann (empty-vector) (Empty-Vectorof Void 2147483647)))]
+                 [v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 1)]
+                 [v2 (vector-push v1 1 2)]
+                 [ares (append-trap-rhs (values-at 1 66) v2)])
+            (values s zres ares)))))))
+
+;; Fresh-heap program so $bump starts at 4 and 4 + 16383 * 4 = 65536 hits the exact Wasm page end.
+(define page-end-slice-program
+  '((: page-end-tail-probe (→ i32))
+    (define (page-end-tail-probe)
+      (let*-values ([(big) (ann (empty-vector) (Empty-Vectorof i32 16383))]
+                    [(bl br) (vector-split-at big 16383)]
+                    [(brl brr) (vector-split-at br 0)]
+                    [(br2) (vector-append brl brr)]
+                    [(big2) (vector-append bl br2)])
+        (drop-empty-vector big2)
+        16383))))
 
 (module+ test
   (for ([fixture (in-list non-returning-box-operand-fixtures)])
@@ -1382,7 +1491,11 @@ SOURCE
     (check-equal? (eval-pre-racket-exports (compile-datums-checked vector-diff-program))
                   `(("vector-probe" . ,(eval-ok '(100 370 400 25 242)))
                     ("drop-if-empty-probe" . ,(eval-ok '(42 99)))
-                    ("untaken-neg-offset-probe" . ,(eval-ok '(73 73 30)))))
+                    ("untaken-neg-offset-probe" . ,(eval-ok '(73 73 30)))
+                    ("slice-checkout-probe" . ,(eval-ok '(10 120 30)))
+                    ("slice-boundaries-probe" . ,(eval-ok '(73 55 66)))))
+    (check-equal? (eval-pre-racket-exports (compile-datums-checked page-end-slice-program))
+                  `(("page-end-tail-probe" . ,(eval-ok '(16383)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked (read-source-forms macro-diff-source)))
                   `(("macro-diff-probe" . ,(eval-ok '(42))))))
 
@@ -1598,6 +1711,8 @@ SOURCE
                    (compile-datums-checked refine-diff-program))
              (cons "vector-diff-program"
                    (compile-datums-checked vector-diff-program))
+             (cons "page-end-slice-program"
+                   (compile-datums-checked page-end-slice-program))
              (cons "macro-diff-source" (compile-pre-racket-checked (read-source-forms macro-diff-source)))))
 
      (for ([fixture (in-list non-returning-box-operand-fixtures)])
