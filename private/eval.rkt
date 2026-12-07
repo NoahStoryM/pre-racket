@@ -43,7 +43,13 @@
 ;;   cap    : immutable logical capacity (exact-nonnegative-integer?)
 ;;   filled : current element count (0 <= filled <= cap)
 ;;   elems  : sparse hasheqv mapping 0 <= idx < filled to payload value list
-(struct vec-cell (gen state cap filled elems) #:transparent)
+(struct vec-split (point left-id right-id) #:transparent)
+;;   state      : 'live | 'split | 'freed
+;;   parent-id  : #f for root allocation, or direct parent cell id for a slice
+;;   side       : #f for root, or 'left | 'right
+;;   offset     : element offset within direct parent (0 for root/left, m for right)
+;;   split-info : #f when not split, or (vec-split point left-id right-id)
+(struct vec-cell (gen state cap filled elems parent-id side offset split-info) #:transparent)
 (struct full (payload) #:transparent)
 (struct stack-payload (values) #:transparent)
 (struct nominal-payload (variant fields) #:transparent)
@@ -100,6 +106,8 @@
     (define heap (make-hasheqv))
     (define next-id 1)
     (define active-tokens (make-hasheqv))
+    (define token-frozen-vecs (make-hasheqv))
+    (define active-vec-borrows (make-hasheqv))
     (define next-token 1)
     (define fuel initial-fuel)
 
@@ -107,9 +115,20 @@
       (define tok next-token)
       (set! next-token (add1 next-token))
       (hash-set! active-tokens tok #t)
+      (hash-set! token-frozen-vecs tok '())
       tok)
 
+    (define (freeze-vec! id tok)
+      (hash-set! active-vec-borrows id (add1 (hash-ref active-vec-borrows id 0)))
+      (hash-set! token-frozen-vecs tok (cons id (hash-ref token-frozen-vecs tok '()))))
+
     (define (revoke-token! tok)
+      (for ([id (in-list (hash-ref token-frozen-vecs tok '()))])
+        (define cnt (sub1 (hash-ref active-vec-borrows id 0)))
+        (if (<= cnt 0)
+            (hash-remove! active-vec-borrows id)
+            (hash-set! active-vec-borrows id cnt)))
+      (hash-remove! token-frozen-vecs tok)
       (hash-remove! active-tokens tok))
 
     (define (require-token! tok)
@@ -122,7 +141,9 @@
         [(ebox-val id gen) (view-ebox-val id gen token)]
         [(view-box-val id gen tok) (view-box-val id gen tok)]
         [(view-ebox-val id gen tok) (view-ebox-val id gen tok)]
-        [(vec-val id gen) (view-vec-val id gen token)]
+        [(vec-val id gen)
+         (freeze-vec! id token)
+         (view-vec-val id gen token)]
         [(view-vec-val id gen tok) (view-vec-val id gen tok)]
         [(struct-val vname fields)
          (struct-val vname (map (λ (f) (project-view-val f token)) fields))]
@@ -175,11 +196,11 @@
       (hash-set! heap id (heap-cell next-gen next-state))
       next-gen)
 
-    (define (alloc-vec! cap)
+    (define (alloc-vec! cap [parent-id #f] [side #f] [offset 0] [filled 0] [elems (hasheqv)])
       (define id next-id)
       (set! next-id (add1 next-id))
-      (hash-set! heap id (vec-cell 0 'live cap 0 (hasheqv)))
-      (vec-val id 0))
+      (hash-set! heap id (vec-cell 0 'live cap filled elems parent-id side offset #f))
+      (values id (vec-val id 0)))
 
     (define (require-live-vec! val)
       (unless (vec-val? val) (trap! 'ownership))
@@ -187,7 +208,8 @@
       (define cell (hash-ref heap id #f))
       (unless (and (vec-cell? cell)
                    (eq? (vec-cell-state cell) 'live)
-                   (= (vec-cell-gen cell) (vec-val-gen val)))
+                   (= (vec-cell-gen cell) (vec-val-gen val))
+                   (zero? (hash-ref active-vec-borrows id 0)))
         (trap! 'ownership))
       (values id cell))
 
@@ -300,17 +322,24 @@
         [(empty-vector)
          (unless (null? arg-vals) (trap! 'arity))
          (match (hash-ref results expr #f)
-           [`((Vectorof ,_ ,f ,e))
+           [`((Slice ,_ ,_ ,f ,e))
             (define cap (lin-constant? (lin-add f e)))
             (unless (and cap (>= cap 0)) (trap! 'ownership))
-            (list (alloc-vec! cap))]
+            (define-values (_id handle) (alloc-vec! cap))
+            (list handle)]
            [_ (trap! 'ownership)])]
         [(drop-empty-vector)
          (match arg-vals
            [(list v)
             (define-values (id cell) (require-live-vec! v))
+            ;; Only root allocations (not slices) with filled = 0 may be freed.
+            (when (vec-cell-parent-id cell) (trap! 'ownership))
             (unless (zero? (vec-cell-filled cell)) (trap! 'ownership))
-            (hash-set! heap id (vec-cell (add1 (vec-cell-gen cell)) 'freed (vec-cell-cap cell) 0 (hasheqv)))
+            (hash-set! heap id (struct-copy vec-cell cell
+                                            [gen (add1 (vec-cell-gen cell))]
+                                            [state 'freed]
+                                            [filled 0]
+                                            [elems (hasheqv)]))
             '()]
            [_ (trap! 'arity)])]
         [(vector-push)
@@ -323,7 +352,10 @@
               (trap! 'ownership))
             (define next-gen (add1 (vec-cell-gen cell)))
             (define next-elems (hash-set (vec-cell-elems cell) k payload-vals))
-            (hash-set! heap id (vec-cell next-gen 'live cap (add1 filled) next-elems))
+            (hash-set! heap id (struct-copy vec-cell cell
+                                            [gen next-gen]
+                                            [filled (add1 filled)]
+                                            [elems next-elems]))
             (list (vec-val id next-gen))]
            [_ (trap! 'arity)])]
         [(vector-pop)
@@ -331,7 +363,6 @@
            [(list v k)
             (define-values (id cell) (require-live-vec! v))
             (define filled (vec-cell-filled cell))
-            (define cap (vec-cell-cap cell))
             (unless (and (exact-integer? k) (= k filled) (> filled 0))
               (trap! 'ownership))
             (define idx (sub1 k))
@@ -340,7 +371,10 @@
             (define popped (hash-ref elems idx))
             (define next-elems (hash-remove elems idx))
             (define next-gen (add1 (vec-cell-gen cell)))
-            (hash-set! heap id (vec-cell next-gen 'live cap idx next-elems))
+            (hash-set! heap id (struct-copy vec-cell cell
+                                            [gen next-gen]
+                                            [filled idx]
+                                            [elems next-elems]))
             (cons (vec-val id next-gen) popped)]
            [_ (trap! 'arity)])]
         [(vector-swap)
@@ -348,7 +382,6 @@
            [(list* v i new-vals)
             (define-values (id cell) (require-live-vec! v))
             (define filled (vec-cell-filled cell))
-            (define cap (vec-cell-cap cell))
             (unless (and (exact-integer? i) (<= 0 i) (< i filled))
               (trap! 'ownership))
             (define elems (vec-cell-elems cell))
@@ -356,8 +389,89 @@
             (define old-vals (hash-ref elems i))
             (define next-elems (hash-set elems i new-vals))
             (define next-gen (add1 (vec-cell-gen cell)))
-            (hash-set! heap id (vec-cell next-gen 'live cap filled next-elems))
+            (hash-set! heap id (struct-copy vec-cell cell
+                                            [gen next-gen]
+                                            [elems next-elems]))
             (cons (vec-val id next-gen) old-vals)]
+           [_ (trap! 'arity)])]
+        [(vector-split-at)
+         (match arg-vals
+           [(list v m)
+            (define-values (id cell) (require-live-vec! v))
+            (define cap (vec-cell-cap cell))
+            (define filled (vec-cell-filled cell))
+            (unless (and (exact-integer? m) (<= 0 m) (<= m cap))
+              (trap! 'ownership))
+            (define-values (left-elems right-elems)
+              (for/fold ([le (hasheqv)] [re (hasheqv)]) ([(k val) (in-hash (vec-cell-elems cell))])
+                (if (< k m)
+                    (values (hash-set le k val) re)
+                    (values le (hash-set re (- k m) val)))))
+            (define left-filled (min filled m))
+            (define right-filled (max 0 (- filled m)))
+            (define-values (left-id left-handle) (alloc-vec! m id 'left 0 left-filled left-elems))
+            (define-values (right-id right-handle) (alloc-vec! (- cap m) id 'right m right-filled right-elems))
+            ;; Retire parent handle and transfer element ownership to children.
+            (hash-set! heap id (struct-copy vec-cell cell
+                                            [gen (add1 (vec-cell-gen cell))]
+                                            [state 'split]
+                                            [elems (hasheqv)]
+                                            [split-info (vec-split m left-id right-id)]))
+            (list left-handle right-handle)]
+           [_ (trap! 'arity)])]
+        [(vector-append)
+         (match arg-vals
+           [(list lv rv)
+            (define-values (left-id left-cell) (require-live-vec! lv))
+            (define-values (right-id right-cell) (require-live-vec! rv))
+            (define parent-id (vec-cell-parent-id left-cell))
+            (unless (and parent-id
+                         (eq? (vec-cell-side left-cell) 'left)
+                         (eq? (vec-cell-side right-cell) 'right)
+                         (= parent-id (vec-cell-parent-id right-cell)))
+              (trap! 'ownership))
+            (define parent-cell (hash-ref heap parent-id #f))
+            (unless (and (vec-cell? parent-cell)
+                         (eq? (vec-cell-state parent-cell) 'split)
+                         (vec-split? (vec-cell-split-info parent-cell)))
+              (trap! 'ownership))
+            (match-define (vec-split m exp-left-id exp-right-id) (vec-cell-split-info parent-cell))
+            (unless (and (= left-id exp-left-id)
+                         (= right-id exp-right-id)
+                         (= (vec-cell-offset left-cell) 0)
+                         (= (vec-cell-offset right-cell) m)
+                         (= (vec-cell-cap left-cell) m)
+                         (= (+ m (vec-cell-cap right-cell)) (vec-cell-cap parent-cell)))
+              (trap! 'ownership))
+            (define left-filled (vec-cell-filled left-cell))
+            (define right-filled (vec-cell-filled right-cell))
+            (unless (or (= left-filled (vec-cell-cap left-cell))
+                        (zero? right-filled))
+              (trap! 'ownership))
+            ;; Retire both children atomically.
+            (hash-set! heap left-id (struct-copy vec-cell left-cell
+                                                 [gen (add1 (vec-cell-gen left-cell))]
+                                                 [state 'freed]
+                                                 [filled 0]
+                                                 [elems (hasheqv)]))
+            (hash-set! heap right-id (struct-copy vec-cell right-cell
+                                                  [gen (add1 (vec-cell-gen right-cell))]
+                                                  [state 'freed]
+                                                  [filled 0]
+                                                  [elems (hasheqv)]))
+            ;; Merge sparse elements back into parent with a strictly newer generation.
+            (define merged-elems
+              (for/fold ([acc (vec-cell-elems left-cell)])
+                        ([(k val) (in-hash (vec-cell-elems right-cell))])
+                (hash-set acc (+ k m) val)))
+            (define next-parent-gen (add1 (vec-cell-gen parent-cell)))
+            (hash-set! heap parent-id (struct-copy vec-cell parent-cell
+                                                   [gen next-parent-gen]
+                                                   [state 'live]
+                                                   [filled (+ left-filled right-filled)]
+                                                   [elems merged-elems]
+                                                   [split-info #f]))
+            (list (vec-val parent-id next-parent-gen))]
            [_ (trap! 'arity)])]
         [(vector-ref)
          (match arg-vals

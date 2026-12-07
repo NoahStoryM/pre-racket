@@ -132,7 +132,7 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Word` (default for bare `t`) | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
+| `Word` (default for bare `t`) | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
 | `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine [x : i32] P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 | `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
 
@@ -314,19 +314,22 @@ PreRacket supports erased scalar refinement types `(Refine [x : i32] P)` in `pre
       c))
 ```
 
-### Fixed-Capacity Headerless Vectors (`Nat` & `Vectorof`)
+### Fixed-Capacity Headerless Vectors & Linear Slices (`Nat`, `Prov`, `Vectorof`, `Slice`)
 
-PreRacket provides erased compile-time non-negative integer indices (`Nat`) and fixed-capacity, headerless linear vectors `(Vectorof A filled empty)` (with built-in alias `(Empty-Vectorof A cap)` ≡ `(Vectorof A 0 cap)`) in `pre-racket/kernel` (re-exported via `base` and `main`):
+PreRacket provides erased compile-time non-negative integer indices (`Nat`), erased provenance tokens (`Prov`), and fixed-capacity, headerless linear slices `(Slice P A filled empty)` in `pre-racket/kernel` (re-exported via `base` and `main`). `(Vectorof A filled empty)` is an alias for `(Slice Root A filled empty)`, and `(Empty-Vectorof A cap)` ≡ `(Vectorof A 0 cap)`:
 
-- **`Nat` index sort**: `[n : Nat]` in `∀`/`All` and `define-type` is strictly distinct from `Word`/`Copy`/`Type` kinds and finite value types. `Nat` index expressions permit exact non-negative integers, `[n : Nat]` variables, and `+` (subtraction `-` and negative literals are rejected in `Nat` positions). In `private/refine.rkt`, `'nat` variables are bounded `[0, +∞)` (unbounded above), distinct from `'s32` variables (`[-2147483648, 2147483647]`).
-- **6 kernel primitives**:
+- **`Nat` index sort**: `[n : Nat]` in `∀`/`All` and `define-type` is strictly distinct from `Word`/`Copy`/`Type` kinds and finite value types. `Nat` index expressions permit exact non-negative integers, `[n : Nat]` variables, and `+` (subtraction `-` and negative literals are rejected in `Nat` positions). In `private/refine.rkt`, `'nat` variables are bounded `[0, +∞)` (unbounded above), distinct from `'s32` variables (`[-2147483648, 2147483647]`). Every live `(Slice P A f e)` contributes `f + e <= 2147483647` locally to `Γ`.
+- **`Prov` provenance sort**: `[p : Prov]` in `∀`/`All` and `define-type` (plus the public constant `Root`) tracks slice ancestry with zero runtime bits. Splitting a `(Slice P A f e)` inside a `let-values` (or `let*-values` / `match-let*-values`) binding opens a fresh, unforgeable rigid split identity `κ` yielding `(Left κ P)` and `(Right κ P)` child slices that cannot escape their lexical scope.
+- **8 kernel primitives**:
   - `empty-vector` : `(→ (Empty-Vectorof A cap))` (contextually typed; `cap` must be a compile-time constant with `cap * stride(A) <= 65532` for `stride(A) > 0`, or `cap <= 2147483647` for ZST elements)
-  - `drop-empty-vector` : `(→ (Empty-Vectorof A cap) Void)`
-  - `vector-push` : `(∀ ([f : Nat] [e : Nat]) (→ (Vectorof A f (+ e 1)) (Refine [k : i32] (= k f)) A (Vectorof A (+ f 1) e)))`
-  - `vector-pop` : `(∀ ([f : Nat] [e : Nat]) (→ (Vectorof A (+ f 1) e) (Refine [k : i32] (= k (+ f 1))) (Values (Vectorof A f (+ e 1)) A)))`
-  - `vector-swap` : `(∀ ([f : Nat] [e : Nat]) (→ (Vectorof A f e) (Refine [i : i32] (and (>= i 0) (< i f))) A (Values (Vectorof A f e) A)))`
-  - `vector-ref` : `(∀ ([f : Nat] [e : Nat]) (→ (View (Vectorof A f e)) (Refine [i : i32] (and (>= i 0) (< i f))) (View A)))`
-- **Zero-header Wasm layout**: lowers to a contiguous `cap * stride(A)`-byte allocation with zero header words, zero runtime bounds checks, constant-folded offsets for literal indices, zero `i32.store` instructions on `vector-ref`, and zero allocator calls/memory traffic for ZST or `cap = 0` vectors. See `examples/vectors-and-tlv.rkt`.
+  - `drop-empty-vector` : `(→ (Empty-Vectorof A cap) Void)` (strictly requires `P = Root` and `f = 0`; child slices cannot be freed directly)
+  - `vector-push` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f (+ e 1)) (Refine [k : i32] (= k f)) A (Slice p A (+ f 1) e)))`
+  - `vector-pop` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A (+ f 1) e) (Refine [k : i32] (= k (+ f 1))) (Values (Slice p A f (+ e 1)) A)))`
+  - `vector-swap` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f e) (Refine [i : i32] (and (>= i 0) (< i f))) A (Values (Slice p A f e) A)))`
+  - `vector-ref` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (View (Slice p A f e)) (Refine [i : i32] (and (>= i 0) (< i f))) (View A)))`
+  - `vector-split-at` : splits a `(Slice P A f e)` at refined index `m` (`0 <= M <= f` prefix split or `f <= M <= f + e` suffix split) into disjoint `(Slice (Left κ P) ...)` and `(Slice (Right κ P) ...)` handles
+  - `vector-append` : rejoins matching `(Slice (Left κ P) A fL eL)` and `(Slice (Right κ P) A fR eR)` back into `(Slice P A (+ fL fR) (+ eL eR))` when `Γ ⊢ (or (= eL 0) (= fR 0))`
+- **Zero-header, zero-copy Wasm layout**: lowers to a contiguous `cap * stride(A)`-byte allocation with zero header words, zero runtime bounds checks, constant-folded offsets for literal indices, zero `i32.store` instructions on `vector-ref`, zero loads/stores/allocations for `vector-split-at` (`left = v`, `right = v + m * stride`) and `vector-append` (drops `right`, returns `left`), and zero allocator calls/memory traffic for ZST or `cap = 0` vectors. See `examples/vectors-and-tlv.rkt` and `examples/vector-slices.rkt`.
 
 ### Read-Only Borrowing (`View`, `view`, `box-ref`)
 

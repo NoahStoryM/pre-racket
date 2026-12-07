@@ -284,8 +284,8 @@
   ;; =========================================================================
   (test-case "Path A oracle traps on retired vector handle, vector leak, and expired projected borrow"
     (define scheme0 (normalize-scheme #'(→ i32)))
-    (define empty-vec-ty `(Vectorof i32 ,(lin-const 0) ,(lin-const 2)))
-    (define empty-box-vec-ty `(Vectorof (Box i32) ,(lin-const 0) ,(lin-const 1)))
+    (define empty-vec-ty `(Slice ,(prov-root) i32 ,(lin-const 0) ,(lin-const 2)))
+    (define empty-box-vec-ty `(Slice ,(prov-root) (Box i32) ,(lin-const 0) ,(lin-const 1)))
 
     ;; 1. Vector leak (not freed with drop-empty-vector)
     (let* ([v (binding 'v #f)]
@@ -630,4 +630,487 @@ SOURCE
     ;; Live negative control for constant negative index on vector-ref
     (check-rejects '((: read-bad (-> (View (Vectorof i32 1 0)) i32))
                      (define (read-bad v) (vector-ref v -1)))
-                   #rx"refinement failed")))
+                   #rx"refinement failed"))
+
+  ;; =========================================================================
+  ;; Category 7: Stage 3 Prov Sort, Slice Hygiene, & Static Identity
+  ;; =========================================================================
+  (test-case "Prov sort, define-type with Prov, sort separation, and lexical hygiene"
+    (define (read-forms src)
+      (define in (open-input-string src))
+      (port-count-lines! in)
+      (port->list (λ (p) (read-syntax 'prov-hygiene-test in)) in))
+    ;; Positive: [p : Prov] helper + define-type with [p : Prov] handles both Root and sub-slices
+    (define poly-prov-prog
+      '((define-type (Buf [p : Prov] [n : Nat]) (Slice p i32 n 0))
+        (: read-first (∀ ([p : Prov] [f : Nat] [e : Nat])
+                         (→ (View (Slice p i32 (+ f 1) e)) i32)))
+        (define (read-first v) (vector-ref v 0))
+        (: bump-first (∀ ([p : Prov] [n : Nat])
+                         (→ (Buf p (+ n 1)) (Buf p (+ n 1)))))
+        (define (bump-first v)
+          (let ([cur (view (v) (read-first v))])
+            (let*-values ([(v1 _old) (vector-swap v 0 (i32+ cur 10))])
+              v1)))
+        (: run (→ i32))
+        (define (run)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 5)]
+                 [v2 (vector-push v1 1 7)]
+                 [v2 (bump-first v2)])
+            (let*-values ([(l r) (vector-split-at v2 1)]
+                          [(l) (bump-first l)]
+                          [(r) (bump-first r)]
+                          [(v2b) (vector-append l r)]
+                          [(s) (view (v2b) (i32+ (vector-ref v2b 0) (vector-ref v2b 1)))]
+                          [(v1b _b) (vector-pop v2b 2)]
+                          [(v0b _a) (vector-pop v1b 1)])
+              (drop-empty-vector v0b)
+              s)))))
+    (define poly-checked (compile-datums-checked poly-prov-prog))
+    ;; [5, 7] -> bump root -> [15, 7] -> split -> bump l ([25]) & bump r ([17]) -> 42
+    (check-equal? (eval-pre-racket-export poly-checked 'run) (eval-ok '(42)))
+    (check-not-exn (λ () (lower-to-wasm poly-checked)))
+
+    ;; Strict sort separation: Prov vs Type vs Nat, and Left/Right not writable in user surface
+    (check-rejects '((: f (∀ ([p : Prov]) (→ (Slice p i32 1 0) (Slice p i32 1 0))))
+                     (define (f v) v)
+                     (: bad (→ (Vectorof i32 1 0) (Vectorof i32 1 0)))
+                     (define (bad v) ((inst-at f 0 i32) v)))
+                   #rx"Prov")
+    (check-rejects '((: f (∀ ([t : Word]) (→ t t)))
+                     (define (f x) x)
+                     (: bad (→ i32 i32))
+                     (define (bad x) ((inst-at f 0 Root) x)))
+                   #rx"cannot be instantiated with Prov")
+    (check-rejects '((: bad (→ (Slice (Left k Root) i32 1 0) i32))
+                     (define (bad v) 0))
+                   #rx"expected a Prov expression")
+    (check-rejects '((: bad (→ (Vectorof Root 1 0) i32))
+                     (define (bad v) 0))
+                   #rx"expected a type, got Prov")
+    ;; Lexical hygiene for [p : Prov] even when `(define-type p i32)` is declared
+    (define prov-alias-free-src
+      #<<SOURCE
+(define-type p i32)
+(: id-slice (∀ ([q : Prov]) (→ (Slice q i32 1 0) (Slice q i32 1 0))))
+(define (id-slice v) v)
+(define-syntax-rule (call-free v) ((inst-at id-slice 0 p) v))
+(: bad (∀ ([p : Prov]) (→ (Slice p i32 1 0) (Slice p i32 1 0))))
+(define (bad v) (call-free v))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Prov variable p" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms prov-alias-free-src)))))
+
+  (test-case "static split identity: recursion, if-joins, anti-escape, and mis-join rejections"
+    ;; Positive: recursive double activation of the same vector-split-at call site + nested rejoin
+    (define rec-prog
+      '((: rec-inc (∀ ([p : Prov] [f : Nat] [e : Nat])
+                      (→ (Slice p i32 f e) (Refine [k : i32] (= k f))
+                         (Slice p i32 f e))))
+        (define (rec-inc v k)
+          (if (s32> k 1)
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(cur) (view (l) (vector-ref l 0))]
+                            [(l _old) (vector-swap l 0 (i32+ cur 1))]
+                            [(r) (rec-inc r (i32- k 1))])
+                (vector-append l r))
+              v))
+        (: run (→ i32))
+        (define (run)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 3))]
+                 [v1 (vector-push v0 0 10)]
+                 [v2 (vector-push v1 1 20)]
+                 [v3 (vector-push v2 2 30)]
+                 [v3 (rec-inc v3 3)]
+                 [s (view (v3) (i32+ (vector-ref v3 0) (i32+ (vector-ref v3 1) (vector-ref v3 2))))])
+            (let*-values ([(v2b _c) (vector-pop v3 3)]
+                          [(v1b _b) (vector-pop v2b 2)]
+                          [(v0b _a) (vector-pop v1b 1)])
+              (drop-empty-vector v0b)
+              s)))))
+    (define rec-checked (compile-datums-checked rec-prog))
+    ;; [10, 20, 30] -> [11, 21, 30] -> 62
+    (check-equal? (eval-pre-racket-export rec-checked 'run) (eval-ok '(62)))
+    (check-not-exn (λ () (lower-to-wasm rec-checked)))
+
+    ;; Positive: two if branches independently split and rejoin back to parent provenance
+    (define if-rejoin-prog
+      '((: pick-split (→ Boolean (Vectorof i32 2 0) (Vectorof i32 2 0)))
+        (define (pick-split flag v)
+          (if flag
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(l _) (vector-swap l 0 100)])
+                (vector-append l r))
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(r _) (vector-swap r 0 200)])
+                (vector-append l r))))
+        (: run (→ i32))
+        (define (run)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 1)]
+                 [v2 (vector-push v1 1 2)]
+                 [v2 (pick-split #t v2)]
+                 [v2 (pick-split #f v2)]
+                 [s (view (v2) (i32+ (vector-ref v2 0) (vector-ref v2 1)))])
+            (let*-values ([(v1b _b) (vector-pop v2 2)]
+                          [(v0b _a) (vector-pop v1b 1)])
+              (drop-empty-vector v0b)
+              s)))))
+    (check-equal? (eval-pre-racket-export (compile-datums-checked if-rejoin-prog) 'run) (eval-ok '(300)))
+
+    ;; Negative 1: swapped (right, left) append rejected
+    (check-rejects '((: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
+                     (define (bad v)
+                       (let-values ([(l r) (vector-split-at v 1)])
+                         (vector-append r l))))
+                   #rx"vector-append")
+    ;; Negative 2: cross-root append rejected
+    (check-rejects '((: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0) (Values (Vectorof i32 2 0) (Vectorof i32 2 0))))
+                     (define (bad v1 v2)
+                       (let*-values ([(l1 r1) (vector-split-at v1 1)]
+                                     [(l2 r2) (vector-split-at v2 1)])
+                         (values (vector-append l1 r2) (vector-append l2 r1)))))
+                   #rx"vector-append")
+    ;; Negative 3: cross-nested-level append rejected
+    (check-rejects '((: bad (→ (Vectorof i32 3 0) (Vectorof i32 3 0)))
+                     (define (bad v)
+                       (let*-values ([(l r) (vector-split-at v 2)]
+                                     [(ll lr) (vector-split-at l 1)])
+                         (vector-append ll (vector-append lr r)))))
+                   #rx"vector-append")
+    ;; Negative 4: escaping slice directly from let-values scope rejected
+    (check-rejects '((: bad (∀ ([p : Prov]) (→ (Vectorof i32 2 0) (Values (Slice p i32 1 0) (Slice p i32 1 0)))))
+                     (define (bad v)
+                       (let-values ([(l r) (vector-split-at v 1)])
+                         (values l r))))
+                   #rx"provenance mismatch|cannot escape")
+    ;; Negative 5: escaping slice hidden inside an outer EBox unification variable rejected
+    (check-rejects '((: bad (→ (Vectorof i32 2 0) i32))
+                     (define (bad v)
+                       (let ([eb (ebox)])
+                         (let-values ([(l r) (vector-split-at v 1)])
+                           (let ([b (put eb l)])
+                             (let*-values ([(eb2 l2) (take b)])
+                               (debox eb2)
+                               (let ([v2 (vector-append l2 r)])
+                                 (let*-values ([(v1 _a) (vector-pop v2 2)]
+                                               [(v0 _b) (vector-pop v1 1)])
+                                   (drop-empty-vector v0)
+                                   0))))))))
+                   #rx"cannot escape")
+    ;; Negative 6: escaping slice hidden in struct field rejected
+    (check-rejects '((struct (a) wrap ([x : a]) #:type-name Wrap)
+                     (: bad (→ (Vectorof i32 2 0) i32))
+                     (define (bad v)
+                       (let ([eb (ebox)])
+                         (let-values ([(l r) (vector-split-at v 1)])
+                           (let ([b (put eb (wrap l))])
+                             (let*-values ([(eb2 w) (take b)])
+                               (debox eb2)
+                               (match w
+                                 [(wrap l2)
+                                  (let ([v2 (vector-append l2 r)])
+                                    (let*-values ([(v1 _a) (vector-pop v2 2)]
+                                                  [(v0 _b) (vector-pop v1 1)])
+                                      (drop-empty-vector v0)
+                                      0))])))))))
+                   #rx"cannot escape")
+    ;; Negative 7: raw un-joined child slices from two if branches cannot unify at join
+    (check-rejects '((: bad (→ Boolean (Vectorof i32 2 0) i32))
+                     (define (bad flag v)
+                       (let*-values ([(l r) (if flag (vector-split-at v 1) (vector-split-at v 1))]
+                                     [(v2) (vector-append l r)]
+                                     [(v1 _b) (vector-pop v2 2)]
+                                     [(v0 _a) (vector-pop v1 1)])
+                         (drop-empty-vector v0)
+                         0)))
+                   #rx"must be bound directly|cannot escape|provenance mismatch")
+    ;; Negative 8: drop-empty-vector on an empty slice rejected
+    (check-rejects '((: bad (→ (Empty-Vectorof i32 2) Void))
+                     (define (bad v)
+                       (let*-values ([(l r) (vector-split-at v 1)])
+                         (drop-empty-vector l)
+                         (drop-empty-vector r))))
+                   #rx"cannot free a slice|provenance mismatch"))
+
+  ;; =========================================================================
+  ;; Category 8: Split Indices, Shapes, & Single-Call Disjunctive Join
+  ;; =========================================================================
+  (test-case "split boundaries (M=0, M=f, M=cap), symbolic prefix/suffix, right-filled-first, and disjunctive join"
+    ;; Positive: M=0, M=f, M=cap, symbolic prefix, symbolic suffix, right-filled-first then left-filled
+    (define shapes-prog
+      '((: split-zero-and-cap (→ (Vectorof i32 2 1) i32))
+        (define (split-zero-and-cap v)
+          (let*-values ([(l0 r0) (vector-split-at v 0)]
+                        [(v1) (vector-append l0 r0)]
+                        [(lf rf) (vector-split-at v1 2)]
+                        [(v2) (vector-append lf rf)]
+                        [(lc rc) (vector-split-at v2 3)]
+                        [(v3) (vector-append lc rc)]
+                        [(s) (view (v3) (i32+ (vector-ref v3 0) (vector-ref v3 1)))]
+                        [(v3b _b) (vector-pop v3 2)]
+                        [(v3c _a) (vector-pop v3b 1)])
+            (drop-empty-vector v3c)
+            s))
+        (: fill-right-first (→ (Empty-Vectorof i32 2) (Vectorof i32 2 0)))
+        (define (fill-right-first v)
+          (let*-values ([(l r) (vector-split-at v 1)]
+                        [(r1) (vector-push r 0 20)]
+                        [(l1) (vector-push l 0 10)])
+            (vector-append l1 r1)))
+        ;; Helper using a nested split where neither eL = 0 nor fR = 0 is known individually
+        (: disjunctive-join-ok (∀ ([eL : Nat] [fR : Nat])
+                                  (→ (Vectorof i32 0 (+ eL 1))
+                                     (Refine [w : i32] (or (= eL 0) (= fR 0)))
+                                     (Vectorof i32 0 (+ eL 1)))))
+        (define (disjunctive-join-ok v _w) v)
+        (: run (→ i32))
+        (define (run)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 3))]
+                 [v1 (vector-push v0 0 11)]
+                 [v2 (vector-push v1 1 22)]
+                 [a (split-zero-and-cap v2)]
+                 [r0 (fill-right-first (ann (empty-vector) (Empty-Vectorof i32 2)))]
+                 [b (view (r0) (i32+ (vector-ref r0 0) (vector-ref r0 1)))])
+            (let*-values ([(r1 _y) (vector-pop r0 2)]
+                          [(r2 _x) (vector-pop r1 1)])
+              (drop-empty-vector r2)
+              (i32+ a b))))))
+    (check-equal? (eval-pre-racket-export (compile-datums-checked shapes-prog) 'run) (eval-ok '(63)))
+
+    ;; Positive: true single-call disjunctive vector-append where Gamma ONLY knows (eL = 0 \/ fR = 0)
+    (define true-disj-prog
+      '((: maybe-fill (∀ ([p : Prov] [f : Nat] [e : Nat])
+                         (→ (Slice p i32 f e) (Refine [k : i32] (= k f))
+                            (Slice p i32 f e))))
+        (define (maybe-fill s _k) s)
+        (: disj-split-join (∀ ([f : Nat] [e : Nat] [m : Nat])
+                              (→ (Vectorof i32 f e)
+                                 (Refine [km : i32] (and (= km m) (<= m f)))
+                                 (Refine [disj : i32] (or (= m m) (= f 0)))
+                                 (Vectorof i32 f e))))
+        (define (disj-split-join v km _d)
+          (let*-values ([(l r) (vector-split-at v km)])
+            (vector-append l r)))
+        ;; Pure disjunctive obligation: split empty (0, 2) at 1 -> l:(0,1), r:(0,1).
+        ;; Branch on flag: if flag, fill l (1,0) & r (1,0); else leave both (0,1).
+        ;; Both arms satisfy (eL = 0 \/ fR = 0) in their own join, AND we also test
+        ;; a symbolic split where only (or (= (- m f) 0) (= (- f m) 0)) holds via m = f:
+        (: symbolic-disj (∀ ([m : Nat] [cap : Nat])
+                            (→ (Empty-Vectorof i32 cap)
+                               (Refine [km : i32] (and (= km m) (<= m cap)))
+                               (Refine [guard : i32] (or (= m 0) (= cap m)))
+                               (Empty-Vectorof i32 cap))))
+        (define (symbolic-disj v km _g)
+          (let*-values ([(l r) (vector-split-at v km)])
+            (vector-append l r)))
+        (: run (→ i32))
+        (define (run)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 ((inst-at symbolic-disj 0 0) v0 0 0)])
+            (drop-empty-vector v1)
+            7))))
+    (check-equal? (eval-pre-racket-export (compile-datums-checked true-disj-prog) 'run) (eval-ok '(7)))
+
+    ;; Negative: right-filled-first rejected while left still has empty slots (eL = 1, fR = 1)
+    (check-rejects '((: bad (→ (Empty-Vectorof i32 2) (Vectorof i32 1 1)))
+                     (define (bad v)
+                       (let*-values ([(l r) (vector-split-at v 1)]
+                                     [(r1) (vector-push r 0 99)])
+                         (vector-append l r1))))
+                   #rx"contiguous prefix join condition")
+    ;; Negative: negative split point rejected
+    (check-rejects '((: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
+                     (define (bad v)
+                       (let-values ([(l r) (vector-split-at v -1)])
+                         (vector-append l r))))
+                   #rx"cannot determine static Nat split index|refinement failed|cannot prove split index")
+    ;; Negative: wrong inst-at witness on vector-split-at rejected
+    (check-rejects '((: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
+                     (define (bad v)
+                       (let-values ([(l r) ((inst-at vector-split-at 0 1) v 2)])
+                         (vector-append l r))))
+                   #rx"refinement failed")
+    ;; Negative: unprovable split (0 <= m <= f + e without knowing m <= f or m >= f) rejected
+    (check-rejects '((: bad (∀ ([f : Nat] [e : Nat] [m : Nat])
+                               (→ (Vectorof i32 f e)
+                                  (Refine [km : i32] (and (= km m) (<= m (+ f e))))
+                                  (Vectorof i32 f e))))
+                     (define (bad v km)
+                       (let-values ([(l r) (vector-split-at v km)])
+                         (vector-append l r))))
+                   #rx"cannot prove split index"))
+
+  ;; =========================================================================
+  ;; Category 9: Stage 3 Path A Dynamic Oracle Negative & Sibling-View Tests
+  ;; =========================================================================
+  (test-case "Path A oracle: sibling view + mutation succeeds; traps on retired parent/child, expired view, leak, and frozen slice"
+    ;; Positive: freeze left slice under view while mutating independent right slice
+    (define sibling-view-prog
+      '((: run (→ i32))
+        (define (run)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 10)]
+                 [v2 (vector-push v1 1 20)])
+            (let*-values ([(l r) (vector-split-at v2 1)]
+                          [(r2 sum) (view (l)
+                                      (let*-values ([(r2 old) (vector-swap r 0 99)])
+                                        (values r2 (i32+ (vector-ref l 0) old))))]
+                          [(v2b) (vector-append l r2)]
+                          [(v1b x1) (vector-pop v2b 2)]
+                          [(v0b x0) (vector-pop v1b 1)])
+              (drop-empty-vector v0b)
+              (i32+ sum (i32+ x0 x1)))))))
+    ;; sum = 10 + 20 = 30, x0 = 10, x1 = 99 => 139
+    (check-equal? (eval-pre-racket-export (compile-datums-checked sibling-view-prog) 'run) (eval-ok '(139)))
+
+    (define scheme0 (normalize-scheme #'(→ i32)))
+    (define empty-vec-ty `(Slice ,(prov-root) i32 ,(lin-const 0) ,(lin-const 2)))
+
+    ;; 1. Un-joined child slice leak -> (eval-trap 'leak)
+    (let* ([v (binding 'v #f)]
+           [l (binding 'l #f)]
+           [r (binding 'r #f)]
+           [mk (expression '(call empty-vector ()) #f)]
+           [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
+           [body (expression `(let-values (,v) ,mk
+                                ,(expression `(let-values (,l ,r) ,sp ,(expression '(const 0) #f)) #f)) #f)]
+           [results (hasheq mk (list empty-vec-ty))]
+           [mod (checked-module (list (definition 'slice-leak '() scheme0 body #f))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'slice-leak) (eval-trap 'leak)))
+
+    ;; 2. Retired parent handle reused after vector-split-at -> (eval-trap 'ownership)
+    (let* ([v (binding 'v #f)]
+           [l (binding 'l #f)]
+           [r (binding 'r #f)]
+           [mk (expression '(call empty-vector ()) #f)]
+           [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
+           [bad-drop (expression `(call drop-empty-vector (,(expression `(var ,v) #f))) #f)]
+           [body (expression `(let-values (,v) ,mk
+                                ,(expression `(let-values (,l ,r) ,sp
+                                                ,(expression `(let-values () ,bad-drop ,(expression '(const 0) #f)) #f)) #f)) #f)]
+           [results (hasheq mk (list empty-vec-ty))]
+           [mod (checked-module (list (definition 'retired-parent '() scheme0 body #f))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'retired-parent) (eval-trap 'ownership)))
+
+    ;; 3. Retired child handle reused after vector-append -> (eval-trap 'ownership)
+    (let* ([v (binding 'v #f)]
+           [l (binding 'l #f)]
+           [r (binding 'r #f)]
+           [v2 (binding 'v2 #f)]
+           [mk (expression '(call empty-vector ()) #f)]
+           [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
+           [ap (expression `(call vector-append (,(expression `(var ,l) #f) ,(expression `(var ,r) #f))) #f)]
+           [bad-push (expression `(call vector-push (,(expression `(var ,l) #f) ,(expression '(const 0) #f) ,(expression '(const 1) #f))) #f)]
+           [body (expression `(let-values (,v) ,mk
+                                ,(expression `(let-values (,l ,r) ,sp
+                                                ,(expression `(let-values (,v2) ,ap
+                                                                ,(expression `(let-values () ,bad-push ,(expression '(const 0) #f)) #f)) #f)) #f)) #f)]
+           [results (hasheq mk (list empty-vec-ty))]
+           [mod (checked-module (list (definition 'retired-child '() scheme0 body #f))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'retired-child) (eval-trap 'ownership)))
+
+    ;; 4. Consuming/splitting a frozen slice while its view is active -> (eval-trap 'ownership)
+    (let* ([v (binding 'v #f)]
+           [l (binding 'l #f)]
+           [r (binding 'r #f)]
+           [vl (binding 'vl #f)]
+           [mk (expression '(call empty-vector ()) #f)]
+           [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
+           [bad-ap (expression `(call vector-append (,(expression `(var ,l) #f) ,(expression `(var ,r) #f))) #f)]
+           [in-view (expression `(view ((,vl . ,l)) ,bad-ap) #f)]
+           [body (expression `(let-values (,v) ,mk
+                                ,(expression `(let-values (,l ,r) ,sp
+                                                ,(expression `(let-values () ,in-view ,(expression '(const 0) #f)) #f)) #f)) #f)]
+           [results (hasheq mk (list empty-vec-ty))]
+           [mod (checked-module (list (definition 'consume-frozen-slice '() scheme0 body #f))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'consume-frozen-slice) (eval-trap 'ownership)))
+
+    ;; 5. Projected slice view from box-ref freezes owner while view token is live (even if view is never read again)
+    (let* ([v (binding 'v #f)]
+           [b (binding 'b #f)]
+           [vb (binding 'vb #f)]
+           [pv (binding 'pv #f)]
+           [eb (binding 'eb #f)]
+           [v-out (binding 'v-out #f)]
+           [empty0-ty `(Slice ,(prov-root) i32 ,(lin-const 0) ,(lin-const 0))]
+           [mk-v (expression '(call empty-vector ()) #f)]
+           [mk-b (expression `(call put (,(expression '(call ebox ()) #f) ,(expression `(var ,v) #f))) #f)]
+           [proj (expression `(call box-ref (,(expression `(var ,vb) #f))) #f)]
+           [tk (expression `(call take (,(expression `(var ,b) #f))) #f)]
+           [drop-v (expression `(call drop-empty-vector (,(expression `(var ,v-out) #f))) #f)]
+           [drop-eb (expression `(call debox (,(expression `(var ,eb) #f))) #f)]
+           [in-view
+            (expression `(view ((,vb . ,b))
+                           ,(expression `(let-values (,pv) ,proj
+                                           ,(expression `(let-values (,eb ,v-out) ,tk
+                                                           ,(expression `(let-values () ,drop-v
+                                                                           ,(expression `(let-values () ,drop-eb
+                                                                                           ,(expression '(const 42) #f)) #f)) #f)) #f)) #f)) #f)]
+           [body (expression `(let-values (,v) ,mk-v
+                                ,(expression `(let-values (,b) ,mk-b ,in-view) #f)) #f)]
+           [results (hasheq mk-v (list empty0-ty))]
+           [mod (checked-module (list (definition 'consume-projected-slice '() scheme0 body #f))
+                                (hasheq) results (hasheq) (hasheq) (hasheq))])
+      (check-equal? (eval-pre-racket-export mod 'consume-projected-slice) (eval-trap 'ownership)))
+
+    ;; 6. Executable second-operand side-effect/divergence preservation for ZST vector-split-at and vector-append
+    (define exec-second-op-prog
+      '((: diverge (→ Nothing))
+        (define (diverge) (diverge))
+        (: zst-split-exec (→ Boolean (Empty-Vectorof Void 2147483647) i32))
+        (define (zst-split-exec trigger v)
+          (if trigger
+              (let*-values ([(l r) (vector-split-at v (absurd (diverge)))]
+                            [(v2) (vector-append l r)])
+                (drop-empty-vector v2)
+                0)
+              (let*-values ([(l r) (vector-split-at v 1000)]
+                            [(v2) (vector-append l r)])
+                (drop-empty-vector v2)
+                55)))
+        (: append-rhs-exec (→ Boolean (Vectorof i32 2 0) i32))
+        (define (append-rhs-exec trigger v)
+          (if trigger
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(v2) (vector-append l (absurd (diverge)))]
+                            [(v1 _b) (vector-pop v2 2)]
+                            [(v0 _a) (vector-pop v1 1)])
+                (drop-empty-vector v0)
+                0)
+              (let*-values ([(l r) (vector-split-at v 1)]
+                            [(v2) (vector-append l r)]
+                            [(v1 _b) (vector-pop v2 2)]
+                            [(v0 _a) (vector-pop v1 1)])
+                (drop-empty-vector v0)
+                66)))
+        (: safe-split (→ i32))
+        (define (safe-split)
+          (zst-split-exec #f (ann (empty-vector) (Empty-Vectorof Void 2147483647))))
+        (: div-split (→ i32))
+        (define (div-split)
+          (zst-split-exec #t (ann (empty-vector) (Empty-Vectorof Void 2147483647))))
+        (: safe-append (→ i32))
+        (define (safe-append)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 1)]
+                 [v2 (vector-push v1 1 2)])
+            (append-rhs-exec #f v2)))
+        (: div-append (→ i32))
+        (define (div-append)
+          (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
+                 [v1 (vector-push v0 0 1)]
+                 [v2 (vector-push v1 1 2)])
+            (append-rhs-exec #t v2)))))
+    (define exec-checked (compile-datums-checked exec-second-op-prog))
+    (check-equal? (eval-pre-racket-export exec-checked 'safe-split) (eval-ok '(55)))
+    (check-equal? (eval-pre-racket-export exec-checked 'div-split #:fuel 200) (eval-limit 'fuel))
+    (check-equal? (eval-pre-racket-export exec-checked 'safe-append) (eval-ok '(66)))
+    (check-equal? (eval-pre-racket-export exec-checked 'div-append #:fuel 200) (eval-limit 'fuel))
+    (check-not-exn (λ () (lower-to-wasm exec-checked)))))

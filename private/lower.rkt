@@ -629,6 +629,12 @@
            (and (not (dead-expr? expr))
                 (memq callee '(vector-push vector-pop vector-swap vector-ref))
                 (lower-vector-indexed-op callee expr args env facts))
+           (and (not (dead-expr? expr))
+                (eq? callee 'vector-split-at)
+                (lower-vector-split-at args env facts))
+           (and (not (dead-expr? expr))
+                (eq? callee 'vector-append)
+                (lower-vector-append args env facts))
            (let ()
              (define-values (operands dead?) (lower-operands args env facts))
              (if dead? operands (append operands (lower-call callee expr args)))))]))
@@ -873,8 +879,61 @@
 
   (define (vector-type-parts t)
     (match t
-      [`(Vectorof ,elem ,f ,e) (values elem f e)]
-      [`(View (Vectorof ,elem ,f ,e)) (values elem f e)]))
+      [`(Slice ,_ ,elem ,f ,e) (values elem f e)]
+      [`(View (Slice ,_ ,elem ,f ,e)) (values elem f e)]))
+
+  (define (lower-vector-split-at args env facts)
+    (define handle-arg (car args))
+    (define idx-arg (cadr args))
+    (define-values (elem _f _e) (vector-expr-info handle-arg))
+    (define slots (type-slots elem type-names))
+    (define stride (* 4 slots))
+    (define const-m (expr-const-i32 idx-arg))
+    (define const-off (and const-m (* const-m stride)))
+    (define foldable-const?
+      (and const-off
+           (not (dead-expr? idx-arg))
+           (>= const-off 0)
+           (<= const-off #xffffffff)))
+    (cond
+      [(zero? stride)
+       ;; ZST element: evaluate both operands left-to-right (preserving side effects/traps),
+       ;; drop m, return (values v 1). Zero memory traffic, zero allocation.
+       (define-values (operands dead?) (lower-operands args env facts))
+       (if dead? operands (append operands '((drop) (i32.const 1))))]
+      [foldable-const?
+       ;; Pure constant m with legal unsigned byte offset: left = v, right = v + const-off.
+       (define v-code (lower handle-arg env facts))
+       (cond
+         [(dead-expr? handle-arg) v-code]
+         [else
+          (define ptr (new-local!))
+          (if (zero? const-off)
+              `(,@v-code (local.tee ,ptr) (local.get ,ptr))
+              `(,@v-code (local.tee ,ptr) (local.get ,ptr) (i32.const ,const-off) (i32.add)))])]
+      [else
+       ;; Dynamic m (or non-foldable constant in untaken branch): evaluate both operands
+       ;; left-to-right, left = v, right = v + m * stride. Zero memory traffic, zero allocation.
+       (define-values (operands dead?) (lower-operands args env facts))
+       (cond
+         [dead? operands]
+         [else
+          (define m-loc (new-local!))
+          (define ptr (new-local!))
+          `(,@operands
+            (local.set ,m-loc)
+            (local.tee ,ptr)
+            (local.get ,ptr)
+            (local.get ,m-loc)
+            (i32.const ,stride)
+            (i32.mul)
+            (i32.add))])]))
+
+  (define (lower-vector-append args env facts)
+    ;; Evaluate left' and right' left-to-right (preserving side effects/traps),
+    ;; drop right', return left'. Zero memory loads/stores, zero allocation.
+    (define-values (operands dead?) (lower-operands args env facts))
+    (if dead? operands (append operands '((drop)))))
 
   (define (vector-expr-info expr)
     (vector-type-parts (car (hash-ref results expr))))
