@@ -927,13 +927,12 @@
                      (when (set-member? seen tag)
                        (raise-syntax-error 'pre-racket (format "duplicate match/values-at tag: ~a" tag) arm-source))
                      (set-add! seen tag)
-                     (define types (unpack-channel-type (list-ref sum-arms tag)))
-                     (unless (= (length types) (length binders))
+                     (unless (= (length binders) 1)
                        (raise-syntax-error 'pre-racket
-                                           (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
-                                                   tag (length types) (length binders))
+                                           (format "match/values-at tag ~a requires 1 field binding(s), got ~a"
+                                                   tag (length binders))
                                            arm-source))
-                     types))
+                     (list (list-ref sum-arms tag))))
                  (define missing
                    (for/list ([tag (in-list inhabited-tags)] #:unless (set-member? seen tag))
                      (number->string tag)))
@@ -965,13 +964,12 @@
                  (define arm-inputs
                    (for/list ([arm (in-list resolved)])
                      (match-define (variant-arm tag binders _ arm-source) arm)
-                     (define types (unpack-channel-type (list-ref sum-arms tag)))
-                     (unless (= (length types) (length binders))
+                     (unless (= (length binders) 1)
                        (raise-syntax-error 'pre-racket
-                                           (format "match/values-at tag ~a requires ~a field binding(s), got ~a"
-                                                   tag (length types) (length binders))
+                                           (format "match/values-at tag ~a requires 1 field binding(s), got ~a"
+                                                   tag (length binders))
                                            arm-source))
-                     types))
+                     (list (list-ref sum-arms tag))))
                  (values resolved arm-inputs)]))
             (hash-set! resolved-matches expr resolved-arms)
             (define merged
@@ -1226,7 +1224,7 @@
                                    (format "vector->values: expected a Vector type, got ~s"
                                            (type-datum (resolve other)))
                                    (expression-source arg))])])]
-        [`(values-at ,tag ,args)
+        [`(values-at ,tag ,arg)
          (cond
            [(not expected)
             (raise-syntax-error 'pre-racket
@@ -1249,12 +1247,6 @@
                                        (format "values-at tag ~a out of range for ~a-arm sum ~s"
                                                tag n n)
                                        source))
-                 (unless (= (length args) 1)
-                   (raise-syntax-error 'pre-racket
-                                       (format "values-at ~a: expected 1 payload value(s), got ~a"
-                                               tag (length args))
-                                       source))
-                 (define arg (car args))
                  (define got (infer-single arg (format "values-at ~a payload 1" tag) '(Vector) reachable? gamma))
                  (cond
                    [(or (eq? got 'dead) (dead-expr? arg))
@@ -1273,25 +1265,16 @@
                                        (format "values-at tag ~a out of range for ~a-arm sum ~s"
                                                tag (length arms) (type-datum target))
                                        source))
-                 (define arm-types (unpack-channel-type (list-ref arms tag)))
-                 (unless (= (length args) (length arm-types))
-                   (raise-syntax-error 'pre-racket
-                                       (format "values-at ~a: expected ~a payload value(s), got ~a"
-                                               tag (length arm-types) (length args))
-                                       source))
-                 (define any-dead?
-                   (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list arm-types)] [index (in-naturals 1)])
-                     (define context (format "values-at ~a payload ~a" tag index))
-                     (define arg-live? (and reachable? (not dead?)))
-                     (define got (infer-single arg context want arg-live? gamma))
-                     (unless (eq? got 'dead)
-                       (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
-                     (or dead? (dead-expr? arg))))
+                 (define want (list-ref arms tag))
+                 (define context (format "values-at ~a payload 1" tag))
+                 (define got (infer-single arg context want reachable? gamma))
                  (cond
-                   [any-dead?
+                   [(or (eq? got 'dead) (dead-expr? arg))
                     (hash-set! dead expr #t)
                     'dead]
-                   [else (list target)]))]
+                   [else
+                    (check-subtype! want got arg gamma reachable? (expression-source arg) context)
+                    (list target)]))]
            [else
             (define target-types (map resolve expected))
             (unless (= (length target-types) 1)
@@ -1300,40 +1283,23 @@
                                           tag (length target-types))
                                   source))
             (unless (zero? tag)
-              (define target-datum
-                (match target-types
-                  ['() '(Values)]
-                  [(list t) (type-datum t)]
-                  [ts `(Values ,@(map type-datum ts))]))
               (raise-syntax-error 'pre-racket
                                   (format "values-at tag ~a out of range for 1-arm type ~s"
-                                          tag target-datum)
+                                          tag (type-datum (car target-types)))
                                   source))
-            (unless (= (length args) (length target-types))
-              (raise-syntax-error 'pre-racket
-                                  (format "values-at 0: expected ~a payload value(s), got ~a"
-                                          (length target-types) (length args))
-                                  source))
-            (define-values (got-rev any-dead?)
-              (for/fold ([acc '()] [dead? #f]) ([arg (in-list args)] [want (in-list target-types)] [index (in-naturals 1)])
-                (define context (format "values-at 0 payload ~a" index))
-                (define arg-live? (and reachable? (not dead?)))
-                (define got (infer-single arg context want arg-live? gamma))
-                (define final-got
-                  (cond
-                    [(eq? got 'dead) 'dead]
-                    [else
-                     (check-subtype! want got arg gamma arg-live? (expression-source arg) context)
-                     (if (and (refine-type? (walk-norm want))
-                              (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
-                         want
-                         got)]))
-                (values (cons final-got acc) (or dead? (dead-expr? arg)))))
+            (define want (car target-types))
+            (define context "values-at 0 payload 1")
+            (define got (infer-single arg context want reachable? gamma))
             (cond
-              [any-dead?
+              [(or (eq? got 'dead) (dead-expr? arg))
                (hash-set! dead expr #t)
                'dead]
-              [else (reverse got-rev)])])]
+              [else
+               (check-subtype! want got arg gamma reachable? (expression-source arg) context)
+               (list (if (and (refine-type? (walk-norm want))
+                              (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
+                         want
+                         got))])])]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
          (validate-refine-type! annotated env source)
@@ -2373,8 +2339,8 @@
              (if (dead? after-body)
                  'dead
                  (set-union after-body frozen-linear))]
-            [`(vector->values ,arg) (use arg state)]
-            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(vector ,args) `(values-at ,_ ,args))
+            [(or `(vector->values ,arg) `(values-at ,_ ,arg)) (use arg state)]
+            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(vector ,args))
              (for/fold ([state state]) ([arg (in-list args)])
                (use arg state))]
             [`(if ,test ,yes ,no)
