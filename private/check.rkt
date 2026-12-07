@@ -12,7 +12,7 @@
 (provide check-module
          (struct-out checked-module))
 
-(struct checked-module (definitions operations results dead resolved-matches) #:transparent)
+(struct checked-module (definitions operations results dead resolved-matches vector-sizes) #:transparent)
 
 (define fixed-slot-primitives '(put take swap))
 
@@ -26,6 +26,26 @@
             'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (⊗ (Box t) t))))
             'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
             'box-ref (normalize-scheme #'(∀ (t) (→ (View (Box t)) (View t))))
+            'empty-vector (normalize-scheme #'(∀ ([t : Word] [cap : Nat]) (→ (Vectorof t 0 cap))))
+            'drop-empty-vector (normalize-scheme #'(∀ ([t : Word] [cap : Nat]) (→ (Vectorof t 0 cap) Void)))
+            'vector-push (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat])
+                                               (→ (Vectorof t f (+ e 1))
+                                                  (Refine [k : i32] (= k f))
+                                                  t
+                                                  (Vectorof t (+ f 1) e))))
+            'vector-pop (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat])
+                                              (→ (Vectorof t (+ f 1) e)
+                                                 (Refine [k : i32] (= k (+ f 1)))
+                                                 (⊗ (Vectorof t f (+ e 1)) t))))
+            'vector-swap (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat])
+                                               (→ (Vectorof t f e)
+                                                  (Refine [i : i32] (and (>= i 0) (< i f)))
+                                                  t
+                                                  (⊗ (Vectorof t f e) t))))
+            'vector-ref (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat])
+                                              (→ (View (Vectorof t f e))
+                                                 (Refine [i : i32] (and (>= i 0) (< i f)))
+                                                 (View t))))
             'void   (normalize-scheme #'(→ Void))
             'not    (normalize-scheme #'(→ Boolean Boolean))
             'i32+   bin-i32
@@ -63,20 +83,34 @@
   (define results (make-hasheq))
   (define dead (make-hasheq))
   (define resolved-matches (make-hasheq))
+  (define vector-sizes (make-hasheq))
   (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations results dead resolved-matches))
+    (define inputs (check-types def schemes operations results dead resolved-matches vector-sizes))
     (check-linearity def inputs results resolved-matches))
-  (checked-module definitions operations results dead resolved-matches)))
+  (checked-module definitions operations results dead resolved-matches vector-sizes)))
 
-(define (check-types def schemes operations results dead resolved-matches)
+(define (check-types def schemes operations results dead resolved-matches vector-sizes)
   (match-define (definition name params scheme body _) def)
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
-                        (match-define `(,name : ,kind) binding)
-                        (values name (rigid name kind))))
+                        (match-define `(,bname : ,kind) binding)
+                        (values bname
+                                (if (eq? kind 'Nat)
+                                    (lin-var (rigid bname 'Nat))
+                                    (rigid bname kind)))))
   (define links (make-hasheq))
+  (define nat-links (make-hasheq))
+  (define nat-origins (make-hasheq))
+  (define nat-seq 0)
+
+  (define (fresh-nat-unknown! gamma reachable?)
+    (define nu (nat-unknown))
+    (set! nat-seq (add1 nat-seq))
+    (hash-set! nat-origins nu (list gamma reachable? nat-seq))
+    nu)
   (define expressions '())
   (define instances '())
+  (define vector-caps '())
   (define fallbacks '())
   (define view-exits '())
   (define current-frozen (make-parameter (seteq)))
@@ -84,10 +118,40 @@
   (define bool-facts (make-hasheq))
   (define binder-bool-facts (make-hasheq))
 
+  (define (resolve-nat expr)
+    (for/fold ([acc (lin-const (lin-expr-const expr))]) ([(v k) (in-hash (lin-expr-terms expr))])
+      (define repl
+        (if (nat-unknown? v)
+            (let ([linked (hash-ref nat-links v #f)])
+              (if linked (resolve-nat linked) (lin-var v)))
+            (lin-var v)))
+      (lin-add acc (lin-scale k repl))))
+
+  (define (nat-unresolved? expr)
+    (for/or ([v (in-hash-keys (lin-expr-terms (resolve-nat expr)))])
+      (nat-unknown? v)))
+
+  (define (nat-occurs? var expr)
+    (hash-has-key? (lin-expr-terms (resolve-nat expr)) var))
+
+  (define (resolve-refine-pred pred)
+    (let loop ([p pred])
+      (match p
+        [(refine-idx expr) (refine-idx (resolve-nat expr))]
+        [(cons a d) (cons (loop a) (loop d))]
+        [_ p])))
+
+  (define (refine-pred-unresolved? pred)
+    (let loop ([p pred])
+      (match p
+        [(refine-idx expr) (nat-unresolved? expr)]
+        [(cons a d) (or (loop a) (loop d))]
+        [_ #f])))
+
   (define (gamma-add-binder gamma binder type)
     (match (walk-norm type)
       [`(Refine ,_ ,pred)
-       (cons (ast-pred->solver-pred pred #f (lin-var binder)) gamma)]
+       (cons (ast-pred->solver-pred pred #f (lin-var binder) resolve-nat) gamma)]
       [_ gamma]))
 
   (define (gamma-add-binders gamma binders types)
@@ -118,7 +182,8 @@
 
   (define (resolve type)
     (match (walk type)
-      [(and r `(Refine ,_ ,_)) r]
+      [`(Refine ,x ,pred) `(Refine ,x ,(resolve-refine-pred pred))]
+      [`(Vectorof ,a ,f ,e) `(Vectorof ,(resolve a) ,(resolve-nat f) ,(resolve-nat e))]
       [`(View ,inner) (view-project (resolve inner))]
       [`(,constructor ,elements ...) `(,constructor ,@(map resolve elements))]
       [resolved resolved]))
@@ -126,24 +191,99 @@
   ;; Chase unification links and normalize a leading View once its operand resolves.
   (define (walk-norm type)
     (match (walk type)
-      [(and r `(Refine ,_ ,_)) r]
+      [`(Refine ,x ,pred) `(Refine ,x ,(resolve-refine-pred pred))]
+      [`(Vectorof ,a ,f ,e) `(Vectorof ,a ,(resolve-nat f) ,(resolve-nat e))]
       [`(View ,inner) (view-project (resolve inner))]
       [resolved resolved]))
 
   (define (unresolved? type)
     (match type
-      [`(Refine ,_ ,_) #f]
+      [`(Refine ,_ ,pred) (refine-pred-unresolved? pred)]
+      [`(Vectorof ,a ,f ,e) (or (unresolved? a) (nat-unresolved? f) (nat-unresolved? e))]
       [(? unknown?) #t]
+      [(? nat-unknown?) #t]
+      [(? lin-expr? le) (nat-unresolved? le)]
       [`(,_ ,elements ...) (ormap unresolved? elements)]
       [_ #f]))
 
   (define (occurs? variable type)
     (match (walk type)
       [`(Refine ,_ ,_) #f]
+      [`(Vectorof ,a ,_ ,_) (occurs? variable a)]
       [`(,_ ,elements ...) (ormap (λ (element) (occurs? variable element)) elements)]
       [resolved (eq? variable resolved)]))
 
-  (define (unify! expected actual source context)
+  (define (lin-syntactically-nonneg? e)
+    (and (>= (lin-expr-const e) 0)
+         (for/and ([k (in-hash-values (lin-expr-terms e))])
+           (>= k 0))))
+
+  ;; Prefer solving the most recently introduced (innermost) nat-unknown so outer
+  ;; inference variables are never silently linked to inner branch-local unknowns.
+  (define (find-solvable-nat-unknown diff)
+    (for/fold ([best #f] [best-seq -1] #:result best) ([(v k) (in-hash (lin-expr-terms diff))])
+      (if (and (nat-unknown? v) (or (= k 1) (= k -1)))
+          (let* ([origin (hash-ref nat-origins v #f)]
+                 [seq (if origin (caddr origin) 0)])
+            (if (> seq best-seq)
+                (values (cons v k) seq)
+                (values best best-seq)))
+          (values best best-seq))))
+
+  (define (unify-nat! left right source context [gamma #f] [reachable? #t])
+    (define l (resolve-nat left))
+    (define r (resolve-nat right))
+    (define diff (lin-sub l r))
+    (cond
+      [(equal? diff (lin-const 0)) (void)]
+      [(not reachable?)
+       ;; An unreachable branch's constraints are vacuous and must never mutate
+       ;; outer live nat-unknowns. Only bind a nat-unknown introduced inside an
+       ;; unreachable branch itself.
+       (match (find-solvable-nat-unknown diff)
+         [(cons u k)
+          (define origin (hash-ref nat-origins u #f))
+          (define intro-reachable? (if origin (cadr origin) #t))
+          (unless intro-reachable?
+            (define rest (lin-expr (lin-expr-const diff) (hash-remove (lin-expr-terms diff) u)))
+            (define rhs (if (= k 1) (lin-neg rest) rest))
+            (unless (nat-occurs? u rhs)
+              (hash-set! nat-links u rhs)))]
+         [#f (void)])]
+      [(find-solvable-nat-unknown diff)
+       => (λ (vk)
+            (match-define (cons u k) vk)
+            (define rest (lin-expr (lin-expr-const diff) (hash-remove (lin-expr-terms diff) u)))
+            (define rhs (if (= k 1) (lin-neg rest) rest))
+            (define origin (hash-ref nat-origins u #f))
+            (define intro-gamma (if origin (car origin) gamma))
+            (define intro-reachable? (if origin (cadr origin) reachable?))
+            (cond
+              [(nat-occurs? u rhs)
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: infinite Nat index constraint (~s = ~s)"
+                                           context (lin-expr->datum l) (lin-expr->datum r))
+                                   source)]
+              [(lin-syntactically-nonneg? rhs)
+               (hash-set! nat-links u rhs)]
+              [(or (not intro-reachable?)
+                   (and intro-gamma
+                        (eq? (refine-prove intro-gamma (pred-cmp '>= rhs (lin-const 0))) 'proved)))
+               (hash-set! nat-links u rhs)]
+              [else
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: Nat index mismatch: cannot prove ~s = ~s"
+                                           context (lin-expr->datum l) (lin-expr->datum r))
+                                   source)]))]
+      [(and gamma (eq? (refine-prove gamma (pred-eq l r)) 'proved))
+       (void)]
+      [else
+       (raise-syntax-error 'pre-racket
+                           (format "~a: Nat index mismatch: expected ~s, got ~s"
+                                   context (lin-expr->datum l) (lin-expr->datum r))
+                           source)]))
+
+  (define (unify! expected actual source context [gamma #f] [reachable? #t])
     (define (bind! variable type)
       (when (occurs? variable type)
         (raise-syntax-error 'pre-racket
@@ -155,6 +295,10 @@
       (match* (left right)
         [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
         [(`(Refine ,_ ,_) `(Refine ,_ ,_)) #:when (refine-alpha-equal? left right) (void)]
+        [(`(Vectorof ,a1 ,f1 ,e1) `(Vectorof ,a2 ,f2 ,e2))
+         (unify (walk-norm a1) (walk-norm a2))
+         (unify-nat! f1 f2 source context gamma reachable?)
+         (unify-nat! e1 e2 source context gamma reachable?)]
         [((? unknown? variable) _) (bind! variable right)]
         [(_ (? unknown? variable)) (bind! variable left)]
         [(`(,constructor ,left-elements ...) `(,other ,right-elements ...))
@@ -192,9 +336,9 @@
          (define gamma*
            (match g
              [`(Refine ,_ ,pred2)
-              (cons (ast-pred->solver-pred pred2 #f self-lin) gamma)]
+              (cons (ast-pred->solver-pred pred2 #f self-lin resolve-nat) gamma)]
              [_ gamma]))
-         (define goal (ast-pred->solver-pred pred #f self-lin))
+         (define goal (ast-pred->solver-pred pred #f self-lin resolve-nat))
          (case (refine-prove gamma* goal)
            [(proved) (void)]
            [(refuted)
@@ -208,7 +352,7 @@
                                         context (type-datum (resolve want)))
                                 source)]))]
       [else
-       (unify! want got source context)]))
+       (unify! want got source context gamma reachable?)]))
 
   (define (check-subtype-results! expected actual expr gamma reachable? source context)
     (unless (or (eq? expected 'dead) (eq? actual 'dead))
@@ -223,18 +367,28 @@
 
   ;; Discharge Refine/i32 subtyping against an expected type inside the local gamma
   ;; (e.g. at branch or let-values exits) before leaving that gamma's scope.
+  (define (type-has-vector? type)
+    (match (walk-norm type)
+      [`(Vectorof ,_ ,_ ,_) #t]
+      [`(Refine ,_ ,_) #f]
+      [`(,_ ,elems ...) (ormap type-has-vector? elems)]
+      [_ #f]))
+
   (define (coerce-expected-results! expected actual expr gamma reachable? source context)
     (if (and (list? expected) (list? actual) (= (length expected) (length actual)))
         (let ([single-expr (and (= (length expected) 1) expr)])
           (for/list ([want (in-list expected)] [got (in-list actual)])
             (define w (walk-norm want))
             (define g (walk-norm got))
-            (if (and (refine-type? w)
-                     (or (refine-type? g) (eq? g 'i32)))
-                (begin
-                  (check-subtype! want got single-expr gamma reachable? source context)
-                  want)
-                got)))
+            (cond
+              [(and (refine-type? w)
+                    (or (refine-type? g) (eq? g 'i32)))
+               (check-subtype! want got single-expr gamma reachable? source context)
+               want]
+              [(and (type-has-vector? w) (type-has-vector? g))
+               (check-subtype! want got single-expr gamma reachable? source context)
+               want]
+              [else got])))
         actual))
 
   (define (collect-hints expected actual)
@@ -262,6 +416,7 @@
         (let subst ([t (walk type)])
           (match t
             [`(Refine ,_ ,_) t]
+            [`(Vectorof ,a ,f ,e) `(Vectorof ,(subst a) ,f ,e)]
             [(? unknown? var) (hash-ref hints var t)]
             [`(View ,inner) (view-project (subst inner))]
             [`(,c ,elems ...) `(,c ,@(map subst elems))]
@@ -285,6 +440,8 @@
                 (cond
                   [(unknown? p) f]
                   [(refine-type? p) p]
+                  [(and (vector-type? p) (vector-type? f))
+                   `(Vectorof ,(combine (cadr p) (cadr f)) ,(caddr p) ,(cadddr p))]
                   [(and (pair? p) (pair? f) (eq? (car p) (car f)) (= (length p) (length f)))
                    (cons (car p) (map combine (cdr p) (cdr f)))]
                   [else p])))
@@ -307,6 +464,7 @@
                 (hash-set! candidates var 'conflict)]))]
           [(`(Refine ,_ ,_) _) (void)]
           [(_ `(Refine ,_ ,_)) (void)]
+          [(`(Vectorof ,a1 ,_ ,_) `(Vectorof ,a2 ,_ ,_)) (loop (walk a1) a2)]
           [(`(,c1 ,as ...) `(,c2 ,es ...))
            #:when (and (eq? c1 c2) (= (length as) (length es)))
            (for ([a (in-list as)] [e (in-list es)])
@@ -338,7 +496,21 @@
   (define (dead-expr? expr)
     (hash-has-key? dead expr))
 
-  (define (call-signature expr name source reachable? [insts '()])
+  (define (resolve-inst-arg raw-arg kind callee inst-source)
+    (match-define (raw-inst-arg type-stx tbindings nominals aliases) raw-arg)
+    (cond
+      [(eq? kind 'Nat)
+       (substitute-nat-expr (normalize-nat-arg type-stx tbindings) rigid-types)]
+      [else
+       (define raw-type (normalize-inst-type type-stx tbindings nominals aliases))
+       (when (lin-expr? raw-type)
+         (raise-syntax-error 'pre-racket
+                             (format "~a: type parameter cannot be instantiated with Nat index ~s"
+                                     callee (lin-expr->datum raw-type))
+                             inst-source))
+       (substitute-type raw-type rigid-types)]))
+
+  (define (call-signature expr name source reachable? gamma [insts '()])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(void not)))
       (raise-syntax-error 'pre-racket
                           (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
@@ -366,29 +538,41 @@
                                       idx name (length rem))
                               inst-source))
         (match-define `(,param-name : ,kind) (list-ref rem idx))
-        (define inst-type (substitute-type raw-type rigid-types))
-        (cond
-          [(memq name '(ebox debox))
-           (unless (type-layout inst-type)
-             (raise-syntax-error 'pre-racket
-                                 (format "~a: expected an object with a static layout, got ~s"
-                                         name (type-datum inst-type))
-                                 inst-source))]
-          [(eq? kind 'Copy) (check-copy! name inst-type inst-source)]
-          [else
-           (unless (word-type? inst-type)
-             (raise-syntax-error 'pre-racket
-                                 (format "~a: type parameter requires a Word, got ~s"
-                                         name (type-datum inst-type))
-                                 inst-source))])
+        (define inst-val
+          (cond
+            [(eq? kind 'Nat)
+             (resolve-inst-arg raw-type 'Nat name inst-source)]
+            [else
+             (define inst-type (resolve-inst-arg raw-type kind name inst-source))
+             (cond
+               [(memq name '(ebox debox))
+                (unless (type-layout inst-type)
+                  (raise-syntax-error 'pre-racket
+                                      (format "~a: expected an object with a static layout, got ~s"
+                                              name (type-datum inst-type))
+                                      inst-source))]
+               [(eq? kind 'Copy) (check-copy! name inst-type inst-source)]
+               [else
+                (unless (word-type? inst-type)
+                  (raise-syntax-error 'pre-racket
+                                      (format "~a: type parameter requires a Word, got ~s"
+                                              name (type-datum inst-type))
+                                      inst-source))])
+             inst-type]))
         (values (append (take rem idx) (drop rem (add1 idx)))
-                (hash-set subs param-name inst-type))))
+                (hash-set subs param-name inst-val))))
     (define all-subs
       (for/fold ([subs explicit-subs]) ([binding (in-list remaining)])
         (match-define `(,param-name : ,kind) binding)
-        (define variable (unknown))
-        (set! instances (cons (list expr name source variable kind reachable?) instances))
-        (hash-set subs param-name variable)))
+        (cond
+          [(eq? kind 'Nat)
+           (define nu (fresh-nat-unknown! gamma reachable?))
+           (set! instances (cons (list expr name source nu 'Nat reachable?) instances))
+           (hash-set subs param-name (lin-var nu))]
+          [else
+           (define variable (unknown))
+           (set! instances (cons (list expr name source variable kind reachable?) instances))
+           (hash-set subs param-name variable)])))
     (substitute-type arrow all-subs))
 
   (define (check-stack-payload! callee payload source)
@@ -703,13 +887,19 @@
          (infer-box-ref expr args env source expected reachable? '() gamma)]
         [`(inst-call box-ref ,insts ,args)
          (infer-box-ref expr args env source expected reachable? insts gamma)]
+        [`(call ,name ,args)
+         #:when (memq name '(empty-vector drop-empty-vector vector-push vector-pop vector-swap vector-ref))
+         (infer-vector-op expr name args env source expected reachable? '() gamma)]
+        [`(inst-call ,name ,insts ,args)
+         #:when (memq name '(empty-vector drop-empty-vector vector-push vector-pop vector-swap vector-ref))
+         (infer-vector-op expr name args env source expected reachable? insts gamma)]
         [`(call ,name ,args) #:when (memq name '(put take swap peek))
          (infer-heap-op expr name args env source expected reachable? '() gamma)]
         [`(inst-call ,name ,insts ,args) #:when (memq name '(put take swap peek))
          (infer-heap-op expr name args env source expected reachable? insts gamma)]
         [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
-         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? call-insts)))
+         (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? gamma call-insts)))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'pre-racket
                                (format "~a: expected ~a argument(s), got ~a"
@@ -1061,7 +1251,7 @@
                             (format "inst-at: type parameter index ~a out of range for box-ref (~a remaining)"
                                     idx remaining-params)
                             inst-source))
-      (define inst-type (substitute-type raw-type rigid-types))
+      (define inst-type (resolve-inst-arg raw-type 'BoxRef 'box-ref inst-source))
       (check-box-ref-payload! inst-type inst-source)
       (unify! elem-var inst-type inst-source "box-ref inst-at")
       (set! remaining-params (sub1 remaining-params)))
@@ -1088,6 +1278,321 @@
        'dead]
       [else
        (unpack-channel-type (view-project resolved-elem))]))
+
+  (define (check-vector-payload! callee payload source)
+    (define type (resolve payload))
+    (when (contains-view? type)
+      (raise-syntax-error 'pre-racket
+                          (format "~a: cannot store View type ~s in a vector"
+                                  callee (type-datum type))
+                          source))
+    (unless (stack-type? type)
+      (raise-syntax-error 'pre-racket
+                          (format "~a: requires a stack-passable element type, got ~s"
+                                  callee (type-datum type))
+                          source)))
+
+  (define (check-vector-cap! callee elem-type cap-expr source)
+    (define type (resolve elem-type))
+    (check-vector-payload! callee type source)
+    (define cap-res (resolve-nat cap-expr))
+    (define cap-val (lin-constant? cap-res))
+    (unless (and cap-val (>= cap-val 0))
+      (raise-syntax-error 'pre-racket
+                          (format "~a: capacity must be a compile-time non-negative integer constant, got ~s"
+                                  callee (lin-expr->datum cap-res))
+                          source))
+    (define lay (type-layout type))
+    (unless lay
+      (raise-syntax-error 'pre-racket
+                          (format "~a: element type ~s has no static layout"
+                                  callee (type-datum type))
+                          source))
+    (define stride (layout-size lay))
+    (cond
+      [(> stride 0)
+       (define total-bytes (* cap-val stride))
+       (when (> total-bytes 65532)
+         (raise-syntax-error 'pre-racket
+                             (format "~a: static capacity ~a with element stride ~a bytes exceeds maximum 65532 bytes (~a bytes)"
+                                     callee cap-val stride total-bytes)
+                             source))
+       total-bytes]
+      [else
+       (when (> cap-val S32-MAX)
+         (raise-syntax-error 'pre-racket
+                             (format "~a: ZST capacity ~a exceeds maximum signed 32-bit cursor limit ~a"
+                                     callee cap-val S32-MAX)
+                             source))
+       0]))
+
+  (define (infer-vector-op expr name args env source expected reachable? [insts '()] [gamma '()])
+    (define (infer-single arg context [want #f] [arg-reachable? reachable?])
+      (match (infer arg env (and want (list want)) arg-reachable? gamma)
+        ['dead 'dead]
+        [(list type) type]
+        [types (raise-syntax-error 'pre-racket
+                                   (format "~a: expected 1 value, got ~a" context (length types))
+                                   (expression-source arg))]))
+    (define (channel-from-list ts)
+      (match ts
+        ['() '1]
+        [(list single) single]
+        [_ `(⊗ ,@ts)]))
+    (define elem-var (unknown))
+    (define param-specs
+      (if (memq name '(empty-vector drop-empty-vector))
+          (list (list 't 'Type) (list 'cap 'Nat))
+          (list (list 't 'Type) (list 'f 'Nat) (list 'e 'Nat))))
+    (define-values (remaining explicit-subs)
+      (for/fold ([rem param-specs] [subs (hasheq)]) ([inst (in-list insts)])
+        (match-define (list idx raw-type inst-source) inst)
+        (when (null? rem)
+          (raise-syntax-error 'pre-racket (format "inst-at: ~a has no remaining type parameters" name) inst-source))
+        (unless (< idx (length rem))
+          (raise-syntax-error 'pre-racket
+                              (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
+                                      idx name (length rem))
+                              inst-source))
+        (match-define (list pname pkind) (list-ref rem idx))
+        (define inst-val
+          (cond
+            [(eq? pkind 'Nat)
+             (resolve-inst-arg raw-type 'Nat name inst-source)]
+            [else
+             (define it (resolve-inst-arg raw-type pkind name inst-source))
+             (check-vector-payload! name it inst-source)
+             it]))
+        (values (append (take rem idx) (drop rem (add1 idx)))
+                (hash-set subs pname inst-val))))
+    (when (hash-has-key? explicit-subs 't)
+      (unify! elem-var (hash-ref explicit-subs 't) source (format "~a inst-at" name)))
+    (define (nat-param-or-fresh pname)
+      (if (hash-has-key? explicit-subs pname)
+          (hash-ref explicit-subs pname)
+          (lin-var (fresh-nat-unknown! gamma reachable?))))
+    (define (record-vec-elem!)
+      (set! instances (cons (list expr name source elem-var 'VectorElem reachable?) instances)))
+    (case name
+      [(empty-vector)
+       (unless (null? args)
+         (raise-syntax-error 'pre-racket (format "empty-vector: expected 0 argument(s), got ~a" (length args)) source))
+       (define cap-lin (nat-param-or-fresh 'cap))
+       (record-vec-elem!)
+       (set! vector-caps (cons (list expr name source elem-var cap-lin reachable?) vector-caps))
+       (list `(Vectorof ,elem-var ,(lin-const 0) ,cap-lin))]
+      [(drop-empty-vector)
+       (unless (= (length args) 1)
+         (raise-syntax-error 'pre-racket (format "drop-empty-vector: expected 1 argument(s), got ~a" (length args)) source))
+       (define cap-lin (nat-param-or-fresh 'cap))
+       (define handle-arg (car args))
+       (define handle-type (infer-single handle-arg "drop-empty-vector argument 1" #f reachable?))
+       (define handle-dead? (dead-expr? handle-arg))
+       (unless (eq? handle-type 'dead)
+         (match (walk-norm handle-type)
+           [`(Vectorof ,a-got ,f-got ,e-got)
+            (unify! elem-var a-got (expression-source handle-arg) "drop-empty-vector argument 1" gamma reachable?)
+            (unify-nat! (lin-const 0) f-got (expression-source handle-arg)
+                        "drop-empty-vector (vector must be empty, filled = 0)" gamma reachable?)
+            (unify-nat! cap-lin e-got (expression-source handle-arg) "drop-empty-vector argument 1" gamma reachable?)]
+           [other
+            (raise-syntax-error 'pre-racket
+                                (format "drop-empty-vector argument 1: expected (Vectorof ~s 0 ~s), got ~s"
+                                        (type-datum (resolve elem-var)) (lin-expr->datum (resolve-nat cap-lin))
+                                        (type-datum (resolve other)))
+                                (expression-source handle-arg))]))
+       (record-vec-elem!)
+       (set! vector-caps (cons (list expr name source elem-var cap-lin reachable?) vector-caps))
+       (if handle-dead?
+           (begin (hash-set! dead expr #t) 'dead)
+           '())]
+      [(vector-push vector-swap)
+       (when (< (length args) 2)
+         (raise-syntax-error 'pre-racket (format "~a: expected at least 2 arguments, got ~a" name (length args)) source))
+       (define f-param (nat-param-or-fresh 'f))
+       (define e-param (nat-param-or-fresh 'e))
+       (define expected-elem
+         (match expected
+           [(cons `(Vectorof ,t ,_ ,_) _) (resolve t)]
+           [_ #f]))
+       (define handle-arg (car args))
+       (define idx-arg (cadr args))
+       (define payload-args (cddr args))
+       (define handle-type (infer-single handle-arg (format "~a argument 1" name) #f reachable?))
+       (define handle-dead? (dead-expr? handle-arg))
+       (define-values (f-actual e-actual e-next)
+         (if (eq? handle-type 'dead)
+             (values f-param e-param e-param)
+             (match (walk-norm handle-type)
+               [`(Vectorof ,a-got ,f-got ,e-got)
+                (unify! elem-var a-got (expression-source handle-arg) (format "~a argument 1" name) gamma reachable?)
+                (unify-nat! f-param f-got (expression-source handle-arg) (format "~a argument 1" name) gamma reachable?)
+                (define e-got* (resolve-nat e-got))
+                (cond
+                  [(eq? name 'vector-push)
+                   (when (and reachable? (not handle-dead?))
+                     (unless (eq? (refine-prove gamma (pred-cmp '>= e-got* (lin-const 1))) 'proved)
+                       (raise-syntax-error 'pre-racket
+                                           (format "vector-push: cannot prove remaining capacity (empty >= 1) for ~s"
+                                                   (type-datum (resolve handle-type)))
+                                           source)))
+                   (define e-dec (lin-sub e-got* (lin-const 1)))
+                   (unify-nat! e-param e-dec (expression-source handle-arg) "vector-push argument 1" gamma reachable?)
+                   (values (resolve-nat f-got) e-got* e-dec)]
+                  [else
+                   (unify-nat! e-param e-got* (expression-source handle-arg) "vector-swap argument 1" gamma reachable?)
+                   (values (resolve-nat f-got) e-got* e-got*)])]
+               [other
+                (raise-syntax-error 'pre-racket
+                                    (format "~a argument 1: expected a Vectorof, got ~s"
+                                            name (type-datum (resolve other)))
+                                    (expression-source handle-arg))])))
+       (define resolved-elem (resolve elem-var))
+       (when (and (not handle-dead?) (not (unknown? resolved-elem)))
+         (check-vector-payload! name resolved-elem source))
+       (define idx-want
+         (if (eq? name 'vector-push)
+             `(Refine k (= ,(refine-self) ,(refine-idx f-actual)))
+             `(Refine i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual))))))
+       (define idx-live? (and reachable? (not handle-dead?)))
+       (define idx-type (infer-single idx-arg (format "~a argument 2" name) idx-want idx-live?))
+       (unless (eq? idx-type 'dead)
+         (check-subtype! idx-want idx-type idx-arg gamma idx-live? (expression-source idx-arg)
+                         (format "~a argument 2" name)))
+       (define idx-dead? (or handle-dead? (dead-expr? idx-arg)))
+       (define any-dead?
+         (cond
+           [(not (unknown? resolved-elem))
+            (define want-payloads (unpack-channel-type resolved-elem))
+            (unless (= (length payload-args) (length want-payloads))
+              (raise-syntax-error 'pre-racket
+                                  (format "~a: expected ~a argument(s), got ~a"
+                                          name (+ 2 (length want-payloads)) (length args))
+                                  source))
+            (define expected-payloads
+              (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem)
+                   (unpack-channel-type expected-elem)))
+            (define hint-payloads (combine-expected want-payloads expected-payloads))
+            (for/fold ([d idx-dead?]) ([arg (in-list payload-args)]
+                                       [want (in-list want-payloads)]
+                                       [hint (in-list hint-payloads)]
+                                       [index (in-naturals 3)])
+              (define context (format "~a argument ~a" name index))
+              (define arg-live? (and reachable? (not d)))
+              (define got (infer-single arg context hint arg-live?))
+              (unless (eq? got 'dead)
+                (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
+              (or d (dead-expr? arg)))]
+           [else
+            (define-values (got-rev dead?)
+              (for/fold ([acc '()] [d idx-dead?]) ([arg (in-list payload-args)] [index (in-naturals 3)])
+                (define context (format "~a argument ~a" name index))
+                (define arg-live? (and reachable? (not d)))
+                (define got (infer-single arg context #f arg-live?))
+                (values (cons got acc) (or d (dead-expr? arg)))))
+            (unless (memq 'dead got-rev)
+              (define inferred (channel-from-list (reverse got-rev)))
+              (unify! elem-var inferred
+                      (if (pair? payload-args) (expression-source (car payload-args)) source)
+                      (format "~a argument 3" name)))
+            dead?]))
+       (record-vec-elem!)
+       (cond
+         [any-dead?
+          (hash-set! dead expr #t)
+          'dead]
+         [(eq? name 'vector-push)
+          (list `(Vectorof ,elem-var ,(lin-add (resolve-nat f-actual) (lin-const 1)) ,(resolve-nat e-next)))]
+         [else
+          (cons `(Vectorof ,elem-var ,(resolve-nat f-actual) ,(resolve-nat e-actual))
+                (unpack-channel-type (resolve elem-var)))])]
+      [(vector-pop)
+       (unless (= (length args) 2)
+         (raise-syntax-error 'pre-racket (format "vector-pop: expected 2 argument(s), got ~a" (length args)) source))
+       (define f-param (nat-param-or-fresh 'f))
+       (define e-param (nat-param-or-fresh 'e))
+       (define handle-arg (car args))
+       (define idx-arg (cadr args))
+       (define handle-type (infer-single handle-arg "vector-pop argument 1" #f reachable?))
+       (define handle-dead? (dead-expr? handle-arg))
+       (define-values (f-actual f-next e-actual)
+         (if (eq? handle-type 'dead)
+             (values (lin-add f-param (lin-const 1)) f-param e-param)
+             (match (walk-norm handle-type)
+               [`(Vectorof ,a-got ,f-got ,e-got)
+                (unify! elem-var a-got (expression-source handle-arg) "vector-pop argument 1" gamma reachable?)
+                (unify-nat! e-param e-got (expression-source handle-arg) "vector-pop argument 1" gamma reachable?)
+                (define f-got* (resolve-nat f-got))
+                (when (and reachable? (not handle-dead?))
+                  (unless (eq? (refine-prove gamma (pred-cmp '>= f-got* (lin-const 1))) 'proved)
+                    (raise-syntax-error 'pre-racket
+                                        (format "vector-pop: cannot prove vector is non-empty (filled >= 1) for ~s"
+                                                (type-datum (resolve handle-type)))
+                                        source)))
+                (define f-dec (lin-sub f-got* (lin-const 1)))
+                (unify-nat! f-param f-dec (expression-source handle-arg) "vector-pop argument 1" gamma reachable?)
+                (values f-got* f-dec (resolve-nat e-got))]
+               [other
+                (raise-syntax-error 'pre-racket
+                                    (format "vector-pop argument 1: expected a Vectorof, got ~s"
+                                            (type-datum (resolve other)))
+                                    (expression-source handle-arg))])))
+       (define resolved-elem (resolve elem-var))
+       (when (and (not handle-dead?) (not (unknown? resolved-elem)))
+         (check-vector-payload! 'vector-pop resolved-elem source))
+       (define idx-want `(Refine k (= ,(refine-self) ,(refine-idx f-actual))))
+       (define idx-live? (and reachable? (not handle-dead?)))
+       (define idx-type (infer-single idx-arg "vector-pop argument 2" idx-want idx-live?))
+       (unless (eq? idx-type 'dead)
+         (check-subtype! idx-want idx-type idx-arg gamma idx-live? (expression-source idx-arg) "vector-pop argument 2"))
+       (define any-dead? (or handle-dead? (dead-expr? idx-arg)))
+       (record-vec-elem!)
+       (cond
+         [any-dead?
+          (hash-set! dead expr #t)
+          'dead]
+         [else
+          (cons `(Vectorof ,elem-var ,(resolve-nat f-next) ,(lin-add (resolve-nat e-actual) (lin-const 1)))
+                (unpack-channel-type (resolve elem-var)))])]
+      [(vector-ref)
+       (unless (= (length args) 2)
+         (raise-syntax-error 'pre-racket (format "vector-ref: expected 2 argument(s), got ~a" (length args)) source))
+       (define f-param (nat-param-or-fresh 'f))
+       (define e-param (nat-param-or-fresh 'e))
+       (define handle-arg (car args))
+       (define idx-arg (cadr args))
+       (define handle-type (infer-single handle-arg "vector-ref argument 1" #f reachable?))
+       (define handle-dead? (dead-expr? handle-arg))
+       (define f-actual
+         (if (eq? handle-type 'dead)
+             f-param
+             (match (walk-norm handle-type)
+               [`(View (Vectorof ,a-got ,f-got ,e-got))
+                (unify! elem-var a-got (expression-source handle-arg) "vector-ref argument 1" gamma reachable?)
+                (unify-nat! f-param f-got (expression-source handle-arg) "vector-ref argument 1" gamma reachable?)
+                (unify-nat! e-param e-got (expression-source handle-arg) "vector-ref argument 1" gamma reachable?)
+                (resolve-nat f-got)]
+               [other
+                (raise-syntax-error 'pre-racket
+                                    (format "vector-ref argument 1: expected (View (Vectorof ...)), got ~s"
+                                            (type-datum (resolve other)))
+                                    (expression-source handle-arg))])))
+       (define resolved-elem (resolve elem-var))
+       (when (and (not handle-dead?) (not (unknown? resolved-elem)))
+         (check-vector-payload! 'vector-ref resolved-elem source))
+       (define idx-want `(Refine i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual)))))
+       (define idx-live? (and reachable? (not handle-dead?)))
+       (define idx-type (infer-single idx-arg "vector-ref argument 2" idx-want idx-live?))
+       (unless (eq? idx-type 'dead)
+         (check-subtype! idx-want idx-type idx-arg gamma idx-live? (expression-source idx-arg) "vector-ref argument 2"))
+       (define any-dead? (or handle-dead? (dead-expr? idx-arg)))
+       (record-vec-elem!)
+       (cond
+         [any-dead?
+          (hash-set! dead expr #t)
+          'dead]
+         [else
+          (unpack-channel-type (view-project (resolve elem-var)))])]))
 
   (define (infer-heap-op expr name args env source expected reachable? [insts '()] [gamma '()])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(swap peek)))
@@ -1117,7 +1622,7 @@
                             (format "inst-at: type parameter index ~a out of range for ~a (~a remaining)"
                                     idx name remaining-params)
                             inst-source))
-      (define inst-type (substitute-type raw-type rigid-types))
+      (define inst-type (resolve-inst-arg raw-type (if (eq? name 'peek) 'Peek 'Stack) name inst-source))
       (if (eq? name 'peek)
           (check-peek-payload! inst-type inst-source)
           (check-stack-payload! name inst-type inst-source))
@@ -1259,7 +1764,13 @@
   (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
                 (values param type)))
-  (define init-gamma (gamma-add-binders '() params inputs))
+  (define nat-gamma
+    (for/fold ([g '()]) ([binding (in-list type-bindings)])
+      (match-define `(,bname : ,kind) binding)
+      (if (eq? kind 'Nat)
+          (cons (pred-cmp '>= (lin-var (rigid bname 'Nat)) (lin-const 0)) g)
+          g)))
+  (define init-gamma (gamma-add-binders nat-gamma params inputs))
   (define body-types (infer body env outputs #t init-gamma))
   (unless (dead-expr? body)
     (check-subtype-results! outputs body-types body init-gamma #t (expression-source body) (format "~a return" name)))
@@ -1281,6 +1792,8 @@
           (match (expression-form expr)
             [(or `(call ebox ()) `(inst-call ebox ,_ ()))
              "ebox: cannot infer the element type and its static layout; use (ann (ebox) (EBox T))"]
+            [(or `(call empty-vector ()) `(inst-call empty-vector ,_ ()))
+             "empty-vector: cannot infer the element type and capacity; use (ann (empty-vector) (Empty-Vectorof A cap))"]
             [(or `(call ,name ,_) `(inst-call ,name ,_ ,_)) (format "~a: cannot infer the result type" name)]
             [_ "cannot infer the expression type"]))
         (raise-syntax-error 'pre-racket message (expression-source expr)))
@@ -1295,28 +1808,54 @@
           (raise-syntax-error 'pre-racket
                               (format "view: result type cannot contain View, got ~s" (type-datum rt))
                               view-source)))))
+  ;; Validate static capacity bounds on empty-vector and drop-empty-vector after unification,
+  ;; and record the verified total byte size for lowering.
+  (for ([vc (in-list (reverse vector-caps))])
+    (match-define (list call-expr callee cap-source elem-var cap-expr cap-reachable?) vc)
+    (when (and cap-reachable? (not (dead-expr? call-expr)))
+      (define total-bytes (check-vector-cap! callee elem-var cap-expr cap-source))
+      (hash-set! vector-sizes call-expr total-bytes)))
   ;; A variable can be inferred through a handle without ever appearing by value.
   ;; Check the original instantiations after unification has resolved their links.
   (for ([instance (in-list (reverse instances))])
     (match-define (list call-expr callee source variable kind inst-reachable?) instance)
-    (define type (resolve variable))
-    (unless (and (or (not inst-reachable?) (dead-expr? call-expr))
-                 (unknown? type))
-      (cond
-        [(eq? kind 'Stack) (check-stack-payload! callee variable source)]
-        [(eq? kind 'BoxRef) (check-box-ref-payload! type source)]
-        [(eq? kind 'Peek) (check-peek-payload! type source)]
+    (cond
+      [(eq? kind 'Nat)
+       (define resolved-nat (resolve-nat (lin-var variable)))
+       (when (and inst-reachable? (not (dead-expr? call-expr)))
+         (when (nat-unresolved? resolved-nat)
+           (raise-syntax-error 'pre-racket
+                               (format "~a: cannot infer Nat index parameter; use inst-at or a type annotation" callee)
+                               source))
+         (define origin (hash-ref nat-origins variable #f))
+         (define intro-gamma (and origin (car origin)))
+         (unless (or (lin-syntactically-nonneg? resolved-nat)
+                     (and intro-gamma
+                          (eq? (refine-prove intro-gamma (pred-cmp '>= resolved-nat (lin-const 0))) 'proved)))
+           (raise-syntax-error 'pre-racket
+                               (format "~a: inferred Nat index ~s cannot be proved non-negative at its call site"
+                                       callee (lin-expr->datum resolved-nat))
+                               source)))]
+      [else
+       (define type (resolve variable))
+       (unless (and (or (not inst-reachable?) (dead-expr? call-expr))
+                    (unknown? type))
+         (cond
+           [(eq? kind 'VectorElem) (check-vector-payload! callee type source)]
+           [(eq? kind 'Stack) (check-stack-payload! callee variable source)]
+           [(eq? kind 'BoxRef) (check-box-ref-payload! type source)]
+           [(eq? kind 'Peek) (check-peek-payload! type source)]
         ;; Allocation and release quantify over objects with a static layout.
         [(memq callee '(ebox debox))
          (unless (type-layout type)
            (raise-syntax-error 'pre-racket (format "~a: expected an object with a static layout, got ~s"
                                             callee (type-datum type)) source))]
         [(eq? kind 'Copy) (check-copy! callee type source)]
-        [else
-         (unless (word-type? type)
-           (raise-syntax-error 'pre-racket
-                               (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
-                               source))])))
+           [else
+            (unless (word-type? type)
+              (raise-syntax-error 'pre-racket
+                                  (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
+                                  source))]))]))
   inputs)
 
 (define (check-linearity def inputs results resolved-matches)

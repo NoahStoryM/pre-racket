@@ -12,11 +12,13 @@
          (struct-out binding)
          (struct-out variant-arm)
          (struct-out struct-pattern)
+         (struct-out raw-inst-arg)
          pattern-binders
          (struct-out expression))
 
 (struct definition (name params scheme body source) #:transparent)
 (struct binding (name source) #:transparent)
+(struct raw-inst-arg (stx type-bindings nominals aliases) #:transparent)
 (struct expression (form source) #:transparent)
 
 (struct program (definitions operations) #:transparent)
@@ -106,7 +108,7 @@
      (define idx (syntax-e k-stx))
      (unless (exact-nonnegative-integer? idx)
        (raise-syntax-error 'pre-racket "inst-at requires a non-negative integer literal index" k-stx))
-     (define inst-type (normalize-inst-type type-stx type-bindings nominals aliases))
+     (define raw-arg (raw-inst-arg type-stx type-bindings nominals aliases))
      (define-values (callee prev-insts)
        (cond
          [(identifier? inner)
@@ -118,7 +120,7 @@
           (parse-inst-head inner type-bindings nominals aliases)]
          [else
           (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" head-stx)]))
-     (values callee (append prev-insts (list (list idx inst-type head-stx))))]
+     (values callee (append prev-insts (list (list idx raw-arg head-stx))))]
     [_ (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" head-stx)]))
 
 (define (parse-expression source scope type-bindings nominals aliases)

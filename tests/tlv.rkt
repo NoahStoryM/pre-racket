@@ -16,6 +16,7 @@
          tlv-expected-consuming
          tlv-expected-box-all
          tlv-box-program
+         tlv-vector-program
          asymmetric-fusion-diff-program)
 
 ;; Astra's 5 required test vectors: (list name bytes expected-triple)
@@ -319,6 +320,75 @@
                             [(quad x y z w) (i32+ (i32+ x y) (i32+ z w))])])
                (i32+ again (i32+ (i32+ a b2) (i32+ c d))))]))))))
 
+
+(define (build-vec-test-body bytes)
+  (define n (length bytes))
+  (define push-bindings
+    (for/list ([b (in-list bytes)] [i (in-naturals)])
+      (define prev (string->symbol (format "v~a" i)))
+      (define next (string->symbol (format "v~a" (add1 i))))
+      `[,next (vector-push ,prev ,i ,b)]))
+  (define full-var (string->symbol (format "v~a" n)))
+  (define pop-bindings
+    (for/list ([k (in-range n 0 -1)])
+      (define prev (if (= k n) full-var (string->symbol (format "d~a" k))))
+      (define next (string->symbol (format "d~a" (sub1 k))))
+      (define elem (string->symbol (format "_e~a" k)))
+      `[(,next ,elem) (vector-pop ,prev ,k)]))
+  (define empty-var (if (zero? n) full-var 'd0))
+  `(let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 ,n))]
+          ,@push-bindings)
+     (let-values ([(st recs total) (view (,full-var) (decode-vec-records ,full-var 0 ,n 0 0))])
+       ,(if (null? pop-bindings)
+            `(begin (drop-empty-vector ,empty-var) (values st recs total))
+            `(let*-values (,@pop-bindings)
+               (drop-empty-vector ,empty-var)
+               (values st recs total))))))
+
+(define tlv-vector-program
+  `((: decode-vec-payload
+       (∀ ([n : Nat] [e : Nat])
+          (→ (View (Vectorof i32 n e))
+             (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
+             (Refine [len : i32] (= len n))
+             (Refine [rem : i32] (>= rem 0))
+             i32 i32 i32
+             (Values i32 i32 i32))))
+    (define (decode-vec-payload buf pos len rem acc recs total)
+      (if (i32= rem 0)
+          (decode-vec-records buf pos len (i32+ recs 1) (i32+ total acc))
+          (if (s32< pos len)
+              (let ([b (vector-ref buf pos)])
+                (decode-vec-payload buf (i32+ pos 1) len (i32- rem 1) (i32+ acc b) recs total))
+              (values 1 recs total))))
+
+    (: decode-vec-records
+       (∀ ([n : Nat] [e : Nat])
+          (→ (View (Vectorof i32 n e))
+             (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
+             (Refine [len : i32] (= len n))
+             i32 i32
+             (Values i32 i32 i32))))
+    (define (decode-vec-records buf pos len recs total)
+      (if (i32= pos len)
+          (values 0 recs total)
+          (let ([len-pos (i32+ pos 1)])
+            (if (s32< len-pos len)
+                (let* ([rec-len (vector-ref buf len-pos)]
+                       [payload-pos (i32+ len-pos 1)])
+                  (if (s32< rec-len 0)
+                      (values 1 recs total)
+                      (decode-vec-payload buf payload-pos len rec-len 0 recs total)))
+                (values 1 recs total)))))
+
+    ,@(append-map
+       (λ (vec)
+         (define name (first vec))
+         (define bytes (second vec))
+         `((: ,name (→ (Values i32 i32 i32)))
+           (define (,name) ,(build-vec-test-body bytes))))
+       tlv-vectors)))
+
 (module+ test
   (require racket/file
            racket/match
@@ -403,6 +473,14 @@
     (check-equal? (normalize-export-results (eval-pre-racket-exports box-checked))
                   expected-box))
 
+  (test-case "Vector-backed TLV decoder (Vectorof + View + Refine) matches Astra's 5 vectors with zero leaks"
+    (define vec-checked (compile-datums-checked tlv-vector-program))
+    (define expected-vec
+      (for/list ([p (in-list tlv-expected-consuming)])
+        (cons (car p) (eval-ok (cdr p)))))
+    (check-equal? (normalize-export-results (eval-pre-racket-exports vec-checked))
+                  expected-vec))
+
   (test-case "Two structurally identical nominal ADTs remain statically distinct under fusion"
     (check-exn
      #rx"expected"
@@ -428,6 +506,7 @@
   (when (and wat2wasm wasm-interp)
     (for ([fixture (in-list
                     (list (cons "tlv-box-program" (compile-datums-checked tlv-box-program))
+                          (cons "tlv-vector-program" (compile-datums-checked tlv-vector-program))
                           (cons "asymmetric-fusion-diff-program"
                                 (compile-datums-checked asymmetric-fusion-diff-program))))])
       (match-define (cons label checked) fixture)

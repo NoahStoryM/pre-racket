@@ -3,10 +3,15 @@
 (require racket/list
          racket/match
          racket/set
-         (only-in "types.rkt" refine-self? refine-var? refine-var-key))
+         (only-in "types.rkt"
+                  lin-expr lin-expr? lin-expr-const lin-expr-terms
+                  lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant? lin-subst lin-eval
+                  rigid? rigid-kind nat-unknown?
+                  refine-self? refine-var? refine-var-key refine-nat? refine-nat-name refine-idx? refine-idx-expr))
 
 (provide S32-MIN S32-MAX s32-decode
-         (struct-out lin-expr)
+         (struct-out nat-var)
+         lin-expr lin-expr? lin-expr-const lin-expr-terms
          lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant?
          pred-true pred-false pred-le pred-and pred-or pred-not pred-cmp pred-eq
          ast-pred->solver-pred
@@ -20,56 +25,16 @@
       (- n (expt 2 32))
       n))
 
-;; Affine linear expression over exact integers: const + sum_{v in terms} terms[v] * v
-;; Invariant: all values in terms are non-zero exact integers.
-(struct lin-expr (const terms) #:transparent)
+;; Explicit Nat-sorted solver variable wrapper (in addition to rigid 'Nat and var-sorts map).
+(struct nat-var (name) #:transparent)
 
-(define (lin-const k)
-  (lin-expr k (hash)))
-
-(define (lin-var v)
-  (lin-expr 0 (hash v 1)))
-
-(define (lin-constant? e)
-  (and (hash-empty? (lin-expr-terms e))
-       (lin-expr-const e)))
-
-(define (lin-add e1 e2)
-  (define c (+ (lin-expr-const e1) (lin-expr-const e2)))
-  (define t
-    (for/fold ([acc (lin-expr-terms e1)]) ([(v k) (in-hash (lin-expr-terms e2))])
-      (define next (+ (hash-ref acc v 0) k))
-      (if (zero? next)
-          (hash-remove acc v)
-          (hash-set acc v next))))
-  (lin-expr c t))
-
-(define (lin-neg e)
-  (lin-expr (- (lin-expr-const e))
-            (for/hash ([(v k) (in-hash (lin-expr-terms e))])
-              (values v (- k)))))
-
-(define (lin-sub e1 e2)
-  (lin-add e1 (lin-neg e2)))
-
-(define (lin-scale k e)
-  (if (zero? k)
-      (lin-const 0)
-      (lin-expr (* k (lin-expr-const e))
-                (for/hash ([(v coeff) (in-hash (lin-expr-terms e))])
-                  (values v (* k coeff))))))
-
-(define (lin-subst e var replacement)
-  (define coeff (hash-ref (lin-expr-terms e) var #f))
-  (if coeff
-      (lin-add (lin-expr (lin-expr-const e) (hash-remove (lin-expr-terms e) var))
-               (lin-scale coeff replacement))
-      e))
-
-(define (lin-eval e valuation)
-  (+ (lin-expr-const e)
-     (for/sum ([(v k) (in-hash (lin-expr-terms e))])
-       (* k (hash-ref valuation v 0)))))
+(define (var-sort v var-sorts)
+  (cond
+    [(and var-sorts (hash-has-key? var-sorts v)) (hash-ref var-sorts v)]
+    [(nat-var? v) 'nat]
+    [(nat-unknown? v) 'nat]
+    [(and (rigid? v) (eq? (rigid-kind v) 'Nat)) 'nat]
+    [else 's32]))
 
 ;; --- NNF Solver Predicates ---
 ;; Values:
@@ -142,13 +107,16 @@
 
 ;; Convert a normalized Refine predicate AST into a solver predicate,
 ;; substituting self-binder with self-lin (a lin-expr).
-(define (ast-pred->solver-pred ast self-binder self-lin)
+(define (ast-pred->solver-pred ast self-binder self-lin [resolve-idx values])
   (define (conv-term t)
     (match t
       [(? exact-integer? n) (lin-const n)]
       [(? refine-self?) self-lin]
       [(? symbol? s) #:when (and self-binder (eq? s self-binder)) self-lin]
       [(? refine-var? rv) (lin-var (refine-var-key rv))]
+      [(? refine-nat? rn) (lin-var (nat-var (refine-nat-name rn)))]
+      [(? refine-idx? ri) (resolve-idx (refine-idx-expr ri))]
+      [(? lin-expr? le) (resolve-idx le)]
       [`(+ ,e1 ,e2) (lin-add (conv-term e1) (conv-term e2))]
       [`(- ,e) (lin-neg (conv-term e))]
       [`(- ,e1 ,e2) (lin-sub (conv-term e1) (conv-term e2))]
@@ -172,9 +140,22 @@
        (pred-cmp op (conv-term e1) (conv-term e2))]
       [_ (error 'ast-pred->solver-pred "unexpected predicate form: ~s" p)])))
 
-;; --- Conjunction Solver (Intervals + Difference Constraints + Equality Substitution) ---
+;; --- Mixed-Sort Conjunction Solver (Intervals + Difference Constraints + Equality Substitution) ---
+;; Variable sorts:
+;;   's32 : bounded [S32-MIN, S32-MAX]
+;;   'nat : bounded [0, +∞) (unbounded above; hi = #f)
 
 (define MAX-DNF-BRANCHES 64)
+(define MAX-SUBST-STEPS 128)
+
+(define (hi-min a b)
+  (cond
+    [(not a) b]
+    [(not b) a]
+    [else (min a b)]))
+
+(define (lo>hi? l h)
+  (and h (> l h)))
 
 ;; Collect all variables occurring in a list of lin-exprs.
 (define (collect-vars exprs)
@@ -204,22 +185,25 @@
 
 ;; Check a single conjunction of (le expr) constraints.
 ;; Returns 'unsat | 'sat | 'unknown.
-(define (check-conjunction orig-exprs)
+(define (check-conjunction orig-exprs var-sorts)
   (define all-orig-vars (collect-vars orig-exprs))
-  ;; Step 1: Equality substitution loop (preserving s32 range bounds of substituted variables).
-  (define-values (exprs subst-history)
+  ;; Step 1: Equality substitution loop (sort-aware range preservation!).
+  (define-values (exprs subst-history subst-exhausted?)
     (let loop ([es orig-exprs] [hist '()] [steps 0])
-      (if (>= steps 128)
-          (values es hist)
+      (if (>= steps MAX-SUBST-STEPS)
+          (values es hist #t)
           (let-values ([(v rhs) (find-unit-equality es)])
             (if (not v)
-                (values es hist)
+                (values es hist #f)
                 (let* ([es1 (map (λ (e) (lin-subst e v rhs)) es)]
-                       ;; Preserve S32-MIN <= v <= S32-MAX as S32-MIN <= rhs <= S32-MAX:
-                       ;;   rhs - S32-MAX <= 0  and  S32-MIN - rhs <= 0
-                       [ub (lin-sub rhs (lin-const S32-MAX))]
-                       [lb (lin-sub (lin-const S32-MIN) rhs)]
-                       [es2 (cons ub (cons lb es1))])
+                       [es2
+                        (if (eq? (var-sort v var-sorts) 'nat)
+                            ;; 'nat variable: preserve ONLY 0 <= rhs (i.e. -rhs <= 0), NEVER an upper bound!
+                            (cons (lin-neg rhs) es1)
+                            ;; 's32 variable: preserve S32-MIN <= rhs <= S32-MAX:
+                            (let ([ub (lin-sub rhs (lin-const S32-MAX))]
+                                  [lb (lin-sub (lin-const S32-MIN) rhs)])
+                              (cons ub (cons lb es1))))])
                   (loop es2 (cons (cons v rhs) hist) (add1 steps))))))))
 
   ;; Step 2: Classify constraints into constants, 1-var intervals, 2-var diffs, and general.
@@ -227,8 +211,13 @@
   (define lo (make-hash))
   (define hi (make-hash))
   (for ([v (in-set rem-vars)])
-    (hash-set! lo v S32-MIN)
-    (hash-set! hi v S32-MAX))
+    (if (eq? (var-sort v var-sorts) 'nat)
+        (begin
+          (hash-set! lo v 0)
+          (hash-set! hi v #f))
+        (begin
+          (hash-set! lo v S32-MIN)
+          (hash-set! hi v S32-MAX))))
 
   (define diff-edges '())
   (define general-exprs '())
@@ -249,16 +238,16 @@
          [(> a 0)
           ;; a*v + c <= 0  =>  v <= floor(-c / a)
           (define ub (floor (/ (- c) a)))
-          (define new-hi (min (hash-ref hi v S32-MAX) ub))
+          (define new-hi (hi-min (hash-ref hi v #f) ub))
           (hash-set! hi v new-hi)
-          (when (> (hash-ref lo v S32-MIN) new-hi)
+          (when (lo>hi? (hash-ref lo v) new-hi)
             (set! unsat? #t))]
          [else
           ;; a*v + c <= 0 with a < 0  =>  (-a)*v >= c  =>  v >= ceiling(c / (-a))
           (define lb (ceiling (/ c (- a))))
-          (define new-lo (max (hash-ref lo v S32-MIN) lb))
+          (define new-lo (max (hash-ref lo v) lb))
           (hash-set! lo v new-lo)
-          (when (> new-lo (hash-ref hi v S32-MAX))
+          (when (lo>hi? new-lo (hash-ref hi v #f))
             (set! unsat? #t))])]
       [(= n 2)
        (define entries (hash->list terms))
@@ -279,26 +268,26 @@
   (cond
     [unsat? 'unsat]
     [else
-     ;; Step 3: Interval evaluation check on general constraints (sound UNSAT check).
+     ;; Step 3: Interval evaluation check on general constraints (sound UNSAT check, sort-aware for hi = #f).
      (define remaining-general
        (for/fold ([acc '()]) ([e (in-list general-exprs)] #:break unsat?)
          (define min-v
-           (+ (lin-expr-const e)
-              (for/sum ([(v a) (in-hash (lin-expr-terms e))])
-                (if (> a 0)
-                    (* a (hash-ref lo v S32-MIN))
-                    (* a (hash-ref hi v S32-MAX))))))
+           (for/fold ([sum (lin-expr-const e)]) ([(v a) (in-hash (lin-expr-terms e))] #:break (not sum))
+             (if (> a 0)
+                 (+ sum (* a (hash-ref lo v)))
+                 (let ([vh (hash-ref hi v #f)])
+                   (and vh (+ sum (* a vh)))))))
          (define max-v
-           (+ (lin-expr-const e)
-              (for/sum ([(v a) (in-hash (lin-expr-terms e))])
-                (if (> a 0)
-                    (* a (hash-ref hi v S32-MAX))
-                    (* a (hash-ref lo v S32-MIN))))))
+           (for/fold ([sum (lin-expr-const e)]) ([(v a) (in-hash (lin-expr-terms e))] #:break (not sum))
+             (if (> a 0)
+                 (let ([vh (hash-ref hi v #f)])
+                   (and vh (+ sum (* a vh))))
+                 (+ sum (* a (hash-ref lo v))))))
          (cond
-           [(> min-v 0)
+           [(and min-v (> min-v 0))
             (set! unsat? #t)
             acc]
-           [(<= max-v 0)
+           [(and max-v (<= max-v 0))
             acc]
            [else
             (cons e acc)])))
@@ -306,14 +295,16 @@
        [unsat? 'unsat]
        [else
         ;; Step 4: Bellman-Ford on difference graph (interval bounds + diff-edges).
+        ;; For 'nat variables with hi = #f, emit ONLY the lower-bound edge (ZERO - v <= -v-lo).
         (define ZERO (gensym 'ZERO))
         (define all-edges
           (for/fold ([es diff-edges]) ([v (in-set rem-vars)])
-            (define v-lo (hash-ref lo v S32-MIN))
-            (define v-hi (hash-ref hi v S32-MAX))
-            ;; v - ZERO <= v-hi  and  ZERO - v <= -v-lo
-            (cons (list v ZERO v-hi)
-                  (cons (list ZERO v (- v-lo)) es))))
+            (define v-lo (hash-ref lo v))
+            (define v-hi (hash-ref hi v #f))
+            (define with-lb (cons (list ZERO v (- v-lo)) es))
+            (if v-hi
+                (cons (list v ZERO v-hi) with-lb)
+                with-lb)))
         (define dist (make-hash))
         (hash-set! dist ZERO 0)
         (for ([v (in-set rem-vars)])
@@ -344,11 +335,14 @@
            (define valid-model?
              (and (for/and ([v (in-set all-orig-vars)])
                     (define val (hash-ref full-val v 0))
-                    (<= S32-MIN val S32-MAX))
+                    (if (eq? (var-sort v var-sorts) 'nat)
+                        (>= val 0)
+                        (<= S32-MIN val S32-MAX)))
                   (for/and ([e (in-list orig-exprs)])
                     (<= (lin-eval e full-val) 0))))
            (cond
              [valid-model? 'sat]
+             [subst-exhausted? 'unknown]
              [(null? remaining-general) 'unknown]
              [else 'unknown])])])]))
 
@@ -379,7 +373,7 @@
 
 ;; Prove gamma ⊢ goal by checking unsatisfiability of (gamma ∧ ¬goal).
 ;; Returns strictly one of: 'proved | 'refuted | 'unknown.
-(define (refine-prove gamma-facts goal)
+(define (refine-prove gamma-facts goal [var-sorts #f])
   (define combined (apply pred-and (pred-not goal) gamma-facts))
   (define branches (expand-dnf combined))
   (cond
@@ -390,7 +384,7 @@
        (match rem
          ['() (if saw-unknown? 'unknown 'proved)]
          [(cons b rest)
-          (case (check-conjunction b)
+          (case (check-conjunction b var-sorts)
             [(unsat) (loop rest saw-unknown?)]
             [(sat) 'refuted]
             [(unknown) (loop rest #t)])]))]))
