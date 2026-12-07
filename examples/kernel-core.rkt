@@ -36,6 +36,6 @@
               [(0 (pair-box l r))
                (let-values ([(eb1 v1) (take l)])
                  (let-values ([(eb2 v2) (take r)])
-                   (let-values ([() (debox eb1)])
-                     (let-values ([() (debox eb2)])
+                   (let-values ([(_) (debox eb1)])
+                     (let-values ([(_) (debox eb2)])
                        (values doubled s-lt u-lt (i32+ v1 v2))))))])))))))

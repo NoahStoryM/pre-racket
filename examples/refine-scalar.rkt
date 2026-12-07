@@ -48,25 +48,25 @@
 (: parse-ascii (→ i32 (⊕ Void ASCII)))
 (define (parse-ascii x)
   (if (or (s32< x 0) (s32>= x 128))
-      (values-at 0)
+      (values-at 0 (void))
       (values-at 1 x)))
 
 (: parse-byte (→ i32 (⊕ Void Byte)))
 (define (parse-byte x)
   (cond
-    [(not (and (s32>= x 0) (s32< x 256))) (values-at 0)]
+    [(not (and (s32>= x 0) (s32< x 256))) (values-at 0 (void))]
     [else (values-at 1 x)]))
 
 (: unwrap-ascii (→ (⊕ Void ASCII) i32 i32))
 (define (unwrap-ascii r fallback)
   (match/values-at r
-    [(0) fallback]
+    [(0 _) fallback]
     [(1 c) (to-lower c)]))
 
 (: unwrap-byte (→ (⊕ Void Byte) i32 i32))
 (define (unwrap-byte r fallback)
   (match/values-at r
-    [(0) fallback]
+    [(0 _) fallback]
     [(1 b) b]))
 
 (: use-nz (→ NonZero i32))

@@ -27,7 +27,7 @@
     (debox eb)
     outer2))
 
-(: lifecycle (→ (⊗ i32 i32 i32)))
+(: lifecycle (→ (Values i32 i32 i32)))
 (define (lifecycle)
   (let*-values ([(eb) (ebox)]
                 [(b) (put eb 41)]
@@ -38,7 +38,7 @@
     (debox eb)
     (values before replaced final)))
 
-(: abs-demo (→ (⊗ i32 i32)))
+(: abs-demo (→ (Values i32 i32)))
 (define (abs-demo)
   (values (unbox (put-abs (ebox) -7))
           (unbox (put-abs (ebox) 5))))

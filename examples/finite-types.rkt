@@ -9,20 +9,20 @@
 (: next-phase (→ Phase Phase))
 (define (next-phase phase)
   (match/values-at phase
-    [(0) (values-at 1)]
-    [(1) (values-at 2)]
-    [(2) (values-at 0)]))
+    [(0 u) (values-at 1 u)]
+    [(1 u) (values-at 2 u)]
+    [(2 u) (values-at 0 u)]))
 
 (: seconds (→ Phase i32))
 (define (seconds phase)
   (match/values phase
-    [() 30]
-    [() 25]
-    [() 5]))
+    [(u) 30]
+    [(u) 25]
+    [(u) 5]))
 
 ;; Expected output: (25 5 30)
 (: finite-demo (→ (Values i32 i32 i32)))
 (define (finite-demo)
-  (values (seconds (next-phase (values-at 0)))
-          (seconds (next-phase (values-at 1)))
-          (seconds (next-phase (values-at 2)))))
+  (values (seconds (next-phase (values-at 0 (vector))))
+          (seconds (next-phase (values-at 1 (vector))))
+          (seconds (next-phase (values-at 2 (vector))))))

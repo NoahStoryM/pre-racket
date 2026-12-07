@@ -101,7 +101,7 @@
                 [(m-owned) (read-with-view bx)]
                 [(m-viewed) (view (bx) (read-with-view bx))]
                 [(eb-bx bx-v) (take bx)]
-                [() (debox eb-bx)])
+                [(_) (debox eb-bx)])
     (values s1 f-xs tail-sum p-t p-f
             (i32+ (i32- bv1 bv2) bv3)
             (i32+ (i32- m-owned m-viewed) (i32+ m-viewed bx-v)))))
