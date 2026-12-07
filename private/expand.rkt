@@ -31,26 +31,27 @@
     [(inst-at . _) #t]
     [_ #f]))
 
-(define (collect-sig-nat-names forms)
+(define (collect-sig-nat-ids forms)
   (define table (make-hasheq))
   (for ([form (in-list forms)])
-    (match (syntax->datum form)
-      [`(: ,(? symbol? name) ,scheme)
-       (define nats (make-hasheq))
-       (let loop ([s scheme])
-         (match s
-           [`(,(or '∀ 'All) (,binders ...) ,body)
-            (for ([b (in-list binders)])
-              (match b
-                [`(,(? symbol? n) : Nat) (hash-set! nats n #t)]
+    (syntax-parse form
+      [((~datum :) name:id scheme)
+       (define nats '())
+       (let loop ([s #'scheme])
+         (syntax-parse s
+           [((~or (~datum ∀) (~datum All)) (binder ...) body)
+            (for ([b (in-list (syntax->list #'(binder ...)))])
+              (syntax-parse b
+                [(n:id (~datum :) (~datum Nat))
+                 (set! nats (cons #'n nats))]
                 [_ (void)]))
-            (loop body)]
+            (loop #'body)]
            [_ (void)]))
-       (hash-set! table name nats)]
+       (hash-set! table (syntax-e #'name) (reverse nats))]
       [_ (void)]))
   table)
 
-(define (expand-definition def top-level-names sig-nat-names tier)
+(define (expand-definition def top-level-names sig-nat-ids tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -139,11 +140,10 @@
       (cond
         [(identifier? p-stx)
          (define renamed (binding p-stx pred-ctx))
-         (cond
-           [(symbol? renamed) (datum->syntax p-stx renamed psite)]
-           [(and (not call) (hash-has-key? def-nat-names (syntax-e p-stx)))
-            (datum->syntax p-stx (syntax-e p-stx) psite)]
-           [else
+         (match renamed
+           [(? symbol?) (datum->syntax p-stx renamed psite)]
+           [(cons 'nat nat-sym) (datum->syntax p-stx nat-sym psite)]
+           [_
             (raise-syntax-error 'pre-racket
                                 (format "Refine predicate: unbound variable ~a" (syntax-e p-stx))
                                 psite)])]
@@ -380,12 +380,24 @@
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
        (rebuild (cons (walk-inst-at #'head-form ctx call) (map sub (syntax->list #'(arg ...)))))]
       [_ (raise-syntax-error 'pre-racket "invalid expression" site)]))
-  (define def-nat-names
+  (define def-nat-ids
     (match (syntax->datum def)
-      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-nat-names fn (hasheq))]
-      [_ (hasheq)]))
-  (define ctx (syntax-local-make-definition-context))
-  (syntax-parse (internal-definition-context-add-scopes ctx (mark-source def))
+      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-nat-ids fn '())]
+      [_ '()]))
+  (define nat-ctx (syntax-local-make-definition-context))
+  (define seen-nats '())
+  (for ([nat-id (in-list def-nat-ids)])
+    (define nat-in (internal-definition-context-add-scopes nat-ctx nat-id))
+    (define binder (syntax-local-identifier-as-binding nat-in nat-ctx))
+    (unless (ormap (λ (prev) (bound-identifier=? prev binder)) seen-nats)
+      (set! seen-nats (cons binder seen-nats))
+      (syntax-local-bind-syntaxes (list binder)
+                                  #`(cons 'nat (quote #,(syntax-e nat-id)))
+                                  nat-ctx)))
+  (define ctx (syntax-local-make-definition-context nat-ctx))
+  (syntax-parse (internal-definition-context-add-scopes
+                 ctx
+                 (internal-definition-context-add-scopes nat-ctx (mark-source def)))
     [((~datum define) (name:id param ...) body ...+)
      (define params* (bind-group! (syntax->list #'(param ...)) ctx))
      (datum->syntax def
@@ -396,8 +408,8 @@
 
 (define (expand-module forms #:tier [tier (current-pre-racket-tier)])
   (define top-level-names (collect-top-level-names forms))
-  (define sig-nat-names (collect-sig-nat-names forms))
+  (define sig-nat-ids (collect-sig-nat-ids forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names sig-nat-names tier)]
+      [((~datum define) . _) (expand-definition form top-level-names sig-nat-ids tier)]
       [_ form])))

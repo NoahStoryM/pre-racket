@@ -6,7 +6,7 @@
          (only-in "types.rkt"
                   lin-expr lin-expr? lin-expr-const lin-expr-terms
                   lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant? lin-subst lin-eval
-                  rigid? rigid-kind
+                  rigid? rigid-kind nat-unknown?
                   refine-self? refine-var? refine-var-key refine-nat? refine-nat-name refine-idx? refine-idx-expr))
 
 (provide S32-MIN S32-MAX s32-decode
@@ -32,6 +32,7 @@
   (cond
     [(and var-sorts (hash-has-key? var-sorts v)) (hash-ref var-sorts v)]
     [(nat-var? v) 'nat]
+    [(nat-unknown? v) 'nat]
     [(and (rigid? v) (eq? (rigid-kind v) 'Nat)) 'nat]
     [else 's32]))
 
