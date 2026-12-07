@@ -409,4 +409,93 @@ SOURCE
 SOURCE
       )
     (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound variable n" (exn-message e))))
-               (λ () (compile-pre-racket-checked (read-forms unhygienic-src))))))
+               (λ () (compile-pre-racket-checked (read-forms unhygienic-src))))
+    ;; Positive: macro introduces a local term binding `n` while forwarding caller's Nat `n` in Refine
+    (define shadowed-local-src
+      #<<SOURCE
+(define-syntax-rule (with-local-n value type)
+  (let ([n 7]) (ann value type)))
+(: witness (∀ ([n : Nat]) (→ (Refine [k : i32] (= k n)) i32)))
+(define (witness x)
+  (with-local-n x (Refine [v : i32] (= v n))))
+(: probe (→ i32))
+(define (probe) ((inst-at witness 0 2) 2))
+SOURCE
+      )
+    (define shadowed-checked (compile-pre-racket-checked (read-forms shadowed-local-src)))
+    (check-equal? (eval-pre-racket-export shadowed-checked 'probe) (eval-ok '(2)))
+    (check-not-exn (λ () (lower-to-wasm shadowed-checked)))
+    ;; Negative: macro-introduced free `n` in inst-at Nat position must stay unbound
+    (define inst-free-nat-src
+      #<<SOURCE
+(: ignore-index (∀ ([k : Nat]) (→ i32)))
+(define (ignore-index) 42)
+(define-syntax-rule (call-free)
+  ((inst-at ignore-index 0 n)))
+(: call (∀ ([n : Nat]) (→ i32)))
+(define (call) (call-free))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2)))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Nat variable n" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms inst-free-nat-src))))
+    ;; Positive: caller passes Nat index as macro argument to inst-at
+    (define inst-arg-nat-src
+      #<<SOURCE
+(: ignore-index (∀ ([k : Nat]) (→ i32)))
+(define (ignore-index) 42)
+(define-syntax-rule (call-arg idx)
+  ((inst-at ignore-index 0 idx)))
+(: call (∀ ([n : Nat]) (→ i32)))
+(define (call) (call-arg n))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2)))
+SOURCE
+      )
+    (define inst-arg-checked (compile-pre-racket-checked (read-forms inst-arg-nat-src)))
+    (check-equal? (eval-pre-racket-export inst-arg-checked 'probe) (eval-ok '(42)))
+    (check-not-exn (λ () (lower-to-wasm inst-arg-checked)))
+    ;; Negative: macro-introduced free `n` inside Vectorof index must stay unbound
+    (define vec-free-nat-src
+      #<<SOURCE
+(define-syntax-rule (ann-free-vec v)
+  (ann v (Vectorof i32 n 0)))
+(: id-vec (∀ ([n : Nat]) (→ (Vectorof i32 n 0) (Vectorof i32 n 0))))
+(define (id-vec v) (ann-free-vec v))
+SOURCE
+      )
+    (check-exn (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound Nat variable n" (exn-message e))))
+               (λ () (compile-pre-racket-checked (read-forms vec-free-nat-src))))
+    ;; Positive: caller passes Nat index as macro argument into Vectorof
+    (define vec-arg-nat-src
+      #<<SOURCE
+(define-syntax-rule (ann-arg-vec v idx)
+  (ann v (Vectorof i32 idx 0)))
+(: id-vec (∀ ([n : Nat]) (→ (Vectorof i32 n 0) (Vectorof i32 n 0))))
+(define (id-vec v) (ann-arg-vec v n))
+(: probe (→ i32))
+(define (probe)
+  (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 1))]
+         [v1 (id-vec (vector-push v0 0 19))])
+    (let*-values ([(v0b x) (vector-pop v1 1)])
+      (drop-empty-vector v0b)
+      x)))
+SOURCE
+      )
+    (define vec-arg-checked (compile-pre-racket-checked (read-forms vec-arg-nat-src)))
+    (check-equal? (eval-pre-racket-export vec-arg-checked 'probe) (eval-ok '(19)))
+    (check-not-exn (λ () (lower-to-wasm vec-arg-checked)))
+    ;; Positive: Nat binder does not shadow same-named expression macro
+    (define nat-macro-name-src
+      #<<SOURCE
+(define-syntax-rule (n) 42)
+(: call (∀ ([n : Nat]) (→ i32)))
+(define (call) (n))
+(: probe (→ i32))
+(define (probe) ((inst-at call 0 2)))
+SOURCE
+      )
+    (define nat-macro-checked (compile-pre-racket-checked (read-forms nat-macro-name-src)))
+    (check-equal? (eval-pre-racket-export nat-macro-checked 'probe) (eval-ok '(42)))
+    (check-not-exn (λ () (lower-to-wasm nat-macro-checked)))))

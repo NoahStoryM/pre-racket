@@ -25,6 +25,18 @@
       [_ (void)]))
   names)
 
+(define (collect-top-level-type-names forms)
+  (define names (make-hasheq))
+  (for ([form (in-list forms)])
+    (match (syntax->datum form)
+      [`(define-type ,(? symbol? name) ,_) (hash-set! names name #t)]
+      [`(define-type (,(? symbol? name) ,_ ...) ,_) (hash-set! names name #t)]
+      [`(struct ,_ ... ,(? symbol? ctor) (,_ ...)) (hash-set! names ctor #t)]
+      [`(struct ,_ ... ,(? symbol? _ctor) (,_ ...) #:type-name ,(? symbol? type-name))
+       (hash-set! names type-name #t)]
+      [_ (void)]))
+  names)
+
 (define (inst-at-head? stx)
   (syntax-parse stx
     #:datum-literals (inst-at)
@@ -51,7 +63,7 @@
       [_ (void)]))
   table)
 
-(define (expand-definition def top-level-names sig-nat-ids tier)
+(define (expand-definition def top-level-names top-level-type-names sig-nat-ids tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -69,10 +81,18 @@
                          stx stx)
           stx))
     (syntax-property marked source-key stx))
+  (define def-nat-ids
+    (match (syntax->datum def)
+      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-nat-ids fn '())]
+      [_ '()]))
+  (define def-nat-name-set
+    (for/hasheq ([nat-id (in-list def-nat-ids)])
+      (values (syntax-e nat-id) #t)))
   (define used (make-hasheq))
-  ;; Preserve any module-level pre-racket-rule shadowed by a local value binding so
-  ;; value names and syntax-head names stay in separate namespaces.
+  ;; Preserve any module-level pre-racket-rule shadowed by a local value or Nat binding so
+  ;; value/Nat names and syntax-head names stay in separate namespaces.
   (define shadowed-rules (make-hasheq))
+  (define shadowed-nat-rules (make-hasheq))
   (define (binding id ctx)
     (syntax-local-value id (λ () #f) ctx))
   (define (head-rule id ctx)
@@ -80,6 +100,8 @@
     (cond
       [(pre-racket-rule? found) found]
       [(symbol? found) (hash-ref shadowed-rules found #f)]
+      [(and (pair? found) (eq? (car found) 'nat))
+       (hash-ref shadowed-nat-rules (cdr found) #f)]
       [else #f]))
   (define (fresh-name! base)
     (let loop ([i 0])
@@ -87,11 +109,25 @@
       (cond
         [(or (hash-has-key? used candidate)
              (reserved-name? candidate)
+             (hash-has-key? def-nat-name-set candidate)
              (hash-has-key? top-level-names candidate))
          (loop (add1 i))]
         [else
          (hash-set! used candidate #t)
          candidate])))
+  (define nat-ctx (syntax-local-make-definition-context))
+  (define seen-nats '())
+  (for ([nat-id (in-list def-nat-ids)])
+    (define nat-sym (syntax-e nat-id))
+    (define rule (head-rule nat-id nat-ctx))
+    (when rule (hash-set! shadowed-nat-rules nat-sym rule))
+    (define nat-in (internal-definition-context-add-scopes nat-ctx nat-id))
+    (define binder (syntax-local-identifier-as-binding nat-in nat-ctx))
+    (unless (ormap (λ (prev) (bound-identifier=? prev binder)) seen-nats)
+      (set! seen-nats (cons binder seen-nats))
+      (syntax-local-bind-syntaxes (list binder)
+                                  #`(cons 'nat (quote #,nat-sym))
+                                  nat-ctx)))
   ;; A lexical binding's transformer-phase value is its α-renamed symbol.
   ;; Racket resolves scopes both for these lookups and for syntax-rules literals.
   (define (bind-group! ids ctx [call #f])
@@ -181,6 +217,12 @@
                (datum->syntax type-stx
                               (map (λ (sub) (rewrite-refine-type sub ctx call)) parts)
                               site)]))]
+      [(and (identifier? type-stx)
+            (hash-has-key? def-nat-name-set (syntax-e type-stx))
+            (not (hash-has-key? top-level-type-names (syntax-e type-stx))))
+       (match (binding type-stx nat-ctx)
+         [(cons 'nat nat-sym) (datum->syntax type-stx nat-sym site)]
+         [_ (datum->syntax type-stx (string->unreadable-symbol (symbol->string (syntax-e type-stx))) site)])]
       [else type-stx]))
   (define (walk-body bodies ctx call)
     (match bodies
@@ -380,20 +422,6 @@
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
        (rebuild (cons (walk-inst-at #'head-form ctx call) (map sub (syntax->list #'(arg ...)))))]
       [_ (raise-syntax-error 'pre-racket "invalid expression" site)]))
-  (define def-nat-ids
-    (match (syntax->datum def)
-      [`(define (,(? symbol? fn) ,_ ...) ,_ ...) (hash-ref sig-nat-ids fn '())]
-      [_ '()]))
-  (define nat-ctx (syntax-local-make-definition-context))
-  (define seen-nats '())
-  (for ([nat-id (in-list def-nat-ids)])
-    (define nat-in (internal-definition-context-add-scopes nat-ctx nat-id))
-    (define binder (syntax-local-identifier-as-binding nat-in nat-ctx))
-    (unless (ormap (λ (prev) (bound-identifier=? prev binder)) seen-nats)
-      (set! seen-nats (cons binder seen-nats))
-      (syntax-local-bind-syntaxes (list binder)
-                                  #`(cons 'nat (quote #,(syntax-e nat-id)))
-                                  nat-ctx)))
   (define ctx (syntax-local-make-definition-context nat-ctx))
   (syntax-parse (internal-definition-context-add-scopes
                  ctx
@@ -408,8 +436,9 @@
 
 (define (expand-module forms #:tier [tier (current-pre-racket-tier)])
   (define top-level-names (collect-top-level-names forms))
+  (define top-level-type-names (collect-top-level-type-names forms))
   (define sig-nat-ids (collect-sig-nat-ids forms))
   (for/list ([form (in-list forms)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names sig-nat-ids tier)]
+      [((~datum define) . _) (expand-definition form top-level-names top-level-type-names sig-nat-ids tier)]
       [_ form])))
