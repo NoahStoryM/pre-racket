@@ -20,11 +20,11 @@
   (let ([bin-i32  (normalize-scheme #'(→ i32 i32 i32))]
         [cmp-i32  (normalize-scheme #'(→ i32 i32 Boolean))])
     (hasheq 'ebox   (normalize-scheme #'(∀ (t) (→ (EBox t))))
-            'debox  (normalize-scheme #'(∀ (t) (→ (EBox t) 1)))
+            'debox  (normalize-scheme #'(∀ (t) (→ (EBox t) Void)))
             'put    (normalize-scheme #'(∀ (t) (→ (EBox t) t (Box t))))
-            'take   (normalize-scheme #'(∀ (t) (→ (Box t) (⊗ (EBox t) t))))
-            'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (⊗ (Box t) t))))
-            'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (⊗ (Box t) t))))
+            'take   (normalize-scheme #'(∀ (t) (→ (Box t) (Values (EBox t) t))))
+            'swap   (normalize-scheme #'(∀ (t) (→ (Box t) t (Values (Box t) t))))
+            'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (Values (Box t) t))))
             'box-ref (normalize-scheme #'(∀ (t) (→ (View (Box t)) (View t))))
             'empty-vector (normalize-scheme #'(∀ ([t : Word] [cap : Nat]) (→ (Vectorof t 0 cap))))
             'drop-empty-vector (normalize-scheme #'(∀ ([t : Word] [cap : Nat]) (→ (Vectorof t 0 cap) Void)))
@@ -36,12 +36,12 @@
             'vector-pop (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat] [p : Prov])
                                               (→ (Slice p t (+ f 1) e)
                                                  (Refine [k : i32] (= k (+ f 1)))
-                                                 (⊗ (Slice p t f (+ e 1)) t))))
+                                                 (Values (Slice p t f (+ e 1)) t))))
             'vector-swap (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat] [p : Prov])
                                                (→ (Slice p t f e)
                                                   (Refine [i : i32] (and (>= i 0) (< i f)))
                                                   t
-                                                  (⊗ (Slice p t f e) t))))
+                                                  (Values (Slice p t f e) t))))
             'vector-ref (normalize-scheme #'(∀ ([t : Word] [f : Nat] [e : Nat] [p : Prov])
                                               (→ (View (Slice p t f e))
                                                  (Refine [i : i32] (and (>= i 0) (< i f)))
@@ -49,12 +49,11 @@
             'vector-split-at (normalize-scheme #'(∀ ([m : Nat] [p : Prov] [t : Word] [f : Nat] [e : Nat])
                                                    (→ (Slice p t f e)
                                                       (Refine [k : i32] (= k m))
-                                                      (⊗ (Slice p t f e) (Slice p t f e)))))
+                                                      (Values (Slice p t f e) (Slice p t f e)))))
             'vector-append (normalize-scheme #'(∀ ([p : Prov] [t : Word] [f1 : Nat] [e1 : Nat] [f2 : Nat] [e2 : Nat])
                                                  (→ (Slice p t f1 e1)
                                                     (Slice p t f2 e2)
                                                     (Slice p t (+ f1 f2) (+ e1 e2)))))
-            'void   (normalize-scheme #'(→ Void))
             'not    (normalize-scheme #'(→ Boolean Boolean))
             'i32+   bin-i32
             'i32-   bin-i32
@@ -303,7 +302,7 @@
                    (pred-cmp '<= e* (lin-const S32-MAX))
                    g))]
         [`(View ,inner) (loop inner g)]
-        [`(⊗ ,parts ...) (for/fold ([acc g]) ([p (in-list parts)]) (loop p acc))]
+        [`(Vector ,parts ...) (for/fold ([acc g]) ([p (in-list parts)]) (loop p acc))]
         [`(,(? nominal-struct-head? head) ,args ...)
          (for/fold ([acc g]) ([ft (in-list (nominal-instantiated-fields head args))])
            (loop ft acc))]
@@ -683,7 +682,7 @@
        (substitute-type raw-type rigid-types)]))
 
   (define (call-signature expr name source reachable? gamma [insts '()])
-    (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(void not)))
+    (when (and (eq? (current-pre-racket-tier) 'kernel) (eq? name 'not))
       (raise-syntax-error 'pre-racket
                           (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
                           source))
@@ -762,7 +761,7 @@
                           source))
     (unless (stack-type? type)
       (raise-syntax-error 'pre-racket
-                          (format "~a: requires a Word, 1, ⊗, or ⊕ payload, got ~s; use a generated structure operation for aggregates"
+                          (format "~a: requires a single-value type (Word, Void, Vector, Struct, or value-level ⊕), got ~s"
                                   callee (type-datum type))
                           source)))
 
@@ -855,9 +854,9 @@
                    (when (set-member? seen tag)
                      (raise-syntax-error 'pre-racket (format "duplicate match/values-at tag: ~a" tag) arm-source))
                    (set-add! seen tag)
-                   (unless (null? binders)
+                   (unless (= (length binders) 1)
                      (raise-syntax-error 'pre-racket
-                                         (format "match/values-at tag ~a requires 0 field binding(s), got ~a"
+                                         (format "match/values-at tag ~a requires 1 field binding(s), got ~a"
                                                  tag (length binders))
                                          arm-source)))
                  (unless (= (set-count seen) count)
@@ -878,22 +877,24 @@
                                        source))
                  (for/list ([arm (in-list arms)] [tag (in-naturals)])
                    (match-define (variant-arm _ binders _ arm-source) arm)
-                   (unless (null? binders)
+                   (unless (= (length binders) 1)
                      (raise-syntax-error 'pre-racket
-                                         (format "match/values tag ~a requires 0 field binding(s), got ~a"
+                                         (format "match/values tag ~a requires 1 field binding(s), got ~a"
                                                  tag (length binders))
                                          arm-source))
                    (struct-copy variant-arm arm [tag tag]))]))
             (hash-set! resolved-matches expr resolved-arms)
             (define merged
               (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
+                (define-values (branch-env branch-gamma)
+                  (bind-pattern (car (variant-arm-binders arm)) '(Vector) env gamma))
                 (define arm-body (variant-arm-body arm))
                 (define target (combine-expected expected (widen-sibling-hint branch-expected)))
-                (define actual (infer arm-body env target reachable? gamma))
+                (define actual (infer arm-body branch-env target reachable? branch-gamma))
                 (define actual-live
                   (if (dead-expr? arm-body)
                       'dead
-                      (coerce-expected-results! expected actual arm-body gamma reachable?
+                      (coerce-expected-results! expected actual arm-body branch-gamma reachable?
                                                 (variant-arm-source arm) (format "~a branch result" form-name))))
                 (merge-branch-types branch-expected actual-live (variant-arm-source arm)
                                     (format "~a branch result" form-name))))
@@ -996,9 +997,9 @@
        (when (null? arms)
          (define got
            (match resolved-types
-             ['() '1]
+             ['() '(Values)]
              [(list t) (type-datum t)]
-             [ts `(⊗ ,@(map type-datum ts))]))
+             [ts `(Values ,@(map type-datum ts))]))
          (raise-syntax-error 'pre-racket
                              (format "~a with 0 branches requires a scrutinee of type 0, got ~s" form-name got)
                              source))
@@ -1008,6 +1009,11 @@
                              source))
        (match-define (variant-arm tag binders arm-body arm-source) (car arms))
        (when tagged?
+         (unless (= (length resolved-types) 1)
+           (raise-syntax-error 'pre-racket
+                               (format "match/values-at requires a single-value scrutinee, got ~a value(s)"
+                                       (length resolved-types))
+                               source))
          (unless (zero? tag)
            (raise-syntax-error 'pre-racket
                                (format "match/values-at tag ~a out of range for 1-arm type" tag)
@@ -1181,6 +1187,45 @@
          (when any-dead?
            (hash-set! dead expr #t))
          (if (or any-dead? (memq 'dead got-list)) 'dead got-list)]
+        [`(vector ,args)
+         (define wants
+           (match expected
+             [(list (app walk-norm `(Vector ,ws ...)))
+              #:when (= (length ws) (length args))
+              ws]
+             [_ (make-list (length args) #f)]))
+         (define-values (got-rev any-dead?)
+           (for/fold ([acc '()] [dead? #f]) ([arg (in-list args)] [want (in-list wants)])
+             (define comp-live? (and reachable? (not dead?)))
+             (define got (infer-single arg "vector element" want comp-live? gamma))
+             (define final-got
+               (if (and want (not (eq? got 'dead))
+                        (refine-type? (walk-norm want))
+                        (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
+                   (begin
+                     (check-subtype! want got arg gamma comp-live? (expression-source arg) "vector element")
+                     want)
+                   got))
+             (values (cons final-got acc) (or dead? (dead-expr? arg)))))
+         (define got-list (reverse got-rev))
+         (when any-dead?
+           (hash-set! dead expr #t))
+         (if (or any-dead? (memq 'dead got-list)) 'dead (list `(Vector ,@got-list)))]
+        [`(vector->values ,arg)
+         (define vec-hint (and (list? expected) `(Vector ,@expected)))
+         (define got (infer-single arg "vector->values argument 1" vec-hint reachable? gamma))
+         (cond
+           [(or (eq? got 'dead) (dead-expr? arg))
+            (hash-set! dead expr #t)
+            'dead]
+           [else
+            (match (walk-norm got)
+              [`(Vector ,elems ...) elems]
+              [other
+               (raise-syntax-error 'pre-racket
+                                   (format "vector->values: expected a Vector type, got ~s"
+                                           (type-datum (resolve other)))
+                                   (expression-source arg))])])]
         [`(values-at ,tag ,args)
          (cond
            [(not expected)
@@ -1204,12 +1249,21 @@
                                        (format "values-at tag ~a out of range for ~a-arm sum ~s"
                                                tag n n)
                                        source))
-                 (unless (null? args)
+                 (unless (= (length args) 1)
                    (raise-syntax-error 'pre-racket
-                                       (format "values-at ~a: expected 0 payload value(s), got ~a"
+                                       (format "values-at ~a: expected 1 payload value(s), got ~a"
                                                tag (length args))
                                        source))
-                 (list n))]
+                 (define arg (car args))
+                 (define got (infer-single arg (format "values-at ~a payload 1" tag) '(Vector) reachable? gamma))
+                 (cond
+                   [(or (eq? got 'dead) (dead-expr? arg))
+                    (hash-set! dead expr #t)
+                    'dead]
+                   [else
+                    (check-subtype! '(Vector) got arg gamma reachable? (expression-source arg)
+                                    (format "values-at ~a payload 1" tag))
+                    (list n)]))]
            [(and (= (length expected) 1)
                  (match (resolve (car expected)) [`(⊕ ,arms ...) arms] [_ #f]))
             => (λ (arms)
@@ -1240,12 +1294,17 @@
                    [else (list target)]))]
            [else
             (define target-types (map resolve expected))
+            (unless (= (length target-types) 1)
+              (raise-syntax-error 'pre-racket
+                                  (format "values-at ~a: requires a single-value expected type, got ~a value(s)"
+                                          tag (length target-types))
+                                  source))
             (unless (zero? tag)
               (define target-datum
                 (match target-types
-                  ['() '1]
+                  ['() '(Values)]
                   [(list t) (type-datum t)]
-                  [ts `(⊗ ,@(map type-datum ts))]))
+                  [ts `(Values ,@(map type-datum ts))]))
               (raise-syntax-error 'pre-racket
                                   (format "values-at tag ~a out of range for 1-arm type ~s"
                                           tag target-datum)
@@ -1478,7 +1537,7 @@
        (hash-set! dead expr #t)
        'dead]
       [else
-       (unpack-channel-type (view-project resolved-elem))]))
+       (list (view-project resolved-elem))]))
 
   (define (check-vector-payload! callee payload source)
     (define type (resolve payload))
@@ -1600,11 +1659,6 @@
           [types (raise-syntax-error 'pre-racket
                                      (format "~a: expected 1 value, got ~a" context (length types))
                                      (expression-source arg))])))
-    (define (channel-from-list ts)
-      (match ts
-        ['() '1]
-        [(list single) single]
-        [_ `(⊗ ,@ts)]))
     (define elem-var (fresh-unknown!))
     (define param-specs
       (cond
@@ -1685,10 +1739,10 @@
        (set! vector-caps (cons (list expr name source elem-var cap-lin reachable?) vector-caps))
        (if handle-dead?
            (begin (hash-set! dead expr #t) 'dead)
-           '())]
+           (list void-type))]
       [(vector-push vector-swap)
-       (when (< (length args) 2)
-         (raise-syntax-error 'pre-racket (format "~a: expected at least 2 arguments, got ~a" name (length args)) source))
+       (unless (= (length args) 3)
+         (raise-syntax-error 'pre-racket (format "~a: expected 3 argument(s), got ~a" name (length args)) source))
        (define f-param (nat-param-or-fresh 'f))
        (define e-param (nat-param-or-fresh 'e))
        (define p-param (prov-param-or-fresh 'p))
@@ -1698,7 +1752,7 @@
            [_ #f]))
        (define handle-arg (car args))
        (define idx-arg (cadr args))
-       (define payload-args (cddr args))
+       (define val-arg (caddr args))
        (define handle-type (infer-single handle-arg (format "~a argument 1" name) #f reachable?))
        (define handle-dead? (dead-expr? handle-arg))
        (define-values (p-actual f-actual e-actual e-next)
@@ -1745,42 +1799,33 @@
          (check-subtype! idx-want idx-type idx-arg gamma idx-live? (expression-source idx-arg)
                          (format "~a argument 2" name)))
        (define idx-dead? (or handle-dead? (dead-expr? idx-arg)))
-       (define any-dead?
+       (define val-live? (and reachable? (not idx-dead?)))
+       (define val-context (format "~a argument 3" name))
+       (define valid-expected-elem
+         (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem) expected-elem))
+       (define val-hint
+         (if (not (unknown? resolved-elem))
+             (car (combine-expected (list resolved-elem) (and valid-expected-elem (list valid-expected-elem))))
+             valid-expected-elem))
+       (define val-got (infer-single val-arg val-context val-hint val-live?))
+       (unless (eq? val-got 'dead)
          (cond
            [(not (unknown? resolved-elem))
-            (define want-payloads (unpack-channel-type resolved-elem))
-            (unless (= (length payload-args) (length want-payloads))
-              (raise-syntax-error 'pre-racket
-                                  (format "~a: expected ~a argument(s), got ~a"
-                                          name (+ 2 (length want-payloads)) (length args))
-                                  source))
-            (define expected-payloads
-              (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem)
-                   (unpack-channel-type expected-elem)))
-            (define hint-payloads (combine-expected want-payloads expected-payloads))
-            (for/fold ([d idx-dead?]) ([arg (in-list payload-args)]
-                                       [want (in-list want-payloads)]
-                                       [hint (in-list hint-payloads)]
-                                       [index (in-naturals 3)])
-              (define context (format "~a argument ~a" name index))
-              (define arg-live? (and reachable? (not d)))
-              (define got (infer-single arg context hint arg-live?))
-              (unless (eq? got 'dead)
-                (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
-              (or d (dead-expr? arg)))]
+            (check-subtype! resolved-elem val-got val-arg gamma val-live? (expression-source val-arg) val-context)]
            [else
-            (define-values (got-rev dead?)
-              (for/fold ([acc '()] [d idx-dead?]) ([arg (in-list payload-args)] [index (in-naturals 3)])
-                (define context (format "~a argument ~a" name index))
-                (define arg-live? (and reachable? (not d)))
-                (define got (infer-single arg context #f arg-live?))
-                (values (cons got acc) (or d (dead-expr? arg)))))
-            (unless (memq 'dead got-rev)
-              (define inferred (channel-from-list (reverse got-rev)))
-              (unify! elem-var inferred
-                      (if (pair? payload-args) (expression-source (car payload-args)) source)
-                      (format "~a argument 3" name)))
-            dead?]))
+            (define hw (and valid-expected-elem (walk-norm valid-expected-elem)))
+            (define gw (walk-norm val-got))
+            (define selected
+              (if (and (eq? name 'vector-push) (not handle-dead?) hw
+                       (or (refine-type? hw) (eq? hw 'i32))
+                       (or (refine-type? gw) (eq? gw 'i32)))
+                  (begin
+                    (check-subtype! valid-expected-elem val-got val-arg gamma val-live?
+                                    (expression-source val-arg) val-context)
+                    valid-expected-elem)
+                  val-got))
+            (unify! elem-var selected (expression-source val-arg) val-context)]))
+       (define any-dead? (or idx-dead? (dead-expr? val-arg)))
        (record-vec-elem!)
        (cond
          [any-dead?
@@ -1789,8 +1834,8 @@
          [(eq? name 'vector-push)
           (list `(Slice ,(resolve-prov p-actual) ,elem-var ,(lin-add (resolve-nat f-actual) (lin-const 1)) ,(resolve-nat e-next)))]
          [else
-          (cons `(Slice ,(resolve-prov p-actual) ,elem-var ,(resolve-nat f-actual) ,(resolve-nat e-actual))
-                (unpack-channel-type (resolve elem-var)))])]
+          (list `(Slice ,(resolve-prov p-actual) ,elem-var ,(resolve-nat f-actual) ,(resolve-nat e-actual))
+                (resolve elem-var))])]
       [(vector-pop)
        (unless (= (length args) 2)
          (raise-syntax-error 'pre-racket (format "vector-pop: expected 2 argument(s), got ~a" (length args)) source))
@@ -1842,8 +1887,8 @@
           (hash-set! dead expr #t)
           'dead]
          [else
-          (cons `(Slice ,(resolve-prov p-actual) ,elem-var ,(resolve-nat f-next) ,(lin-add (resolve-nat e-actual) (lin-const 1)))
-                (unpack-channel-type (resolve elem-var)))])]
+          (list `(Slice ,(resolve-prov p-actual) ,elem-var ,(resolve-nat f-next) ,(lin-add (resolve-nat e-actual) (lin-const 1)))
+                (resolve elem-var))])]
       [(vector-ref)
        (unless (= (length args) 2)
          (raise-syntax-error 'pre-racket (format "vector-ref: expected 2 argument(s), got ~a" (length args)) source))
@@ -1884,7 +1929,7 @@
           (hash-set! dead expr #t)
           'dead]
          [else
-          (unpack-channel-type (view-project (resolve elem-var)))])]
+          (list (view-project (resolve elem-var)))])]
       [(vector-split-at)
        (unless (= (length args) 2)
          (raise-syntax-error 'pre-racket (format "vector-split-at: expected 2 argument(s), got ~a" (length args)) source))
@@ -2054,11 +2099,6 @@
         [types (raise-syntax-error 'pre-racket
                                    (format "~a: expected 1 value, got ~a" context (length types))
                                    (expression-source arg))]))
-    (define (channel-from-list ts)
-      (match ts
-        ['() '1]
-        [(list single) single]
-        [_ `(⊗ ,@ts)]))
     (define elem-var (fresh-unknown!))
     (define remaining-params 1)
     (for ([inst (in-list insts)])
@@ -2081,13 +2121,14 @@
     (case name
       [(put swap)
        (define handle-ctor (if (eq? name 'put) 'EBox 'Box))
-       (when (null? args)
-         (raise-syntax-error 'pre-racket (format "~a: expected at least 1 argument, got 0" name) source))
+       (unless (= (length args) 2)
+         (raise-syntax-error 'pre-racket (format "~a: expected 2 argument(s), got ~a" name (length args)) source))
        (define expected-elem
          (match expected
            [(cons `(Box ,t) _) (resolve t)]
            [_ #f]))
        (define handle-arg (car args))
+       (define val-arg (cadr args))
        (define handle-hint (and expected-elem `(,handle-ctor ,expected-elem)))
        (define handle-type (infer-single handle-arg (format "~a argument 1" name) handle-hint reachable?))
        (define handle-dead? (dead-expr? handle-arg))
@@ -2097,77 +2138,35 @@
        (define resolved-elem (resolve elem-var))
        (when (and (not handle-dead?) (not (unknown? resolved-elem)))
          (check-stack-payload! name resolved-elem source))
-       (define payload-args (cdr args))
-       (define any-dead?
+       (define val-live? (and reachable? (not handle-dead?)))
+       (define val-context (format "~a argument 2" name))
+       (define valid-expected-elem
+         (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem) expected-elem))
+       (define val-hint
+         (if (not (unknown? resolved-elem))
+             (car (combine-expected (list resolved-elem) (and valid-expected-elem (list valid-expected-elem))))
+             valid-expected-elem))
+       (define val-got (infer-single val-arg val-context val-hint val-live?))
+       (unless (eq? val-got 'dead)
          (cond
            [(not (unknown? resolved-elem))
-            (define want-payloads (unpack-channel-type resolved-elem))
-            (unless (= (length payload-args) (length want-payloads))
-              (raise-syntax-error 'pre-racket
-                                  (format "~a: expected ~a argument(s), got ~a"
-                                          name (add1 (length want-payloads)) (length args))
-                                  source))
-            (define expected-payloads
-              (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem)
-                   (unpack-channel-type expected-elem)))
-            (define hint-payloads (combine-expected want-payloads expected-payloads))
-            (for/fold ([d handle-dead?]) ([arg (in-list payload-args)]
-                                          [want (in-list want-payloads)]
-                                          [hint (in-list hint-payloads)]
-                                          [index (in-naturals 2)])
-              (define context (format "~a argument ~a" name index))
-              (define arg-live? (and reachable? (not d)))
-              (define got (infer-single arg context hint arg-live?))
-              (unless (eq? got 'dead)
-                (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
-              (or d (dead-expr? arg)))]
+            (check-subtype! resolved-elem val-got val-arg gamma val-live? (expression-source val-arg) val-context)]
            [else
-            (define hint-payloads
-              (if (and expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem))
-                  (let ([ps (unpack-channel-type expected-elem)])
-                    (if (= (length ps) (length payload-args))
-                        ps
-                        (make-list (length payload-args) #f)))
-                  (make-list (length payload-args) #f)))
-            (define-values (got-rev live-rev dead?)
-              (for/fold ([acc '()] [lacc '()] [d handle-dead?])
-                        ([arg (in-list payload-args)]
-                         [hint (in-list hint-payloads)]
-                         [index (in-naturals 2)])
-                (define context (format "~a argument ~a" name index))
-                (define arg-live? (and reachable? (not d)))
-                (define got (infer-single arg context hint arg-live?))
-                (values (cons got acc) (cons arg-live? lacc) (or d (dead-expr? arg)))))
-            (unless (memq 'dead got-rev)
-              (define got-list (reverse got-rev))
-              (define live-list (reverse live-rev))
-              (define selected-list
-                (if (and (eq? name 'put) (not handle-dead?)
-                         (= (length got-list) (length hint-payloads)))
-                    (for/list ([arg (in-list payload-args)]
-                               [got (in-list got-list)]
-                               [arg-live? (in-list live-list)]
-                               [hint (in-list hint-payloads)]
-                               [index (in-naturals 2)])
-                      (define hw (and hint (walk-norm hint)))
-                      (define gw (walk-norm got))
-                      (if (and hw
-                               (or (refine-type? hw) (eq? hw 'i32))
-                               (or (refine-type? gw) (eq? gw 'i32)))
-                          (begin
-                            (check-subtype! hint got arg gamma arg-live?
-                                            (expression-source arg) (format "~a argument ~a" name index))
-                            hint)
-                          got))
-                    got-list))
-              (define inferred (channel-from-list selected-list))
-              (unify! elem-var inferred
-                      (if (pair? payload-args) (expression-source (car payload-args)) source)
-                      (format "~a argument 2" name)))
-            dead?]))
-       (when (and any-dead? (not handle-dead?)
-                  expected-elem (not (unknown? expected-elem)) (stack-type? expected-elem))
-         (set! fallbacks (cons (cons elem-var expected-elem) fallbacks)))
+            (define hw (and valid-expected-elem (walk-norm valid-expected-elem)))
+            (define gw (walk-norm val-got))
+            (define selected
+              (if (and (eq? name 'put) (not handle-dead?) hw
+                       (or (refine-type? hw) (eq? hw 'i32))
+                       (or (refine-type? gw) (eq? gw 'i32)))
+                  (begin
+                    (check-subtype! valid-expected-elem val-got val-arg gamma val-live?
+                                    (expression-source val-arg) val-context)
+                    valid-expected-elem)
+                  val-got))
+            (unify! elem-var selected (expression-source val-arg) val-context)]))
+       (define any-dead? (or handle-dead? (dead-expr? val-arg)))
+       (when (and any-dead? (not handle-dead?) valid-expected-elem)
+         (set! fallbacks (cons (cons elem-var valid-expected-elem) fallbacks)))
        (record-heap-instance! 'Stack)
        (cond
          [any-dead?
@@ -2176,7 +2175,7 @@
          [(eq? name 'put)
           (list `(Box ,elem-var))]
          [else
-          (cons `(Box ,elem-var) (unpack-channel-type (resolve elem-var)))])]
+          (list `(Box ,elem-var) (resolve elem-var))])]
       [(take peek)
        (unless (= (length args) 1)
          (raise-syntax-error 'pre-racket (format "~a: expected 1 argument(s), got ~a" name (length args)) source))
@@ -2207,7 +2206,7 @@
           'dead]
          [else
           (define out-handle (if (eq? name 'take) `(EBox ,elem-var) `(Box ,elem-var)))
-          (cons out-handle (unpack-channel-type resolved-elem))])]))
+          (list out-handle resolved-elem)])]))
 
   (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
@@ -2374,7 +2373,8 @@
              (if (dead? after-body)
                  'dead
                  (set-union after-body frozen-linear))]
-            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(values-at ,_ ,args))
+            [`(vector->values ,arg) (use arg state)]
+            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(vector ,args) `(values-at ,_ ,args))
              (for/fold ([state state]) ([arg (in-list args)])
                (use arg state))]
             [`(if ,test ,yes ,no)
@@ -2408,8 +2408,9 @@
                     (match-define (variant-arm tag binders body arm-source) arm)
                     (define field-types
                       (match scrutinee-types
-                        [`((⊕ ,sum-arms ...)) (unpack-channel-type (list-ref sum-arms tag))]
-                        [(list (? exact-nonnegative-integer?)) '()]
+                        [`((⊕ ,sum-arms ...))
+                         (list (list-ref sum-arms tag))]
+                        [(list (? exact-nonnegative-integer?)) '((Vector))]
                         [ts ts]))
                     (define (flatten-pattern-leaves pats types)
                       (append*
