@@ -326,18 +326,13 @@
        (define result (if dead-result? '() (result-clause expr-types type-names)))
        (define (lower-arm arm arm-type)
          (match-define (variant-arm _ binders body _) arm)
-         (define field-types (unpack-channel-type arm-type))
-         (define arm-slot-count
-           (for/sum ([ft (in-list field-types)]) (type-slots ft type-names)))
+         (define arm-slot-count (type-slots arm-type type-names))
          (define arm-payload-locals (new-locals! arm-slot-count))
          (define arm-loads
            (append*
             (for/list ([loc (in-list arm-payload-locals)] [i (in-naturals 1)])
               `((local.get ,ptr-local) ,(memory-instruction 'i32.load (* 4 i)) (local.set ,loc)))))
-         (define groups (slice-locals arm-payload-locals field-types))
-         (define arm-env
-           (for/fold ([e base-env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-             (bind-pattern-locals pat group ft e)))
+         (define arm-env (bind-pattern-locals (car binders) arm-payload-locals arm-type base-env))
          (append arm-loads (lower body arm-env arm-facts)))
        (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
        (define dispatched
@@ -713,21 +708,14 @@
          [(not arm) `(,@scrutinee-code (unreachable))]
          [else
           (match-define (variant-arm _ binders body _) arm)
-          (define field-types (unpack-channel-type inhabited-arm-type))
           (cond
             [single-var-fast?
              (define payload-locals (hash-ref env scrutinee-var))
-             (define groups (slice-locals payload-locals field-types))
-             (define arm-env
-               (for/fold ([e env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-                 (bind-pattern-locals pat group ft e)))
+             (define arm-env (bind-pattern-locals (car binders) payload-locals inhabited-arm-type env))
              (lower body arm-env arm-facts)]
             [else
              (define payload-locals (new-locals! (type-slots inhabited-arm-type type-names)))
-             (define groups (slice-locals payload-locals field-types))
-             (define arm-env
-               (for/fold ([e env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-                 (bind-pattern-locals pat group ft e)))
+             (define arm-env (bind-pattern-locals (car binders) payload-locals inhabited-arm-type env))
              (append scrutinee-code (local-sets payload-locals) (lower body arm-env arm-facts))])])]
       [tagged-sum-info
        => (λ (sum-info)
@@ -755,11 +743,8 @@
             (define result (if dead-result? '() (result-clause expr-types type-names)))
             (define (lower-arm arm arm-type)
               (match-define (variant-arm _ binders body _) arm)
-              (define field-types (unpack-channel-type arm-type))
-              (define groups (slice-locals payload-locals field-types))
-              (define arm-env
-                (for/fold ([env env]) ([pat (in-list binders)] [group (in-list groups)] [ft (in-list field-types)])
-                  (bind-pattern-locals pat group ft env)))
+              (define arm-locals (take payload-locals (type-slots arm-type type-names)))
+              (define arm-env (bind-pattern-locals (car binders) arm-locals arm-type env))
               (lower body arm-env arm-facts))
             (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
             (define dispatched
