@@ -545,9 +545,11 @@
        (struct (a) cons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
        (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-       (: from-zero (→ 0 i32))
-       (define (from-zero z)
-         (match z))
+       (: from-zero (→ (⊕ 0 i32) i32))
+       (define (from-zero s)
+         (match/values-at s
+           [(0 z) (match z)]
+           [(1 n) n]))
 
        (: inc-scalar (→ i32 i32))
        (define (inc-scalar n)
