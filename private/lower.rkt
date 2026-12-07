@@ -899,6 +899,14 @@
     (define slots (type-slots elem type-names))
     (define stride (* 4 slots))
     (define const-k (expr-const-i32 idx-arg))
+    (define k-eff (and const-k (if (eq? callee 'vector-pop) (sub1 const-k) const-k)))
+    (define base-off (and k-eff (* k-eff stride)))
+    (define raw-slot-offs (and base-off (for/list ([j (in-range slots)]) (+ base-off (* 4 j)))))
+    (define foldable-const-offsets?
+      (and raw-slot-offs
+           (not (dead-expr? idx-arg))
+           (for/and ([off (in-list raw-slot-offs)])
+             (and (>= off 0) (<= off #xffffffff)))))
     (cond
       [(zero? stride)
        ;; ZST element: evaluate all operands left-to-right, zero memory traffic.
@@ -907,12 +915,9 @@
          [dead? operands]
          [(eq? callee 'vector-ref) (append operands '((drop) (drop)))]
          [else (append operands '((drop)))])]
-      [(and const-k (not (dead-expr? idx-arg)))
-       ;; Constant index: fold byte offset directly into memarg offset (0 i32.mul/i32.add).
-       (define k-eff (if (eq? callee 'vector-pop) (sub1 const-k) const-k))
-       (define base-off (* k-eff stride))
-       (define slot-offs (for/list ([j (in-range slots)])
-                           (define off (+ base-off (* 4 j)))
+      [foldable-const-offsets?
+       ;; Constant index with legal unsigned mem32 offsets: fold directly into memarg offset.
+       (define slot-offs (for/list ([off (in-list raw-slot-offs)])
                            (if (zero? off) #f off)))
        (define eval-args (cons handle-arg payload-args))
        (define-values (operands dead?) (lower-operands eval-args env facts))
