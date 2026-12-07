@@ -350,6 +350,62 @@
    (list (wasm-export "probe3" 'func '$probe3)
          (wasm-export "probe20000" 'func '$probe20000))))
 
+;; Direct IR regression: numeric local indices (local.get 1 / local.set 1) are skipped
+;; by the symbolic-IR guard so uninitialized-local semantics are preserved.
+(define numeric-local-ir-mod
+  (wasm-module
+   (wasm-memory 1 1)
+   '()
+   (list
+    (wasm-func '$g
+               '([$n i32])
+               '(i32)
+               '([$scratch i32])
+               '((local.get $n)
+                 (i32.eqz)
+                 (if (result i32)
+                     (then (local.get 1))
+                     (else
+                      (local.get $n)
+                      (local.set 1)
+                      (local.get $n)
+                      (i32.const 1)
+                      (i32.sub)
+                      (call $g)))))
+    (wasm-func '$probe3
+               '()
+               '(i32)
+               '()
+               '((i32.const 3) (call $g))))
+   (list (wasm-export "probe3" 'func '$probe3))))
+
+;; Direct IR regression: numeric branch depths (br_table 0 1) are skipped so wrapping
+;; in (loop $tail ...) cannot shift depth 1 onto the empty-typed loop label.
+(define numeric-br-table-ir-mod
+  (wasm-module
+   (wasm-memory 1 1)
+   '()
+   (list
+    (wasm-func '$h
+               '([$n i32])
+               '(i32)
+               '()
+               '((local.get $n)
+                 (i32.eqz)
+                 (if (result i32)
+                     (then (i32.const 42) (i32.const 0) (br_table 0 1))
+                     (else
+                      (local.get $n)
+                      (i32.const 1)
+                      (i32.sub)
+                      (call $h)))))
+    (wasm-func '$probe
+               '()
+               '(i32)
+               '()
+               '((i32.const 2) (call $h))))
+   (list (wasm-export "probe" 'func '$probe))))
+
 (module+ test
   (test-case "Pass 1 (Issue #46): self-tail-recursion lowers to Wasm MVP loop + br while preserving non-tail and mutual calls"
     (check-exn exn:fail:contract? (λ () (optimize-wasm-module 'not-a-wasm-module)))
@@ -416,6 +472,11 @@
     (check-equal? (count-loops g-body) 1)
     (check-equal? (count-calls-to g-body '$g) 0)
 
+    ;; Direct IR soundness check 4: numeric local indices and numeric branch depths
+    ;; are skipped unchanged by the symbolic-IR guard.
+    (check-equal? (optimize-wasm-module numeric-local-ir-mod) numeric-local-ir-mod)
+    (check-equal? (optimize-wasm-module numeric-br-table-ir-mod) numeric-br-table-ir-mod)
+
     ;; $f8 diverge: (→ Nothing) -> 0 results, exact body ((loop $tail (br $tail))).
     (define diverge-fn (func-by-id opt-mod '$f8))
     (check-equal? (wasm-func-results diverge-fn) '())
@@ -463,7 +524,15 @@
                      `(("probe3" . ,(eval-ok '(0)))))
        (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp uninit-opt-mod)
                      `(("probe3" . ,(eval-ok '(0)))
-                       ("probe20000" . ,(eval-ok '(0))))))
+                       ("probe20000" . ,(eval-ok '(0)))))
+
+       ;; Numeric local indices and numeric branch depths: skipped safely and match opt-off.
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp
+                                       (optimize-wasm-module numeric-local-ir-mod))
+                     `(("probe3" . ,(eval-ok '(0)))))
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp
+                                       (optimize-wasm-module numeric-br-table-ir-mod))
+                     `(("probe" . ,(eval-ok '(42))))))
 
      (test-case "Pass 1 (Issue #46): deep self-tail-recursion (N = 20000) completes in constant stack space under WABT (including single-export fallback)"
        (define deep-checked
