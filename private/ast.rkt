@@ -11,6 +11,7 @@
          (struct-out program)
          (struct-out definition)
          (struct-out binding)
+         (struct-out loop-binding)
          (struct-out variant-arm)
          (struct-out wildcard-pattern)
          (struct-out lit-pattern)
@@ -23,6 +24,7 @@
 
 (struct definition (name params rest-param scheme body source) #:transparent)
 (struct binding (name source) #:transparent)
+(struct loop-binding (name source) #:transparent)
 (struct raw-inst-arg (stx type-bindings nominals aliases) #:transparent)
 (struct expression (form source) #:transparent)
 
@@ -211,6 +213,11 @@
      (define binder
        (hash-ref scope name
                  (λ () (raise-syntax-error 'pre-racket "unbound variable" source))))
+     (when (loop-binding? binder)
+       (raise-syntax-error 'pre-racket
+                           (format "named-let loop ~a cannot be used as a value; call it in tail position"
+                                   (loop-binding-name binder))
+                           source))
      (expression `(var ,binder) source)]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'let-values)
      (match parts
@@ -326,6 +333,53 @@
     [`(,head-form ,args ...) #:when (inst-at-form? head-form)
      (define-values (callee insts) (parse-inst-head head-form type-bindings nominals aliases))
      (expression `(inst-call ,callee ,insts ,(map subexpression args)) source)]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'named-let)
+     (match parts
+       [(list name-stx raw-nats raw-binds colon-stx ret-stx body-stx)
+        #:when (and (identifier? name-stx) (eq? (syntax-e colon-stx) ':))
+        (define nat-names
+          (for/list ([ns (in-list (or (syntax->list raw-nats) '()))])
+            (match (syntax->list ns)
+              [(list (? identifier? nid) (? identifier? c) (? identifier? k))
+               #:when (and (eq? (syntax-e c) ':) (eq? (syntax-e k) 'Nat))
+               (syntax-e nid)]
+              [_ (raise-syntax-error 'pre-racket "expected [n : Nat] in named-let" ns)])))
+        (define nat-type-bindings
+          (append (for/list ([n (in-list nat-names)]) `(,n : Nat)) type-bindings))
+        (define bind-items
+          (for/list ([bs (in-list (or (syntax->list raw-binds) '()))])
+            (match (syntax->list bs)
+              [(list (? identifier? xid) (? identifier? c) ty-stx init-stx)
+               #:when (eq? (syntax-e c) ':)
+               (define ty
+                 (parameterize ([current-refine-var-scope scope])
+                   (normalize-value-type ty-stx nat-type-bindings nominals aliases)))
+               (when (zero-factor? ty)
+                 (raise-syntax-error 'pre-racket
+                                     (format "named-let state parameter cannot have uninhabited type ~s" (type-datum ty))
+                                     ty-stx))
+               (list (binding (syntax-e xid) xid) ty (subexpression init-stx))]
+              [_ (raise-syntax-error 'pre-racket "expected [x : Type init] in named-let" bs)])))
+        (define param-binders (map car bind-items))
+        (define param-types (map cadr bind-items))
+        (define inits (map caddr bind-items))
+        (define ret-type
+          (parameterize ([current-refine-var-scope scope])
+            (normalize-channel-type ret-stx nat-type-bindings nominals aliases)))
+        (define lb (loop-binding (syntax-e name-stx) name-stx))
+        (define body-scope
+          (for/fold ([sc (hash-set scope (loop-binding-name lb) lb)])
+                    ([b (in-list param-binders)])
+            (hash-set sc (binding-name b) b)))
+        (define body-expr (parse-expression body-stx body-scope nat-type-bindings nominals aliases))
+        (expression `(named-let ,lb ,nat-names ,param-binders ,param-types ,inits ,ret-type ,body-expr) source)]
+       [_ (raise-syntax-error 'pre-racket
+                              "expected (named-let name ([n : Nat] ...) ([x : Type init] ...) : ReturnType body ...+)"
+                              source)])]
+    [`(,(? identifier? head) ,args ...)
+     #:when (loop-binding? (hash-ref scope (syntax-e head) #f))
+     (define lb (hash-ref scope (syntax-e head)))
+     (expression `(loop-call ,lb ,(map subexpression args)) source)]
     [`(,(? identifier? head) ,args ...)
      #:when (not (memq (syntax-e head) reserved-forms))
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]

@@ -145,6 +145,11 @@
   (define (reference id ctx [call #f])
     (define site (or (syntax-property id source-key) call id))
     (define name (binding id ctx))
+    (when (and (pair? name) (eq? (car name) 'loop))
+      (raise-syntax-error 'pre-racket
+                          (format "named-let loop ~a cannot be used as a value; call it in tail position"
+                                  (syntax-e id))
+                          site))
     (unless (symbol? name) (raise-syntax-error 'pre-racket "unbound variable" site))
     (datum->syntax id name site))
   (define (walk-inst-at form ctx call)
@@ -214,6 +219,11 @@
                (datum->syntax type-stx
                               (map (λ (sub) (rewrite-refine-type sub ctx call)) parts)
                               site)]))]
+      [(and (identifier? type-stx)
+            (match (binding type-stx ctx)
+              [(cons 'nat nat-sym) nat-sym]
+              [_ #f]))
+       => (λ (nat-sym) (datum->syntax type-stx nat-sym site))]
       [(and (identifier? type-stx)
             (hash-has-key? def-nat-name-set (syntax-e type-stx)))
        (match (binding type-stx nat-ctx)
@@ -496,7 +506,7 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view
+            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let
                                begin let let* let*-values absurd and or define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
@@ -676,8 +686,90 @@
                 (rebuild (list* #'match+ scrutinee* arms*))]
                [_ (raise-syntax-error 'pre-racket "expected (match+ expr [pattern body ...+] ...)"
                                       site)])]
+            [(named-let parts ...)
+             (syntax-parse #'(parts ...)
+               [(name:id (nat-spec ...) (bind-spec ...) (~datum :) ret-type body ...+)
+                (when (or (reserved-name? (syntax-e #'name)) (eq? (syntax-e #'name) '_))
+                  (raise-syntax-error 'pre-racket
+                                      (format "invalid named-let loop name: ~a" (syntax-e #'name))
+                                      (or (syntax-property #'name source-key) call #'name)))
+                (define nat-specs
+                  (for/list ([ns (in-list (syntax->list #'(nat-spec ...)))])
+                    (define nsite (or (syntax-property ns source-key) call ns))
+                    (syntax-parse ns
+                      [(nid:id (~datum :) (~datum Nat)) #'nid]
+                      [_ (raise-syntax-error 'pre-racket "expected [n : Nat] in named-let" nsite)])))
+                (define bind-specs
+                  (for/list ([bs (in-list (syntax->list #'(bind-spec ...)))])
+                    (define bsite (or (syntax-property bs source-key) call bs))
+                    (syntax-parse bs
+                      [(xid:id (~datum :) ty init) (list #'xid #'ty #'init bsite)]
+                      [_ (raise-syntax-error 'pre-racket "expected [x : Type init] in named-let" bsite)])))
+                ;; Evaluate init expressions in outer scope left-to-right before loop binders exist.
+                (define inits* (for/list ([bs (in-list bind-specs)]) (sub (caddr bs))))
+                ;; Introduce local Nat parameters in a child context.
+                (define nat-child (syntax-local-make-definition-context ctx))
+                (define seen-nats '())
+                (define nat-specs*
+                  (for/list ([nid (in-list nat-specs)])
+                    (define nid-in (internal-definition-context-add-scopes nat-child nid))
+                    (define nbinder (syntax-local-identifier-as-binding nid-in nat-child))
+                    (when (ormap (λ (prev) (bound-identifier=? prev nbinder)) seen-nats)
+                      (raise-syntax-error 'pre-racket
+                                          (format "duplicate Nat parameter in named-let: ~a" (syntax-e nid))
+                                          (or (syntax-property nid source-key) call nid)))
+                    (set! seen-nats (cons nbinder seen-nats))
+                    (define nsym (fresh-name! (syntax-e nid)))
+                    (syntax-local-bind-syntaxes (list nbinder) #`(quote (nat . #,nsym)) nat-child)
+                    (define nid* (datum->syntax nid nsym (or (syntax-property nid source-key) call nid)))
+                    (datum->syntax nid (list nid* #': #'Nat) (or (syntax-property nid source-key) call nid))))
+                ;; Rewrite parameter types and return type in nat-child (seeing local Nat params + outer vars).
+                (define param-types*
+                  (for/list ([bs (in-list bind-specs)])
+                    (define ty-in (internal-definition-context-add-scopes nat-child (cadr bs)))
+                    (rewrite-refine-type ty-in nat-child call)))
+                (define ret-type*
+                  (rewrite-refine-type (internal-definition-context-add-scopes nat-child #'ret-type)
+                                       nat-child call))
+                ;; Bind loop name and loop state variables in body-ctx (child of nat-child).
+                (define body-ctx (syntax-local-make-definition-context nat-child))
+                (define name-in (internal-definition-context-add-scopes body-ctx #'name))
+                (define name-binder (syntax-local-identifier-as-binding name-in body-ctx))
+                (define loop-sym (fresh-name! (syntax-e #'name)))
+                (syntax-local-bind-syntaxes (list name-binder) #`(quote (loop . #,loop-sym)) body-ctx)
+                (define name* (datum->syntax #'name loop-sym (or (syntax-property #'name source-key) call #'name)))
+                (define param-raw-in
+                  (for/list ([bs (in-list bind-specs)])
+                    (define xid (car bs))
+                    (define xid-in (internal-definition-context-add-scopes body-ctx xid))
+                    (when (bound-identifier=? (syntax-local-identifier-as-binding xid-in body-ctx) name-binder)
+                      (raise-syntax-error 'pre-racket
+                                          (format "named-let parameter ~a cannot shadow loop name" (syntax-e xid))
+                                          (or (syntax-property xid source-key) call xid)))
+                    xid-in))
+                (define param-ids* (bind-group! param-raw-in body-ctx call))
+                (define binds*
+                  (for/list ([pid* (in-list param-ids*)]
+                             [ty* (in-list param-types*)]
+                             [init* (in-list inits*)]
+                             [bs (in-list bind-specs)])
+                    (datum->syntax (car bs) (list pid* #': ty* init*) (cadddr bs))))
+                (define bodies-in
+                  (map (λ (b) (internal-definition-context-add-scopes body-ctx b))
+                       (syntax->list #'(body ...))))
+                (rebuild (list #'named-let name* nat-specs* binds* #': ret-type*
+                               (walk-body bodies-in body-ctx call)))]
+               [_ (raise-syntax-error 'pre-racket
+                                      "expected (named-let name ([n : Nat] ...) ([x : Type init] ...) : ReturnType body ...+)"
+                                      site)])]
             [(_ arg ...)
-             (rebuild (cons #'head (map sub (syntax->list #'(arg ...)))))]
+             (define head-b (binding #'head ctx))
+             (define head*
+               (match head-b
+                 [(cons 'loop loop-sym)
+                  (datum->syntax #'head loop-sym (or (syntax-property #'head source-key) call #'head))]
+                 [_ #'head]))
+             (rebuild (cons head* (map sub (syntax->list #'(arg ...)))))]
             [_ (raise-syntax-error 'pre-racket "invalid expression" site)])])]
       [(head-form arg ...) #:when (inst-at-head? #'head-form)
        (rebuild (cons (walk-inst-at #'head-form ctx call) (map sub (syntax->list #'(arg ...)))))]

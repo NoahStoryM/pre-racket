@@ -109,6 +109,8 @@
         [`(if (then ,t ...)) (walk t)]
         [`(block ,_ (result ,_ ...) ,body ...) (walk body)]
         [`(block ,_ ,body ...) (walk body)]
+        [`(loop ,_ (result ,_ ...) ,body ...) (walk body)]
+        [`(loop ,_ ,body ...) (walk body)]
         [_ (void)])))
   (values reads refs))
 
@@ -134,6 +136,10 @@
             `(block ,lbl (result ,@r) ,@(elim-dead-loads body reads))]
            [`(block ,lbl ,body ...)
             `(block ,lbl ,@(elim-dead-loads body reads))]
+           [`(loop ,lbl (result ,r ...) ,body ...)
+            `(loop ,lbl (result ,@r) ,@(elim-dead-loads body reads))]
+           [`(loop ,lbl ,body ...)
+            `(loop ,lbl ,@(elim-dead-loads body reads))]
            [_ ins]))
        (loop rest (cons cleaned acc))])))
 
@@ -234,6 +240,10 @@
           (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
          [`(if ,test ,yes ,no)
           (and (expr-pure-memory? test) (expr-pure-memory? yes) (expr-pure-memory? no))]
+         [`(named-let ,_ ,_ ,_ ,_ ,inits ,_ ,body)
+          (and (andmap expr-pure-memory? inits) (expr-pure-memory? body))]
+         [`(loop-call ,_ ,args)
+          (andmap expr-pure-memory? args)]
          [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
           (and (andmap expr-pure-memory? args)
                (or (and (assq callee scalar-ops) #t)
@@ -274,6 +284,10 @@
          (or (walk rhs) (walk body))]
         [`(if ,t ,y ,n)
          (or (walk t) (walk y) (walk n))]
+        [`(named-let ,_ ,_ ,_ ,_ ,inits ,_ ,body)
+         (or (ormap walk inits) (walk body))]
+        [`(loop-call ,_ ,args)
+         (ormap walk args)]
         [`(match ,scrut ,arms)
          (or (walk scrut)
              (ormap (λ (a) (walk (variant-arm-body a))) arms))]
@@ -564,6 +578,8 @@
                                              (cons (list-ref offsets (+ idx j)) acc)))
                                          (loop rest (+ idx n) (cons e-code code-acc) new-changed)))]))))))))))
 
+  (define current-loop-targets (make-parameter (hasheq)))
+
   (define (lower expr env [facts (hasheq)])
     (match (expression-form expr)
       [`(const ,n) `((i32.const ,n))]
@@ -576,6 +592,41 @@
            (match-define (cons inner outer) pair)
            (hash-set e inner (hash-ref env outer))))
        (lower body body-env (hasheq))]
+      [`(named-let ,lb ,_nat-names ,params ,param-types ,inits ,_ret-type ,body)
+       (define-values (inits-code any-init-dead?) (lower-operands inits env facts))
+       (cond
+         [any-init-dead? inits-code]
+         [else
+          (define param-local-groups
+            (for/list ([t (in-list param-types)])
+              (new-locals! (type-slots t type-names))))
+          (define all-param-locals (append* param-local-groups))
+          (define exit-label (fresh-label! 'exit))
+          (define loop-label (fresh-label! 'loop))
+          (define body-env
+            (for/fold ([e env]) ([p (in-list params)] [locs (in-list param-local-groups)])
+              (hash-set e p locs)))
+          (define expr-types (hash-ref results expr))
+          (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
+          (define result (if dead-result? '() (result-clause expr-types type-names)))
+          (define body-code
+            (parameterize ([current-loop-targets
+                            (hash-set (current-loop-targets) lb (list loop-label all-param-locals))])
+              (lower body body-env (hasheq))))
+          `(,@inits-code
+            ,@(local-sets all-param-locals)
+            (block ,exit-label ,@result
+              (loop ,loop-label ,@result
+                ,@body-code))
+            ,@(if dead-result? '((unreachable)) '()))])]
+      [`(loop-call ,lb ,args)
+       (match-define (list loop-label all-param-locals) (hash-ref (current-loop-targets) lb))
+       (define-values (args-code any-arg-dead?) (lower-operands args env facts))
+       (if any-arg-dead?
+           args-code
+           `(,@args-code
+             ,@(local-sets all-param-locals)
+             (br ,loop-label)))]
       [`(values ,args)
        (define-values (code _) (lower-operands args env facts))
        code]

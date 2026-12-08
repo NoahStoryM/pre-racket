@@ -21,9 +21,13 @@
 
 (define-syntax let
   (pre-racket-rule
-   (syntax-rules ()
+   (syntax-rules (:)
      [(_ ([id rhs]) body1 body ...)
-      (let-values ([(id) rhs]) (begin body1 body ...))])))
+      (let-values ([(id) rhs]) (begin body1 body ...))]
+     [(_ name #:forall (n-spec ...) : ret-type (bind-spec ...) body1 body ...)
+      (named-let name (n-spec ...) (bind-spec ...) : ret-type body1 body ...)]
+     [(_ name : ret-type (bind-spec ...) body1 body ...)
+      (named-let name () (bind-spec ...) : ret-type body1 body ...)])))
 
 (define-syntax let*
   (pre-racket-rule
