@@ -690,7 +690,7 @@
                              inst-source))
        (substitute-type raw-type rigid-types)]))
 
-  (define (call-signature expr name source reachable? gamma [insts '()])
+  (define (call-signature expr name source reachable? gamma [insts '()] #:register-instances? [register-instances? #t])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (eq? name 'not))
       (raise-syntax-error 'pre-racket
                           (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
@@ -749,15 +749,18 @@
         (cond
           [(eq? kind 'Nat)
            (define nu (fresh-nat-unknown! gamma reachable?))
-           (set! instances (cons (list expr name source nu 'Nat reachable?) instances))
+           (when register-instances?
+             (set! instances (cons (list expr name source nu 'Nat reachable?) instances)))
            (hash-set subs param-name (lin-var nu))]
           [(eq? kind 'Prov)
            (define pu (fresh-prov-unknown! reachable?))
-           (set! instances (cons (list expr name source pu 'Prov reachable?) instances))
+           (when register-instances?
+             (set! instances (cons (list expr name source pu 'Prov reachable?) instances)))
            (hash-set subs param-name pu)]
           [else
            (define variable (fresh-unknown!))
-           (set! instances (cons (list expr name source variable kind reachable?) instances))
+           (when register-instances?
+             (set! instances (cons (list expr name source variable kind reachable?) instances)))
            (hash-set subs param-name variable)])))
     (substitute-type arrow all-subs))
 
@@ -797,6 +800,28 @@
                           (format "~a: type parameter requires a Copy type, got ~s" callee (type-datum type))
                           source)))
 
+  (define (sum-arm-count t)
+    (if (exact-nonnegative-integer? t) t (length (cdr t))))
+
+  (define (sum-arm-type t tag)
+    (if (exact-nonnegative-integer? t) '(List) (list-ref (cdr t) tag)))
+
+  (define (sum-arm-uninhabited? t tag)
+    (and (not (exact-nonnegative-integer? t))
+         (uninhabited-type? (list-ref (cdr t) tag))))
+
+  (define (sum-active-count t)
+    (if (exact-nonnegative-integer? t)
+        t
+        (for/sum ([arm-type (in-list (cdr t))] #:unless (uninhabited-type? arm-type)) 1)))
+
+  (define (sum-active-tags t)
+    (if (exact-nonnegative-integer? t)
+        (build-list t values)
+        (for/list ([arm-type (in-list (cdr t))] [tag (in-naturals)]
+                   #:unless (uninhabited-type? arm-type))
+          tag)))
+
   (define (infer-kernel-match expr scrutinee scrutinee-types arms env source expected reachable? gamma)
     (cond
       [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
@@ -816,14 +841,7 @@
               (or (match t [`(⊕ ,_ ...) #t] [_ #f])
                   (and (exact-nonnegative-integer? t) (>= t 1)))))
        (define sum-type (resolve (car scrutinee-types)))
-       (define sum-arms
-         (match sum-type
-           [`(⊕ ,as ...) as]
-           [(? exact-nonnegative-integer? n) (make-list n '(List))]))
-       (define count (length sum-arms))
-       (define inhabited-tags
-         (for/list ([arm-type (in-list sum-arms)] [tag (in-naturals)] #:unless (uninhabited-type? arm-type))
-           tag))
+       (define count (sum-arm-count sum-type))
        (define seen (mutable-seteqv))
        (define has-else? #f)
        (define resolved-arms
@@ -850,7 +868,7 @@
                                     (format "match tag ~a out of range for ~a-arm sum ~s"
                                             tag count (type-datum sum-type))
                                     arm-source))
-              (when (uninhabited-type? (list-ref sum-arms tag))
+              (when (sum-arm-uninhabited? sum-type tag)
                 (raise-syntax-error 'pre-racket
                                     (format "match clause targets uninhabited 0 arm (tag ~a)" tag)
                                     arm-source))
@@ -859,10 +877,22 @@
               (set-add! seen tag)
               (variant-arm tag (list b) body arm-source)])))
        (define missing
-         (if has-else?
-             '()
-             (for/list ([tag (in-list inhabited-tags)] #:unless (set-member? seen tag))
-               (number->string tag))))
+         (cond
+           [has-else? '()]
+           [(exact-nonnegative-integer? sum-type)
+            (if (= (set-count seen) sum-type)
+                '()
+                (let loop ([tag 0] [acc '()] [found 0])
+                  (cond
+                    [(or (= tag sum-type) (= found 8))
+                     (define rev (reverse acc))
+                     (if (< tag sum-type) (append rev '("...")) rev)]
+                    [(set-member? seen tag) (loop (add1 tag) acc found)]
+                    [else (loop (add1 tag) (cons (number->string tag) acc) (add1 found))])))]
+           [else
+            (for/list ([arm-type (in-list (cdr sum-type))] [tag (in-naturals)]
+                       #:unless (or (uninhabited-type? arm-type) (set-member? seen tag)))
+              (number->string tag))]))
        (unless (null? missing)
          (raise-syntax-error 'pre-racket
                              (format "non-exhaustive match; missing tag(s): ~a" (string-join missing ", "))
@@ -871,7 +901,7 @@
        (define merged
          (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
            (define arm-tag (variant-arm-tag arm))
-           (define arm-type (if (eq? arm-tag 'else) sum-type (list-ref sum-arms arm-tag)))
+           (define arm-type (if (eq? arm-tag 'else) sum-type (sum-arm-type sum-type arm-tag)))
            (define binder (car (variant-arm-binders arm)))
            (define branch-env (hash-set env binder arm-type))
            (define branch-gamma (gamma-add-binder gamma binder arm-type))
@@ -952,11 +982,7 @@
                  ;; 1. Sum or Fin n
                  [(or (match T [`(⊕ ,_ ...) #t] [_ #f])
                       (and (exact-nonnegative-integer? T) (>= T 1)))
-                  (define sum-arms
-                    (match T
-                      [`(⊕ ,as ...) as]
-                      [(? exact-nonnegative-integer? n) (make-list n '(List))]))
-                  (define n (length sum-arms))
+                  (define n (sum-arm-count T))
                   (for ([row (in-list rows)])
                     (define pat (list-ref (car row) j))
                     (match pat
@@ -967,7 +993,7 @@
                                              (format "match tag ~a out of range for ~a-arm sum ~s"
                                                      tag n (type-datum T))
                                              pat-src))
-                       (when (uninhabited-type? (list-ref sum-arms tag))
+                       (when (sum-arm-uninhabited? T tag)
                          (raise-syntax-error 'pre-racket
                                              (format "match clause targets uninhabited 0 arm (tag ~a)" tag)
                                              pat-src))]
@@ -975,14 +1001,11 @@
                                              (format "expected variant or tag pattern for sum type ~s"
                                                      (type-datum T))
                                              (caddr row))]))
-                  (define active-tags
-                    (for/list ([arm-type (in-list sum-arms)] [tag (in-naturals)]
-                               #:unless (uninhabited-type? arm-type))
-                      tag))
-                  (define explicit-tags
+                  (define active-count (sum-active-count T))
+                  (define-values (explicit-tags explicit-set)
                     (let loop ([rs rows] [seen (seteqv)] [acc '()])
                       (if (null? rs)
-                          (reverse acc)
+                          (values (reverse acc) seen)
                           (match (list-ref (car (car rs)) j)
                             [(variant-pattern k _ _)
                              (if (set-member? seen k)
@@ -995,12 +1018,22 @@
                       (or (wildcard-pattern? p) (binding? p))))
                   (define use-else?
                     (and has-default?
-                         (>= (length active-tags) 2)
-                         (> (length active-tags) (length explicit-tags))))
-                  (define dispatch-tags (if use-else? explicit-tags active-tags))
+                         (>= active-count 2)
+                         (> active-count (length explicit-tags))))
+                  (when (and (not use-else?)
+                             (not has-default?)
+                             (exact-nonnegative-integer? T)
+                             (< (length explicit-tags) T))
+                    (define missing-tag
+                      (for/first ([tag (in-range T)] #:unless (set-member? explicit-set tag))
+                        tag))
+                    (raise-syntax-error 'pre-racket
+                                        (format "non-exhaustive match; missing tag ~a" missing-tag)
+                                        source))
+                  (define dispatch-tags (if use-else? explicit-tags (sum-active-tags T)))
                   (define explicit-arms
                     (for/list ([tag (in-list dispatch-tags)])
-                      (define arm-type (list-ref sum-arms tag))
+                      (define arm-type (sum-arm-type T tag))
                       (define tmp-k (binding (gensym 'v) source))
                       (define rows-k
                         (for/fold ([acc '()]) ([row (in-list rows)])
@@ -1338,24 +1371,22 @@
             (match pat
               [(or (? wildcard-pattern?) (? binding?)) (void)]
               [(variant-pattern tag subpat pat-src)
-               (define sum-arms
-                 (match T
-                   [`(⊕ ,as ...) as]
-                   [(? exact-nonnegative-integer? n) #:when (>= n 1) (make-list n '(List))]
-                   [_ (raise-syntax-error 'pre-racket
-                                          (format "expected variant or tag pattern for sum type ~s" (type-datum T))
-                                          pat-src)]))
-               (define n (length sum-arms))
+               (unless (or (match T [`(⊕ ,_ ...) #t] [_ #f])
+                           (and (exact-nonnegative-integer? T) (>= T 1)))
+                 (raise-syntax-error 'pre-racket
+                                     (format "expected variant or tag pattern for sum type ~s" (type-datum T))
+                                     pat-src))
+               (define n (sum-arm-count T))
                (unless (< tag n)
                  (raise-syntax-error 'pre-racket
                                      (format "match tag ~a out of range for ~a-arm sum ~s"
                                              tag n (type-datum T))
                                      pat-src))
-               (when (uninhabited-type? (list-ref sum-arms tag))
+               (when (sum-arm-uninhabited? T tag)
                  (raise-syntax-error 'pre-racket
                                      (format "match clause targets uninhabited 0 arm (tag ~a)" tag)
                                      pat-src))
-               (validate-pattern! subpat (list-ref sum-arms tag) pat-src)]
+               (validate-pattern! subpat (sum-arm-type T tag) pat-src)]
               [(list-pattern subpats rest-pat pat-src)
                (define elems
                  (match T
@@ -1515,7 +1546,33 @@
            [else
             (define last-got (infer-single last-arg "apply last argument" #f reachable? gamma))
             (cond
-              [(or (eq? last-got 'dead) (dead-expr? last-arg))
+              [(eq? last-got 'dead)
+               ;; Unannotated dead tail: tail arity is unknown, but still validate callee,
+               ;; prefix arity bound, and prefix argument types while preserving evaluation order.
+               (when (or (hash-has-key? schemes callee)
+                         (hash-has-key? operations callee)
+                         (not (memq callee '(box-ref empty-vector drop-empty-vector vector-push vector-pop
+                                                     vector-swap vector-ref vector-split-at vector-append
+                                                     put take swap peek))))
+                 (define-values (inputs _outputs)
+                   (signature-parts (call-signature expr callee source reachable? gamma insts #:register-instances? #f)))
+                 (define fixed-k (hash-ref rest-arities callee #f))
+                 (when (and (not fixed-k) (> (length prefix-args) (length inputs)))
+                   (raise-syntax-error 'pre-racket
+                                       (format "~a: expected ~a argument(s), got at least ~a"
+                                               callee (length inputs) (length prefix-args))
+                                       source))
+                 (define check-count (if fixed-k (min (length prefix-args) fixed-k) (length prefix-args)))
+                 (for/fold ([dead? #f])
+                           ([arg (in-list (take prefix-args check-count))]
+                            [want (in-list (take inputs check-count))]
+                            [index (in-naturals 1)])
+                   (define context (format "~a argument ~a" callee index))
+                   (define arg-live? (and reachable? (not dead?)))
+                   (define got (infer-single arg context (and (not (unresolved? (resolve want))) want) arg-live? gamma))
+                   (unless (eq? got 'dead)
+                     (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
+                   (or dead? (dead-expr? arg))))
                (define prefix-tmps (for/list ([_ (in-list prefix-args)]) (binding (gensym 'ap) source)))
                (define tail-tmp (binding (gensym 'at) (expression-source last-arg)))
                (define dead-body
@@ -1543,7 +1600,7 @@
                               (hash-has-key? operations callee)))
                      (let ()
                        (define-values (inputs _outputs)
-                         (signature-parts (call-signature expr callee source reachable? gamma insts)))
+                         (signature-parts (call-signature expr callee source reachable? gamma insts #:register-instances? #f)))
                        (define fixed-k (hash-ref rest-arities callee #f))
                        (cond
                          [(and fixed-k (<= (length prefix-args) fixed-k) (>= (length inputs) fixed-k))
@@ -1567,18 +1624,13 @@
                                 ,(expression `(list->values ,last-arg) (expression-source last-arg))
                                 ,inner-call)
                              source))
-               (define (concrete-type? t)
-                 (cond
-                   [(unknown? (resolve t)) #f]
-                   [(list? (resolve t)) (andmap concrete-type? (resolve t))]
-                   [else #t]))
                (define full-expr
                  (for/fold ([acc unpack-last])
                            ([tmp (in-list (reverse prefix-tmps))]
                             [a (in-list (reverse prefix-args))]
                             [want (in-list (reverse (or prefix-wants (make-list (length prefix-args) #f))))])
                    (define rhs-a
-                     (if (and want (concrete-type? want))
+                     (if (and want (not (unresolved? (resolve want))))
                          (expression `(ann ,a ,want) (expression-source a))
                          a))
                    (expression `(let-values ,(list tmp) #f ,rhs-a ,acc) source)))
@@ -1732,17 +1784,21 @@
          (define list-hint (and (list? expected) `(List ,@expected)))
          (define got (infer-single arg "list->values argument 1" list-hint reachable? gamma))
          (cond
-           [(or (eq? got 'dead) (dead-expr? arg))
+           [(eq? got 'dead)
             (hash-set! dead expr #t)
             'dead]
            [else
-            (match (walk-norm got)
-              [`(List ,elems ...) elems]
-              [other
-               (raise-syntax-error 'pre-racket
-                                   (format "list->values: expected a List type, got ~s"
-                                           (type-datum (resolve other)))
-                                   (expression-source arg))])])]
+            (define elems
+              (match (walk-norm got)
+                [`(List ,elems ...) elems]
+                [other
+                 (raise-syntax-error 'pre-racket
+                                     (format "list->values: expected a List type, got ~s"
+                                             (type-datum (resolve other)))
+                                     (expression-source arg))]))
+            (when (dead-expr? arg)
+              (hash-set! dead expr #t))
+            elems])]
         [`(variant ,tag ,arg)
          (cond
            [(not expected)
@@ -1916,19 +1972,13 @@
                 (and (exact-nonnegative-integer? (resolve (car scrutinee-types)))
                      (>= (resolve (car scrutinee-types)) 1)))
             (define scr-t (resolve (car scrutinee-types)))
-            (define sum-arms
-              (match scr-t
-                [`(⊕ ,as ...) as]
-                [(? exact-nonnegative-integer? n) (make-list n '(List))]))
-            (define active-tags
-              (for/list ([arm-type (in-list sum-arms)] [tag (in-naturals)]
-                         #:unless (uninhabited-type? arm-type))
-                tag))
-            (unless (= (length arms) (length active-tags))
+            (define active-count (sum-active-count scr-t))
+            (unless (= (length arms) active-count)
               (raise-syntax-error 'pre-racket
                                   (format "match+ on ~s requires ~a active branch(es), got ~a"
-                                          (type-datum scr-t) (length active-tags) (length arms))
+                                          (type-datum scr-t) active-count (length arms))
                                   source))
+            (define active-tags (sum-active-tags scr-t))
             (define wrapped-arms
               (for/list ([arm (in-list arms)] [tag (in-list active-tags)])
                 (match-define (variant-arm _ pats arm-body arm-src) arm)

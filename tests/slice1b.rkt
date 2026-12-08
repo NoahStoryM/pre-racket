@@ -313,10 +313,12 @@
         (: dead-apply (→ i32 i32))
         (define (dead-apply _x)
           (apply i32+ 1 (ann (absurd (stop)) (List i32))))
+        (: consume-void-and-i32 (→ Void i32 i32))
+        (define (consume-void-and-i32 _u n) n)
         (: dead-apply-prefix-consume (→ (Box i32) i32))
         (define (dead-apply-prefix-consume b)
           (let-values ([(eb _v) (take b)])
-            (apply i32+ (debox eb) (ann (absurd (stop)) (List Void i32)))))
+            (apply consume-void-and-i32 (debox eb) (ann (absurd (stop)) (List i32)))))
         (: dead-match-plus (→ i32 i32))
         (define (dead-match-plus _x)
           (match+ (absurd (stop))))
@@ -380,4 +382,64 @@
         (define (run) (values (f (tag 0)) (f (tag 2999))))))
     (define wat (compile-datums prog #:opt? #f))
     (check-true (< (string-length wat) 20000))
-    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(0 1)))))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(0 1))))))
+
+  (test-case "polymorphic apply with list variable does not leave unconstrained instances"
+    (define prog
+      '((: choose (∀ ([a : Copy]) (→ a i32 a)))
+        (define (choose x ignored) x)
+        (: f (→ i32))
+        (define (f)
+          (let ([tail (list 1)])
+            (apply choose 42 tail)))))
+    (check-path-a-and-c! prog `(("f" . ,(eval-ok '(42))))))
+
+  (reject "dead-tail apply rejects unknown callee"
+          #rx"unknown function: typo"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad) (apply typo (ann (absurd (stop)) (List i32))))))
+
+  (reject "dead-tail apply rejects arity mismatch"
+          #rx"i32[+]: expected 2 argument[(]s[)], got 3"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad) (apply i32+ 1 (ann (absurd (stop)) (List i32 i32))))))
+
+  (reject "dead-tail apply rejects non-List annotated tail"
+          #rx"apply: last argument must have a [(]List ...[)] type, got i32"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad) (apply i32+ 1 (ann (absurd (stop)) i32)))))
+
+  (reject "dead-tail apply rejects ill-typed prefix argument"
+          #rx"expected i32, got Boolean"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad) (apply i32+ #t (ann (absurd (stop)) (List i32))))))
+
+  (reject "unannotated dead-tail apply rejects ill-typed prefix argument"
+          #rx"expected i32, got Boolean"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: bad (→ i32))
+            (define (bad) (apply i32+ #t (absurd (stop))))))
+
+  (test-case "high-tag sparse Fin n dispatch stays compact in both checking and lowering"
+    (define prog
+      '((: f (→ 12000 i32))
+        (define (f x) (match x [(tag 11999) 10] [_ 20]))
+        (: big (→ 1000000000 i32))
+        (define (big x) (match x [(tag 999999999) 100] [_ 200]))
+        (: run (→ (Values i32 i32 i32 i32)))
+        (define (run)
+          (values (f (tag 0)) (f (tag 11999))
+                  (big (tag 0)) (big (tag 999999999))))))
+    (define wat (compile-datums prog #:opt? #f))
+    (check-true (< (string-length wat) 4000))
+    (check-false (regexp-match? #rx"br_table" wat))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(20 10 200 100)))))))

@@ -293,10 +293,40 @@
        (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
          (bind-pattern-locals sp sg st env))]))
 
+  ;; Choose between a dense br_table and a compact sparse i32.eq/br_if chain
+  ;; so matches with an else branch and high/sparse tags scale with the number
+  ;; of explicit arms rather than the maximum tag value or Fin cardinality.
+  (define (make-tag-dispatch tag-local present-tags label-by-tag else-label trap-label sum-info)
+    (define count (if (list? sum-info) (length sum-info) sum-info))
+    (define table-len (if else-label (if (null? present-tags) 0 (add1 (last present-tags))) count))
+    (define use-sparse?
+      (and else-label
+           (or (null? present-tags)
+               (> table-len (max 16 (* 2 (length present-tags)))))))
+    (cond
+      [use-sparse?
+       (append
+        (append*
+         (for/list ([tag (in-list present-tags)])
+           `((local.get ,tag-local)
+             (i32.const ,tag)
+             (i32.eq)
+             (br_if ,(hash-ref label-by-tag tag)))))
+        `((br ,else-label)))]
+      [else
+       (define default-target (or else-label trap-label))
+       (define table-targets
+         (for/list ([tag (in-range table-len)])
+           (cond
+             [(hash-has-key? label-by-tag tag) (hash-ref label-by-tag tag)]
+             [(and else-label (not (and (list? sum-info) (uninhabited-type? (list-ref sum-info tag))))) else-label]
+             [else trap-label])))
+       `((local.get ,tag-local) (br_table ,@table-targets ,default-target))]))
+
   ;; Fused lowering for (Box (⊕ ...)) / (View (Box (⊕ ...))) with n >= 2 arms:
   ;; evaluate box-arg once into ptr-local, load ONLY the tag at offset 0, dispatch
-  ;; via br_table, and inside each reachable arm load ONLY that arm's active payload
-  ;; slots before lowering the arm body (so put/debox on eb is safe).
+  ;; via br_table (or sparse chain), and inside each reachable arm load ONLY that
+  ;; arm's active payload slots before lowering the arm body (so put/debox on eb is safe).
   (define (lower-fused-boxed-sum-match match-expr box-arg eb-binder sum-arms arms env facts)
     (define box-code (lower box-arg env facts))
     (cond
@@ -308,7 +338,6 @@
        (define base-env (if eb-binder (hash-set env eb-binder (list ptr-local)) env))
        (define arm-facts (retain-facts facts box-arg))
        (define sum-type `(⊕ ,@sum-arms))
-       (define count (length sum-arms))
        (define else-arm (findf (λ (a) (eq? (variant-arm-tag a) 'else)) arms))
        (define arm-by-tag
          (for/hasheqv ([arm (in-list arms)] #:when (integer? (variant-arm-tag arm)))
@@ -316,20 +345,10 @@
        (define done-label (fresh-label! 'done))
        (define trap-label (fresh-label! 'trap))
        (define else-label (and else-arm (fresh-label! 'else)))
-       (define default-target (or else-label trap-label))
-       (define present-tags
-         (for/list ([tag (in-range count)] #:when (hash-has-key? arm-by-tag tag))
-           tag))
+       (define present-tags (sort (hash-keys arm-by-tag) <))
        (define label-by-tag
          (for/hasheqv ([tag (in-list present-tags)])
            (values tag (fresh-label! 'arm))))
-       (define table-len (if else-arm (if (null? present-tags) 0 (add1 (apply max present-tags))) count))
-       (define table-targets
-         (for/list ([tag (in-range table-len)])
-           (cond
-             [(hash-has-key? label-by-tag tag) (hash-ref label-by-tag tag)]
-             [(and else-label (not (uninhabited-type? (list-ref sum-arms tag)))) else-label]
-             [else trap-label])))
        (define expr-types (hash-ref results match-expr))
        (define dead-result? (or (dead-expr? match-expr) (eq? expr-types 'dead)))
        (define result (if dead-result? '() (result-clause expr-types type-names)))
@@ -353,7 +372,7 @@
               `((local.get ,ptr-local) ,(memory-instruction 'i32.load (* 4 i)) (local.set ,loc)))))
          (define arm-env (bind-pattern-locals (car binders) (cons tag-local arm-payload-locals) sum-type base-env))
          (append arm-loads (lower body arm-env arm-facts)))
-       (define inner `((local.get ,tag-local) (br_table ,@table-targets ,default-target)))
+       (define inner (make-tag-dispatch tag-local present-tags label-by-tag else-label trap-label sum-arms))
        (define inner+else
          (if else-arm
              `((block ,else-label ,@inner)
@@ -767,7 +786,6 @@
       [tagged-sum-info
        => (λ (sum-info)
             (define sum-type (car scrutinee-types))
-            (define count (if (list? sum-info) (length sum-info) sum-info))
             (define max-payload (sub1 (type-slots sum-type type-names)))
             (define tag-local (new-local!))
             (define payload-locals (new-locals! max-payload))
@@ -778,20 +796,10 @@
             (define done-label (fresh-label! 'done))
             (define trap-label (fresh-label! 'trap))
             (define else-label (and else-arm (fresh-label! 'else)))
-            (define default-target (or else-label trap-label))
-            (define present-tags
-              (for/list ([tag (in-range count)] #:when (hash-has-key? arm-by-tag tag))
-                tag))
+            (define present-tags (sort (hash-keys arm-by-tag) <))
             (define label-by-tag
               (for/hasheqv ([tag (in-list present-tags)])
                 (values tag (fresh-label! 'arm))))
-            (define table-len (if else-arm (if (null? present-tags) 0 (add1 (apply max present-tags))) count))
-            (define table-targets
-              (for/list ([tag (in-range table-len)])
-                (cond
-                  [(hash-has-key? label-by-tag tag) (hash-ref label-by-tag tag)]
-                  [(and else-label (not (and (list? sum-info) (uninhabited-type? (list-ref sum-info tag))))) else-label]
-                  [else trap-label])))
             (define expr-types (hash-ref results expr))
             (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
             (define result (if dead-result? '() (result-clause expr-types type-names)))
@@ -804,7 +812,7 @@
               (match-define (variant-arm _ binders body _) arm)
               (define arm-env (bind-pattern-locals (car binders) (cons tag-local payload-locals) sum-type env))
               (lower body arm-env arm-facts))
-            (define inner `((local.get ,tag-local) (br_table ,@table-targets ,default-target)))
+            (define inner (make-tag-dispatch tag-local present-tags label-by-tag else-label trap-label sum-info))
             (define inner+else
               (if else-arm
                   `((block ,else-label ,@inner)
