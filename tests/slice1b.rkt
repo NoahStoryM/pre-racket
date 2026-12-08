@@ -429,6 +429,37 @@
             (: bad (→ i32))
             (define (bad) (apply i32+ #t (absurd (stop))))))
 
+  (test-case "unannotated dead-tail apply preserves prefix type context and leaves unknown tail type params unconstrained"
+    (define prog
+      '((: stop (→ 0))
+        (define (stop) (stop))
+        (: consume (→ (EBox i32) i32 i32))
+        (define (consume eb n) (debox eb) n)
+        (: pick-fin (→ 2 i32 i32))
+        (define (pick-fin t n) (match t [(tag 0) n] [(tag 1) (i32+ n 1)]))
+        (: poly-two (∀ ([a : Copy] [b : Copy]) (→ a b i32)))
+        (define (poly-two _x _y) 0)
+        (: dead-ebox (→ i32 i32))
+        (define (dead-ebox _x) (apply consume (ebox) (absurd (stop))))
+        (: dead-tag (→ i32 i32))
+        (define (dead-tag _x) (apply pick-fin (tag 1) (absurd (stop))))
+        (: dead-poly (→ i32 i32))
+        (define (dead-poly _x) (apply poly-two 42 (absurd (stop))))
+        (: live (→ i32))
+        (define (live) 7)))
+    (define wat (compile-datums prog #:opt? #f))
+    (check-true (regexp-match? #rx"call [$]alloc-4" wat))
+    (check-path-a-and-c! prog `(("live" . ,(eval-ok '(7))))))
+
+  (reject "unannotated dead-tail apply enforces resolved kind constraints from prefix"
+          #rx"pick-copy: type parameter requires a Copy type, got [(]Box i32[)]"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: pick-copy (∀ ([a : Copy]) (→ a i32 i32)))
+            (define (pick-copy ignored n) n)
+            (: bad (→ i32))
+            (define (bad) (apply pick-copy (put (ebox) 1) (absurd (stop))))))
+
   (test-case "high-tag sparse Fin n dispatch stays compact in both checking and lowering"
     (define prog
       '((: f (→ 12000 i32))

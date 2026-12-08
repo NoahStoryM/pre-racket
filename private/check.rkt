@@ -1548,31 +1548,37 @@
             (cond
               [(eq? last-got 'dead)
                ;; Unannotated dead tail: tail arity is unknown, but still validate callee,
-               ;; prefix arity bound, and prefix argument types while preserving evaluation order.
-               (when (or (hash-has-key? schemes callee)
+               ;; prefix arity bound, prefix argument types, and resolved kind constraints
+               ;; while preserving prefix type context and left-to-right evaluation order.
+               (define prefix-wants
+                 (if (or (hash-has-key? schemes callee)
                          (hash-has-key? operations callee)
                          (not (memq callee '(box-ref empty-vector drop-empty-vector vector-push vector-pop
                                                      vector-swap vector-ref vector-split-at vector-append
                                                      put take swap peek))))
-                 (define-values (inputs _outputs)
-                   (signature-parts (call-signature expr callee source reachable? gamma insts #:register-instances? #f)))
-                 (define fixed-k (hash-ref rest-arities callee #f))
-                 (when (and (not fixed-k) (> (length prefix-args) (length inputs)))
-                   (raise-syntax-error 'pre-racket
-                                       (format "~a: expected ~a argument(s), got at least ~a"
-                                               callee (length inputs) (length prefix-args))
-                                       source))
-                 (define check-count (if fixed-k (min (length prefix-args) fixed-k) (length prefix-args)))
-                 (for/fold ([dead? #f])
-                           ([arg (in-list (take prefix-args check-count))]
-                            [want (in-list (take inputs check-count))]
-                            [index (in-naturals 1)])
-                   (define context (format "~a argument ~a" callee index))
-                   (define arg-live? (and reachable? (not dead?)))
-                   (define got (infer-single arg context (and (not (unresolved? (resolve want))) want) arg-live? gamma))
-                   (unless (eq? got 'dead)
-                     (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
-                   (or dead? (dead-expr? arg))))
+                     (let ()
+                       (define-values (inputs _outputs)
+                         (signature-parts (call-signature expr callee source reachable? gamma insts)))
+                       (define fixed-k (hash-ref rest-arities callee #f))
+                       (when (and (not fixed-k) (> (length prefix-args) (length inputs)))
+                         (raise-syntax-error 'pre-racket
+                                             (format "~a: expected ~a argument(s), got at least ~a"
+                                                     callee (length inputs) (length prefix-args))
+                                             source))
+                       (define check-count (if fixed-k (min (length prefix-args) fixed-k) (length prefix-args)))
+                       (for/fold ([dead? #f])
+                                 ([arg (in-list (take prefix-args check-count))]
+                                  [want (in-list (take inputs check-count))]
+                                  [index (in-naturals 1)])
+                         (define context (format "~a argument ~a" callee index))
+                         (define arg-live? (and reachable? (not dead?)))
+                         (define got (infer-single arg context (and (not (unresolved? (resolve want))) want) arg-live? gamma))
+                         (unless (eq? got 'dead)
+                           (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
+                         (or dead? (dead-expr? arg)))
+                       (append (take inputs check-count)
+                               (make-list (- (length prefix-args) check-count) #f)))
+                     #f))
                (define prefix-tmps (for/list ([_ (in-list prefix-args)]) (binding (gensym 'ap) source)))
                (define tail-tmp (binding (gensym 'at) (expression-source last-arg)))
                (define dead-body
@@ -1581,8 +1587,15 @@
                              source))
                (define full-expr
                  (for/fold ([acc dead-body])
-                           ([tmp (in-list (reverse prefix-tmps))] [a (in-list (reverse prefix-args))])
-                   (expression `(let-values ,(list tmp) #f ,a ,acc) source)))
+                           ([tmp (in-list (reverse prefix-tmps))]
+                            [a (in-list (reverse prefix-args))]
+                            [want (in-list (reverse (or prefix-wants (make-list (length prefix-args) #f))))])
+                   (define resolved-want (and want (resolve want)))
+                   (define rhs-a
+                     (if (and resolved-want (not (unresolved? resolved-want)))
+                         (expression `(ann ,a ,resolved-want) (expression-source a))
+                         a))
+                   (expression `(let-values ,(list tmp) #f ,rhs-a ,acc) source)))
                (hash-set! rewritten expr full-expr)
                (infer full-expr env expected reachable? gamma)]
               [else
