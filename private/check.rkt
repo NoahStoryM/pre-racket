@@ -898,29 +898,29 @@
          (raise-syntax-error 'pre-racket
                              (format "non-exhaustive match; missing tag(s): ~a" (string-join missing ", "))
                              source))
-       (hash-set! resolved-matches expr resolved-arms)
-       (define branch-reachable? (and reachable? (not scrutinee-dead?)))
-       (define merged
-         (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
-           (define arm-tag (variant-arm-tag arm))
-           (define arm-type (if (eq? arm-tag 'else) sum-type (sum-arm-type sum-type arm-tag)))
-           (define binder (car (variant-arm-binders arm)))
-           (define branch-env (hash-set env binder arm-type))
-           (define branch-gamma (gamma-add-binder gamma binder arm-type))
-           (define arm-body (variant-arm-body arm))
-           (define target (combine-expected expected (widen-sibling-hint branch-expected)))
-           (define actual (infer arm-body branch-env target branch-reachable? branch-gamma))
-           (define actual-live
-             (if (dead-expr? arm-body)
-                 'dead
-                 (coerce-expected-results! expected actual arm-body branch-gamma branch-reachable?
-                                           (variant-arm-source arm) "match branch result")))
-           (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match branch result")))
        (cond
          [scrutinee-dead?
           (hash-set! dead expr #t)
+          (hash-set! resolved-matches expr '())
           'dead]
          [else
+          (hash-set! resolved-matches expr resolved-arms)
+          (define merged
+            (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
+              (define arm-tag (variant-arm-tag arm))
+              (define arm-type (if (eq? arm-tag 'else) sum-type (sum-arm-type sum-type arm-tag)))
+              (define binder (car (variant-arm-binders arm)))
+              (define branch-env (hash-set env binder arm-type))
+              (define branch-gamma (gamma-add-binder gamma binder arm-type))
+              (define arm-body (variant-arm-body arm))
+              (define target (combine-expected expected (widen-sibling-hint branch-expected)))
+              (define actual (infer arm-body branch-env target reachable? branch-gamma))
+              (define actual-live
+                (if (dead-expr? arm-body)
+                    'dead
+                    (coerce-expected-results! expected actual arm-body branch-gamma reachable?
+                                              (variant-arm-source arm) "match branch result")))
+              (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match branch result")))
           (when (or (not merged) (eq? merged 'dead))
             (hash-set! dead expr #t))
           (or merged 'dead)])]
@@ -1585,9 +1585,19 @@
            (match-define (variant-arm _ pats arm-body arm-src) arm)
            (list pats arm-body arm-src)))
        (define tree (compile-matrix (list scr-var) (list scr-type) init-rows))
-       (define full-expr (if existing-var tree (wrap-bind scr-var scrutinee tree source)))
-       (hash-set! rewritten expr full-expr)
-       (infer full-expr env expected reachable? gamma)]))
+       (cond
+         [(dead-expr? scrutinee)
+          (define kernel-absurd (expression `(match ,scrutinee ()) source))
+          (hash-set! dead kernel-absurd #t)
+          (hash-set! resolved-matches kernel-absurd '())
+          (hash-set! results kernel-absurd (or expected 'dead))
+          (hash-set! rewritten expr kernel-absurd)
+          (hash-set! dead expr #t)
+          'dead]
+         [else
+          (define full-expr (if existing-var tree (wrap-bind scr-var scrutinee tree source)))
+          (hash-set! rewritten expr full-expr)
+          (infer full-expr env expected reachable? gamma)])]))
 
   (define (split-at-expr? e)
     (match (expression-form e)

@@ -271,10 +271,13 @@
             (: bad (→ i32))
             (define (bad) (apply g (put (ebox) 1) (absurd (stop))))))
 
-  (test-case "A5: valid rest prefix with unannotated dead tail preserves context and side effects"
+  (test-case "A5: valid rest prefix with unannotated dead tail preserves context and left-to-right side effects"
     (define prog
       '((: stop (→ 0))
         (define (stop) (stop))
+        (: make-tag (→ i32 2))
+        (define (make-tag n)
+          (if (i32= n 0) (tag 0) (tag 1)))
         (: h (→ (EBox i32) (List 2 i32) i32))
         (define (h eb . xs)
           (debox eb)
@@ -282,13 +285,42 @@
             [(list (tag 0) n) n]
             [(list (tag 1) n) (i32+ n 1)]))
         (: dead-rest (→ i32 i32))
-        (define (dead-rest _x)
-          (apply h (ebox) (tag 1) (absurd (stop))))
+        (define (dead-rest x)
+          (apply h (ebox) (make-tag x) (absurd (stop))))
         (: live (→ i32))
         (define (live)
           (apply h (ebox) (tag 1) (list 41)))))
-    (define wat (compile-datums prog #:opt? #f))
-    (check-true (regexp-match? #rx"call [$]alloc-4" wat))
+    (for ([opt? (in-list '(#f #t))])
+      (define wat (compile-datums prog #:opt? opt?))
+      (define forms (cdr (call-with-input-string wat read)))
+      (define exports
+        (for/hash ([f (in-list forms)]
+                   #:when (match f [`(export ,_ (func ,_)) #t] [_ #f]))
+          (match-define `(export ,name (func ,sym)) f)
+          (values name sym)))
+      (define user-fn-syms
+        (for/list ([f (in-list forms)]
+                   #:when (match f
+                            [`(func ,sym ,_ ...)
+                             (regexp-match? #rx"^[$]f[0-9]+$" (symbol->string sym))]
+                            [_ #f]))
+          (cadr f)))
+      (define stop-sym (list-ref user-fn-syms 0))
+      (define make-tag-sym (list-ref user-fn-syms 1))
+      (define dead-sym (hash-ref exports "dead-rest"))
+      (define dead-fn
+        (for/first ([f (in-list forms)]
+                    #:when (match f [`(func ,sym ,_ ...) (eq? sym dead-sym)] [_ #f]))
+          f))
+      (check-not-false dead-fn (format "dead-rest function not found (opt?=~a)" opt?))
+      (define calls
+        (let loop ([node dead-fn] [acc '()])
+          (match node
+            [`(call ,target) (cons target acc)]
+            [(cons a d) (loop d (loop a acc))]
+            [_ acc])))
+      (check-equal? (reverse calls) (list '$alloc-4 make-tag-sym stop-sym)
+                    (format "dead-rest must execute prefix calls left-to-right before stop (opt?=~a)" opt?)))
     (check-path-a-and-c! prog `(("live" . ,(eval-ok '(42))))))
 
   ;; ------------------------------------------------------------------
@@ -360,4 +392,37 @@
             [(variant 1 n) n]))
         (: live (→ i32))
         (define (live) 6)))
-    (check-path-a-and-c! kernel-prog `(("live" . ,(eval-ok '(6)))) #:tier 'kernel)))
+    (check-path-a-and-c! kernel-prog `(("live" . ,(eval-ok '(6)))) #:tier 'kernel))
+
+  (test-case "A6: unreachable arms on annotated Dead scrutinee do not leak type constraints into live code"
+    (define prog
+      '((: stop (→ 0))
+        (define (stop) (stop))
+        (: f (→ Boolean i32))
+        (define (f c)
+          (let ([b (ebox)])
+            (if c
+                (match+ (ann (absurd (stop)) (⊕ i32))
+                  [_ (let-values ([(e _v) (take (put b #t))])
+                       (begin (debox e) 0))])
+                (let-values ([(e v) (take (put b 7))])
+                  (begin (debox e) v)))))
+        (: probe (→ i32))
+        (define (probe) (f #f))))
+    (check-path-a-and-c! prog `(("probe" . ,(eval-ok '(7)))))
+    (define kernel-prog
+      '((: stop (→ 0))
+        (define (stop) (stop))
+        (: f (→ Boolean i32))
+        (define (f c)
+          (let-values ([(b) (ebox)])
+            (if c
+                (match (ann (match (stop)) (⊕ i32))
+                  [(variant 0 _x)
+                   (let-values ([(e _v) (take (put b #t))])
+                     (let-values ([(u) (debox e)]) 0))])
+                (let-values ([(e v) (take (put b 7))])
+                  (let-values ([(u) (debox e)]) v)))))
+        (: probe (→ i32))
+        (define (probe) (f #f))))
+    (check-path-a-and-c! kernel-prog `(("probe" . ,(eval-ok '(7)))) #:tier 'kernel)))
