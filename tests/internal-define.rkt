@@ -348,4 +348,74 @@
          "(define (bad)\n"
          "  (define n 1)\n"
          "  (ann (ebox) (EBox i32))\n"
-         "  (match _ [(list b) (debox b) n]))\n"))))))
+         "  (match _ [(list b) (debox b) n]))\n")))))
+
+  (reject "duplicate ordinary `_` binding across define and define-values is rejected"
+          #rx"duplicate definition in body: _"
+          '((: probe (→ i32))
+            (define (probe)
+              (define _ 3)
+              (define-values (_) 4)
+              _)))
+
+  (reject "duplicate ordinary `_` binding via define-values . rest is rejected"
+          #rx"duplicate definition in body: _"
+          '((: probe (→ i32))
+            (define (probe)
+              (define _ 3)
+              (define-values (a . _) (values 1 2))
+              a)))
+
+  (test-case "macro expanding to internal define or define-values works in body position"
+    (define prog-src
+      (string-append
+       "#lang pre-racket\n"
+       "(define-syntax-rule (bind id rhs) (define id rhs))\n"
+       "(define-syntax-rule (bind2 a b rhs) (define-values (a b) rhs))\n"
+       "(: probe (→ i32))\n"
+       "(define (probe)\n"
+       "  (bind x 3)\n"
+       "  (bind2 y z (values (i32+ x 4) 10))\n"
+       "  (i32+ y z))\n"))
+    (define ns (make-base-namespace))
+    (define in (open-input-string prog-src))
+    (port-count-lines! in)
+    (define stx
+      (parameterize ([read-accept-reader #t])
+        (read-syntax 'macro-internal-define-test in)))
+    (parameterize ([current-namespace ns]
+                   [current-load-relative-directory repo-root])
+      (eval stx)
+      (define mod-name (syntax-e (cadr (syntax->list stx))))
+      (define wat (dynamic-require `',mod-name 'wat))
+      (check-true (string? wat))
+      (when (and wat2wasm wasm-validate wasm-interp)
+        (define tmp-dir (make-temporary-file "pre-racket-midef-~a" 'directory))
+        (dynamic-wind
+          void
+          (λ ()
+            (define wat-path (build-path tmp-dir "m.wat"))
+            (define wasm-path (build-path tmp-dir "m.wasm"))
+            (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+            (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+            (check-true ok1 e1)
+            (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+            (check-true ok2 e2)
+            (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+            (check-true ok3 e3)
+            (check-equal? (hash-ref (parse-wabt-output o3) "probe") (eval-ok '(17))))
+          (λ () (delete-directory/files tmp-dir))))))
+
+  (test-case "duplicate across direct define and macro-produced define is rejected"
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"duplicate definition in body: x" (exn-message e))))
+     (λ ()
+       (compile-source
+        (string-append
+         "#lang pre-racket\n"
+         "(define-syntax-rule (bind id rhs) (define id rhs))\n"
+         "(: bad (→ i32))\n"
+         "(define (bad)\n"
+         "  (define x 1)\n"
+         "  (bind x 2)\n"
+         "  x)\n"))))))

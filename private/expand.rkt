@@ -267,7 +267,7 @@
       [else all*]))
 
   (define (check-body-duplicates! ids seen call)
-    (for ([id (in-list ids)] #:unless (eq? (syntax-e id) '_))
+    (for ([id (in-list ids)])
       (when (ormap (λ (prev) (bound-identifier=? prev id)) seen)
         (raise-syntax-error 'pre-racket
                             (format "duplicate definition in body: ~a" (syntax-e id))
@@ -282,13 +282,22 @@
     (match bodies
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
-       (define (local-def-head? sym)
+       (define head-macro
          (syntax-parse first
            [(h:id . _)
-            (and (eq? (syntax-e #'h) sym)
-                 (not (head-rule #'h ctx)))]
+            (define r (head-rule #'h ctx))
+            (and r (cons #'h r))]
+           [_ #f]))
+       (define (local-def-head? sym)
+         (syntax-parse first
+           [(h:id . _) (eq? (syntax-e #'h) sym)]
            [_ #f]))
        (cond
+         [head-macro
+          (define expanded
+            (syntax-local-apply-transformer (pre-racket-rule-transform (cdr head-macro))
+                                            (car head-macro) 'expression ctx first))
+          (walk-body (cons expanded rest) ctx site seen)]
          [(local-def-head? 'define)
           (syntax-parse first
             [(_ (fn:id . _) _ ...)
@@ -307,7 +316,7 @@
              (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
              (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
              (define id* (car (bind-group! (list id-in) child call)))
-             (define seen* (if (eq? (syntax-e id-in) '_) seen-in (cons id-in seen-in)))
+             (define seen* (cons id-in seen-in))
              (datum->syntax first
                             (list #'let-values
                                   (list (list (list id*) rhs*))
@@ -331,7 +340,7 @@
              (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
              (define all* (bind-group! all-in child call))
              (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
-             (define seen* (append (filter (λ (x) (not (eq? (syntax-e x) '_))) all-in) seen-in))
+             (define seen* (append all-in seen-in))
              (datum->syntax first
                             (list #'let-values
                                   (list (list pat* rhs*))
