@@ -382,22 +382,22 @@ traversals without lifetime annotations:
   vacuously satisfied on that path. `0` / `Nothing` (and any `zero-factor?` type
   such as `(⊗ 0 i32)`) is valid in function return types and `⊕` sum arms, and
   disallowed in user function parameter positions (alongside `Box`/`EBox`/`struct` fields).
-- `(⊕ T)` (also written `(⊎ T)` or `(U T)`) normalizes to `T` (tagless 1-ary sum).
-- Unlike Typed Racket's untagged set union `∪`, `(U A B ...)` is a **tagged disjoint union** (`⊕` / `⊎`): `(U i32 i32)` has two distinct arms (tags `0` and `1`), `(U A B)` is distinct from `(U B A)`, and `(U 1 1)` normalizes to `2`.
-- `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
+- `(⊕ T)` (also written `(⊎ T)` or `(U T)`) preserves its 1-arm sum wrapper rather than collapsing to `T` (mixing `(⊕ T)` and `T` is a type error; construct with `(variant 0 e)` and eliminate with `match`). The backend still applies the single-inhabited-arm optimization, so `(⊕ T)` occupies 0 tag slots (the same Wasm layout as `T`).
+- Unlike Typed Racket's untagged set union `∪`, `(U A B ...)` is a **tagged disjoint union** (`⊕` / `⊎`): `(U i32 i32)` has two distinct arms (tags `0` and `1`), `(U A B)` is distinct from `(U B A)`, and `(U (List) (List))` normalizes to `2`.
+- `(⊕ T0 T1 ... Tn-1)` (`n ≥ 1`) is **non-flattening** (nested sums like
   `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
   reorders `0` arms—so `0` / `Nothing` acts as uninhabited tag padding for sparse custom tag
   layouts (e.g., `(define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))` places `i32`
-  at tag `2` and `Box i32` at tag `5`, while `match` and `match`
-  omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
-  nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
+  at tag `2` and `Box i32` at tag `5`, while `match` and `match+`
+  omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `List`/`⊗` tuple, `0`, or a
+  nested `⊕`. On Wasm, when at least two arms are inhabited it occupies `1 + max_i slots(Ti)` `i32` slots: tag
   followed by active payload slots and zero padding.
 - **Finite type literals (`Fin n`)**: An exact nonnegative integer `n` in type
-  position is the canonical form of the `n`-way sum of `1`s (`0` is empty sum,
-  `1` is unit, and `(⊕ 1 ... 1)` with `n ≥ 2` arms normalizes to the integer `n`
+  position is the canonical form of the `n`-way sum of `(List)`s (`0 = (⊕)` is the empty sum,
+  `1 = (⊕ (List))` is the 0-slot unit sum, and `(⊕ (List) ... (List))` with `n` arms normalizes to the integer `n`
   directly in $O(1)$ space rather than expanding). For `n ≥ 2`, it occupies 1
   `i32` tag slot and 0 payload slots. Usable in signatures, `define-type`, `ann`,
-  `inst-at`, and `Box`/`EBox` payloads; construct with `(variant k)` and
+  `inst-at`, and `Box`/`EBox` payloads; construct with `(tag k)` (or `(variant k (list))`) and
   eliminate with `match`.
 
 ```racket
