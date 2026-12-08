@@ -425,4 +425,36 @@
                   (let-values ([(u) (debox e)]) v)))))
         (: probe (→ i32))
         (define (probe) (f #f))))
-    (check-path-a-and-c! kernel-prog `(("probe" . ,(eval-ok '(7)))) #:tier 'kernel)))
+    (check-path-a-and-c! kernel-prog `(("probe" . ,(eval-ok '(7)))) #:tier 'kernel))
+
+  ;; ------------------------------------------------------------------
+  ;; PR 2 regressions: single-pass apply refinement & prefix propagation
+  ;; ------------------------------------------------------------------
+  (test-case "PR2: general apply proves expected result refinement inside synthesized binder scope"
+    (define prog
+      '((: f (→ (List (Refine [n : i32] (= n 2))) (Refine [r : i32] (= r 3))))
+        (define (f xs) (apply i32+ 1 xs))
+        (: probe (→ i32))
+        (define (probe) (f (list 2)))))
+    (check-path-a-and-c! prog `(("probe" . ,(eval-ok '(3))))))
+
+  (test-case "PR2: earlier prefix arg specializes subsequent prefix arg on unannotated Dead-tail apply"
+    (define prog
+      '((: stop (→ 0))
+        (define (stop) (stop))
+        (: f (∀ ([t : Copy]) (→ t (⊕ t Boolean) i32 i32)))
+        (define (f _a _b i) i)
+        (: g (→ i32 i32))
+        (define (g _x) (apply f 4 (variant 0 5) (absurd (stop))))
+        (: live (→ i32))
+        (define (live) (f 4 (ann (variant 0 5) (⊕ i32 Boolean)) 11))))
+    (check-path-a-and-c! prog `(("live" . ,(eval-ok '(11))))))
+
+  (reject "PR2: annotated Dead-tail apply still enforces live prefix refinement check"
+          #rx"refinement failed"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: f (→ (Refine [n : i32] (> n 0)) i32 i32))
+            (define (f _x y) y)
+            (: g (→ i32))
+            (define (g) (apply f -1 (ann (absurd (stop)) (List i32)))))))
