@@ -41,11 +41,11 @@
         (map (λ (form) (datum->syntax #f form))
              '((: pick (→ (⊕ 1 i32) (Values i32 i32)))
                (define (pick s)
-                 (match/values-at s
-                   [(0 _) (values 7 8)]
-                   [(1 x) (values x (i32+ x 1))]))
+                 (match s
+                   [(variant 0 _) (values 7 8)]
+                   [(variant 1 x) (values x (i32+ x 1))]))
                (: probe (→ (Values i32 i32)))
-               (define (probe) (pick (values-at 1 19))))))))
+               (define (probe) (pick (variant 1 19))))))))
     (define mod (lower-to-wasm checked))
     (check-true (wasm-module? mod))
     (check-equal? (wasm-module-exports mod) (list (wasm-export "probe" 'func '$f1)))
@@ -164,13 +164,13 @@
          ;; $f0: sum-list (pure read-only traversal -> 0 i32.store)
          (: sum-list (→ (View (Listof i32)) i32))
          (define (sum-list xs)
-           (match (box-ref xs)
+           (match+ (box-ref xs)
              [(nil) 0]
              [(cons h t) (i32+ h (sum-list t))]))
          ;; $f1: get-tail (returns sub-view -> 0 i32.store)
          (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
          (define (get-tail xs)
-           (match (box-ref xs)
+           (match+ (box-ref xs)
              [(nil) xs]
              [(cons _ t) t])))))
 
@@ -220,13 +220,13 @@
          ;; $f0: fused take+match on asymmetric sum (0-slot Empty vs 4-slot Quad)
          (: sum-asym-box (→ Asym i32))
          (define (sum-asym-box x)
-           (let-values ([(eb val) (take x)]) (match val [(empty) (debox eb) 0]
+           (let-values ([(eb val) (take x)]) (match+ val [(empty) (debox eb) 0]
              [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
-         ;; $f1: fused (match (box-ref v) ...) on asymmetric View sum
+         ;; $f1: fused (match+ (box-ref v) ...) on asymmetric View sum
          (: sum-asym-view-direct (→ (View Asym) i32))
          (define (sum-asym-view-direct v)
-           (match (box-ref v)
+           (match+ (box-ref v)
              [(empty) 0]
              [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))]))
 
@@ -234,7 +234,7 @@
          (: sum-asym-view-let (→ (View Asym) i32))
          (define (sum-asym-view-let v)
            (let ([x (box-ref v)])
-             (match x
+             (match+ x
                [(empty) 0]
                [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))])))
 
@@ -242,7 +242,7 @@
          (: sum-asym-sparse (→ (Box (⊕ 0 Empty Quad)) i32))
          (define (sum-asym-sparse x)
            (let-values ([(eb val) (take x)])
-             (match val
+             (match+ val
                [(empty) (debox eb) 0]
                [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
@@ -250,7 +250,7 @@
          (: is-quad-box (→ Asym i32))
          (define (is-quad-box x)
            (let-values ([(eb val) (take x)])
-             (match val
+             (match+ val
                [(empty) (debox eb) 0]
                [(quad _a _b _c _d) (debox eb) 1]))))))
 
@@ -321,7 +321,7 @@
       (check-equal? (count-ops view-body 'i32.store) 0)
       (check-equal? (count-allocator-calls view-body #rx"^\\$(alloc|free)-") 0)))
 
-  (test-case "Single-inhabited-arm sum niche layout elides tag, br_table, and collapses (Box (⊕ 0 1)) to ZST"
+  (test-case "Single-inhabited-arm sum niche layout elides tag, br_table, and collapses (Box (⊕ 0 (List))) to ZST"
     (define (count-ops instrs op)
       (for/sum ([ins (in-list instrs)])
         (match ins
@@ -348,16 +348,16 @@
     (define (func-by-id mod id)
       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod)))
 
-    ;; Part A: ZST collapse for (Box (⊕ 0 1)) -> 0 allocator buckets/calls, 0 loads, 0 stores, 0 br_table.
+    ;; Part A: ZST collapse for (Box (⊕ 0 (List))) -> 0 allocator buckets/calls, 0 loads, 0 stores, 0 br_table.
     (define zst-mod
       (compile-datums-wasm
        '((: zst-sum-box (→ i32))
          (define (zst-sum-box)
-           (let* ([b (put (ann (ebox) (EBox (⊕ 0 1))) (values-at 1 (vector)))]
-                  [r (view (b) (match/values-at (box-ref b) [(1 _) 7]))])
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 (List)))) (variant 1 (list)))]
+                  [r (view (b) (match (box-ref b) [(variant 1 _) 7]))])
              (let*-values ([(eb v) (take b)])
                (debox eb)
-               (match/values-at v [(1 _) r])))))))
+               (match v [(variant 1 _) r])))))))
     (define zst-wat (wasm-module->wat zst-mod))
     (check-false (regexp-match? #rx"[$]alloc-|[$]free-" zst-wat))
     (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'br_table) 0)
@@ -373,47 +373,47 @@
          ;; $f0: (⊕ 0 i32) -> 1 param slot, 1 result slot, 0 br_table, no tag i32.const 1
          (: unwrap-i32 (→ (⊕ 0 i32) i32))
          (define (unwrap-i32 s)
-           (match/values-at s [(1 x) x]))
+           (match s [(variant 1 x) x]))
          ;; $f1: construct (⊕ 0 i32) -> 1 result slot, no tag i32.const 1
          (: mk-i32 (→ i32 (⊕ 0 i32)))
-         (define (mk-i32 n) (values-at 1 n))
+         (define (mk-i32 n) (variant 1 n))
          ;; $f2: (⊕ 0 Point 0) -> 2 param slots, 1 result slot, 0 br_table
          (: unwrap-point (→ (⊕ 0 Point 0) i32))
          (define (unwrap-point s)
-           (match/values-at s [(1 (point x y)) (i32+ x y)]))
-         ;; $f3: (⊕ 0 1) -> 0 param slots, 0 result slots, 0 br_table
-         (: id-unit-sum (→ (⊕ 0 1) (⊕ 0 1)))
+           (match s [(variant 1 (point x y)) (i32+ x y)]))
+         ;; $f3: (⊕ 0 (List)) -> 0 param slots, 0 result slots, 0 br_table
+         (: id-unit-sum (→ (⊕ 0 (List)) (⊕ 0 (List))))
          (define (id-unit-sum s)
-           (match/values-at s [(1 u) (values-at 1 u)]))
+           (match s [(variant 1 u) (variant 1 u)]))
          ;; $f4: (Box (⊕ 0 i32)) uses $alloc-4 / $free-4 (not 8-byte)
          (: box-i32-sum (→ i32))
          (define (box-i32-sum)
-           (let* ([b (put (ann (ebox) (EBox (⊕ 0 i32))) (values-at 1 42))])
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 i32))) (variant 1 42))])
              (let*-values ([(eb v) (take b)])
                (debox eb)
-               (match v [x x]))))
+               (match+ v [x x]))))
          ;; $f5: (Box (⊕ 0 Point)) via take+match -> 2 loads (offset=0, offset=4), 0 br_table
          (: take-point-sum (→ (Box (⊕ 0 Point)) i32))
          (define (take-point-sum b)
            (let-values ([(eb v) (take b)])
-             (match v
+             (match+ v
                [(point x y) (debox eb) (i32+ x y)])))
          ;; $f6: (View (Box (⊕ 0 Point))) via box-ref -> 2 loads (offset=0, offset=4), 0 stores, 0 br_table
          (: view-point-sum (→ (View (Box (⊕ 0 Point))) i32))
          (define (view-point-sum v)
-           (match (box-ref v)
+           (match+ (box-ref v)
              [(point x y) (i32+ x y)]))
          ;; $f7: Wrap([s : (⊕ 0 i32)] [y : i32]) -> 2 param slots
          (: unwrap-wrap (→ Wrap i32))
          (define (unwrap-wrap w)
            (match w
-             [(wrap s y) (i32+ (match s [x x]) y)]))
+             [(wrap s y) (i32+ (match+ s [x x]) y)]))
          ;; $f8: Nested (⊕ (⊕ 0 i32) (Box i32)) -> 2 param slots (1 tag + 1 payload)
          (: unwrap-nested (→ (⊕ (⊕ 0 i32) (Box i32)) i32))
          (define (unwrap-nested s)
-           (match/values-at s
-             [(0 inner) (match inner [x x])]
-             [(1 b) (let*-values ([(eb x) (take b)]) (debox eb) x)])))))
+           (match s
+             [(variant 0 inner) (match+ inner [x x])]
+             [(variant 1 b) (let*-values ([(eb x) (take b)]) (debox eb) x)])))))
 
     (check-equal? (length (wasm-func-params (func-by-id mod '$f0))) 1)
     (check-equal? (length (wasm-func-results (func-by-id mod '$f0))) 1)

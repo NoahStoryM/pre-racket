@@ -24,7 +24,7 @@
 ;; fuses into a single tag-first br_table loading only active arm slots.
 (define-syntax-rule (match/box [eb expr] [pat body0 body ...] ...)
   (let-values ([(eb val) (take expr)])
-    (match val
+    (match+ val
       [pat body0 body ...] ...)))
 
 ;; --- Consuming linear decoder ---
@@ -61,17 +61,17 @@
 (define (decode-payload-view xs rem acc recs total)
   (if (i32= rem 0)
       (decode-records-view xs (i32+ recs 1) (i32+ total acc))
-      (match (box-ref xs)
+      (match+ (box-ref xs)
         [(bnil) (values 1 recs total)]
         [(bcons b rest)
          (decode-payload-view rest (i32- rem 1) (i32+ acc b) recs total)])))
 
 (: decode-records-view (→ (View ByteList) i32 i32 (Values i32 i32 i32)))
 (define (decode-records-view xs recs total)
-  (match (box-ref xs)
+  (match+ (box-ref xs)
     [(bnil) (values 0 recs total)]
     [(bcons _tag after-tag)
-     (match (box-ref after-tag)
+     (match+ (box-ref after-tag)
        [(bnil) (values 1 recs total)]
        [(bcons len after-len)
         (decode-payload-view after-len len 0 recs total)])]))
@@ -83,10 +83,10 @@
 ;; --- Helpers & exported test vectors ---
 
 (: make-nil (→ ByteList))
-(define (make-nil) (put (ebox) (values-at 0 (bnil))))
+(define (make-nil) (put (ebox) (variant 0 (bnil))))
 
 (: make-cons (→ i32 ByteList ByteList))
-(define (make-cons b rest) (put (ebox) (values-at 1 (bcons b rest))))
+(define (make-cons b rest) (put (ebox) (variant 1 (bcons b rest))))
 
 (: free-bytes (→ ByteList Void))
 (define (free-bytes xs)

@@ -16,7 +16,7 @@
 (provide (rename-out [pre-racket-module-begin #%module-begin])
          kernel-module-begin
          base-module-begin
-         begin let let* let*-values absurd match match-let* match-let*-values cond else and or
+         begin let let* let*-values absurd tag match* match/values match-let* match-let*-values cond else and or
          (for-syntax ... _))
 
 (define-syntax begin
@@ -24,7 +24,7 @@
    (syntax-rules ()
      [(_ e) e]
      [(_ e1 e2 ...)
-      (let-values ([() (void->values e1)]) (begin e2 ...))])))
+      (let-values ([_ e1]) (begin e2 ...))])))
 
 (define-syntax let
   (pre-racket-rule
@@ -46,20 +46,32 @@
    (syntax-rules ()
      [(_ () body1 body ...)
       (begin body1 body ...)]
-     [(_ ([(id ...) rhs] rest ...) body1 body ...)
-      (let-values ([(id ...) rhs])
+     [(_ ([formal rhs] rest ...) body1 body ...)
+      (let-values ([formal rhs])
         (let*-values (rest ...) body1 body ...))])))
 
 (define-syntax absurd
   (pre-racket-rule
    (syntax-rules ()
-     [(_ e) (match/values-at e)])))
+     [(_ e) (match e)])))
 
-(define-syntax match
+(define-syntax tag
   (pre-racket-rule
    (syntax-rules ()
-     [(_ expr [pat body1 body ...] ...)
-      (match/values expr [(pat) body1 body ...] ...)])))
+     [(_ n) (variant n (list))])))
+
+(define-syntax match/values
+  (pre-racket-rule
+   (syntax-rules ()
+     [(_ expr [pat-spec body1 body ...] ...)
+      (let-values ([tmp expr])
+        (match tmp [(list . pat-spec) body1 body ...] ...))])))
+
+(define-syntax match*
+  (pre-racket-rule
+   (syntax-rules ()
+     [(_ (e ...) clause ...)
+      (match/values (values e ...) clause ...)])))
 
 (define-syntax match-let*
   (pre-racket-rule
@@ -75,9 +87,9 @@
    (syntax-rules ()
      [(_ () body1 body ...)
       (begin body1 body ...)]
-     [(_ ([(pat ...) rhs] rest ...) body1 body ...)
+     [(_ ([pat-spec rhs] rest ...) body1 body ...)
       (match/values rhs
-        [(pat ...) (match-let*-values (rest ...) body1 body ...)])])))
+        [pat-spec (match-let*-values (rest ...) body1 body ...)])])))
 
 (define-syntax cond
   (pre-racket-rule
@@ -230,10 +242,10 @@
 
 (module+ expand-base-lang
   (provide (rename-out [base-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd match match-let* match-let*-values cond else and or
+           begin let let* let*-values absurd tag match* match/values match-let* match-let*-values cond else and or
            (for-syntax ... _)))
 
 (module+ expand-lang
   (provide (rename-out [pre-racket-expand-module-begin #%module-begin])
-           begin let let* let*-values absurd match match-let* match-let*-values cond else and or
+           begin let let* let*-values absurd tag match* match/values match-let* match-let*-values cond else and or
            (for-syntax ... _)))

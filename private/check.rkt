@@ -87,17 +87,26 @@
       (when (hash-has-key? primitive-types name)
         (raise-syntax-error 'pre-racket "cannot redefine a primitive" (definition-source def)))
       (hash-set schemes name (definition-scheme def))))
+  (define rest-arities
+    (for/hasheq ([def (in-list definitions)] #:when (definition-rest-param def))
+      (values (definition-name def) (length (definition-params def)))))
   (define results (make-hasheq))
   (define dead (make-hasheq))
   (define resolved-matches (make-hasheq))
   (define vector-sizes (make-hasheq))
-  (for ([def (in-list definitions)])
-    (define inputs (check-types def schemes operations results dead resolved-matches vector-sizes))
-    (check-linearity def inputs results resolved-matches))
-  (checked-module definitions operations results dead resolved-matches vector-sizes)))
+  (define checked-defs
+    (for/list ([def (in-list definitions)])
+      (define-values (inputs def*)
+        (check-types def schemes rest-arities operations results dead resolved-matches vector-sizes))
+      (check-linearity def* inputs results resolved-matches)
+      def*))
+  (checked-module checked-defs operations results dead resolved-matches vector-sizes)))
 
-(define (check-types def schemes operations results dead resolved-matches vector-sizes)
-  (match-define (definition name params scheme body _) def)
+(define (check-types def schemes rest-arities operations results dead resolved-matches vector-sizes)
+  (match-define (definition name fixed-params rest-param scheme body _) def)
+  (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
+  (define rewritten (make-hasheq))
+  (define packed-rest-calls (make-hasheq))
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define rigid-types (for/hasheq ([binding (in-list type-bindings)])
                         (match-define `(,bname : ,kind) binding)
@@ -302,7 +311,7 @@
                    (pred-cmp '<= e* (lin-const S32-MAX))
                    g))]
         [`(View ,inner) (loop inner g)]
-        [`(Vector ,parts ...) (for/fold ([acc g]) ([p (in-list parts)]) (loop p acc))]
+        [`(List ,parts ...) (for/fold ([acc g]) ([p (in-list parts)]) (loop p acc))]
         [`(,(? nominal-struct-head? head) ,args ...)
          (for/fold ([acc g]) ([ft (in-list (nominal-instantiated-fields head args))])
            (loop ft acc))]
@@ -681,7 +690,7 @@
                              inst-source))
        (substitute-type raw-type rigid-types)]))
 
-  (define (call-signature expr name source reachable? gamma [insts '()])
+  (define (call-signature expr name source reachable? gamma [insts '()] #:register-instances? [register-instances? #t])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (eq? name 'not))
       (raise-syntax-error 'pre-racket
                           (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
@@ -740,15 +749,18 @@
         (cond
           [(eq? kind 'Nat)
            (define nu (fresh-nat-unknown! gamma reachable?))
-           (set! instances (cons (list expr name source nu 'Nat reachable?) instances))
+           (when register-instances?
+             (set! instances (cons (list expr name source nu 'Nat reachable?) instances)))
            (hash-set subs param-name (lin-var nu))]
           [(eq? kind 'Prov)
            (define pu (fresh-prov-unknown! reachable?))
-           (set! instances (cons (list expr name source pu 'Prov reachable?) instances))
+           (when register-instances?
+             (set! instances (cons (list expr name source pu 'Prov reachable?) instances)))
            (hash-set subs param-name pu)]
           [else
            (define variable (fresh-unknown!))
-           (set! instances (cons (list expr name source variable kind reachable?) instances))
+           (when register-instances?
+             (set! instances (cons (list expr name source variable kind reachable?) instances)))
            (hash-set subs param-name variable)])))
     (substitute-type arrow all-subs))
 
@@ -788,252 +800,683 @@
                           (format "~a: type parameter requires a Copy type, got ~s" callee (type-datum type))
                           source)))
 
-  (define (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? [tagged? #t] [gamma '()])
-    (define form-name (if tagged? "match/values-at" "match/values"))
-    (define (bind-pattern pat type env gamma)
-      (match pat
-        [(? binding?) (values (hash-set env pat type) (gamma-add-binder gamma pat type))]
-        [(struct-pattern ctor sub-pats pat-source)
-         (define op (hash-ref operations ctor #f))
-         (unless (and op (eq? (nominal-operation-action op) 'pack))
-           (raise-syntax-error 'pre-racket
-                               (format "match/values-at pattern ~a is not a declared struct constructor" ctor)
-                               pat-source))
-         (define-values (bindings arrow) (scheme-parts (nominal-operation-scheme op)))
-         (define subs
-           (for/hasheq ([binding (in-list bindings)])
-             (match-define `(,param-name : ,kind) binding)
-             (define var (fresh-unknown!))
-             (set! instances (cons (list expr ctor pat-source var kind reachable?) instances))
-             (values param-name var)))
-         (define-values (field-types outs) (signature-parts (substitute-type arrow subs)))
-         (define expected-type (car outs))
-         (define resolved-type (resolve type))
-         (define-values (viewing? target-type)
-           (match resolved-type
-             [`(View ,inner) (values #t inner)]
-             [_ (values #f type)]))
-         (unify! expected-type target-type pat-source (format "match/values-at pattern ~a" ctor))
-         (unless (= (length sub-pats) (length field-types))
-           (raise-syntax-error 'pre-racket
-                               (format "struct pattern ~a requires ~a field(s), got ~a"
-                                       ctor (length field-types) (length sub-pats))
-                               pat-source))
-         (for/fold ([env env] [g gamma]) ([sp (in-list sub-pats)] [ft (in-list field-types)])
-           (bind-pattern sp (if viewing? (view-project (resolve ft)) ft) env g))]))
+  (define (sum-arm-count t)
+    (if (exact-nonnegative-integer? t) t (length (cdr t))))
+
+  (define (sum-arm-type t tag)
+    (if (exact-nonnegative-integer? t) '(List) (list-ref (cdr t) tag)))
+
+  (define (sum-arm-uninhabited? t tag)
+    (and (not (exact-nonnegative-integer? t))
+         (uninhabited-type? (list-ref (cdr t) tag))))
+
+  (define (sum-active-count t)
+    (if (exact-nonnegative-integer? t)
+        t
+        (for/sum ([arm-type (in-list (cdr t))] #:unless (uninhabited-type? arm-type)) 1)))
+
+  (define (sum-active-tags t)
+    (if (exact-nonnegative-integer? t)
+        (build-list t values)
+        (for/list ([arm-type (in-list (cdr t))] [tag (in-naturals)]
+                   #:unless (uninhabited-type? arm-type))
+          tag)))
+
+  (define (infer-kernel-match expr scrutinee scrutinee-types arms env source expected reachable? gamma)
     (cond
       [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
        (hash-set! dead expr #t)
        (hash-set! resolved-matches expr '())
        'dead]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
-       (raise-syntax-error 'pre-racket
-                           (format "~a: cannot infer scrutinee type; add a type annotation" form-name)
-                           source)]
-      [(and (= (length scrutinee-types) 1) (eq? (resolve (car scrutinee-types)) '0))
+       (raise-syntax-error 'pre-racket "match: cannot infer scrutinee type; add a type annotation" source)]
+      [(and (= (length scrutinee-types) 1) (uninhabited-type? (resolve (car scrutinee-types))))
        (unless (null? arms)
-         (raise-syntax-error 'pre-racket (format "~a on 0 requires 0 branches" form-name) source))
+         (raise-syntax-error 'pre-racket "match on uninhabited type 0 requires 0 branches" source))
        (hash-set! dead expr #t)
        (hash-set! resolved-matches expr '())
        'dead]
       [(and (= (length scrutinee-types) 1)
             (let ([t (resolve (car scrutinee-types))])
-              (and (exact-nonnegative-integer? t) (>= t 2) t)))
-       => (λ (count)
-            (define resolved-arms
-              (cond
-                [tagged?
-                 (define seen (mutable-seteqv))
-                 (for ([arm (in-list arms)])
-                   (match-define (variant-arm tag binders _ arm-source) arm)
-                   (unless (< tag count)
-                     (raise-syntax-error 'pre-racket
-                                         (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
-                                                 tag count count)
-                                         arm-source))
-                   (when (set-member? seen tag)
-                     (raise-syntax-error 'pre-racket (format "duplicate match/values-at tag: ~a" tag) arm-source))
-                   (set-add! seen tag)
-                   (unless (= (length binders) 1)
-                     (raise-syntax-error 'pre-racket
-                                         (format "match/values-at tag ~a requires 1 field binding(s), got ~a"
-                                                 tag (length binders))
-                                         arm-source)))
-                 (unless (= (set-count seen) count)
-                   (define missing
-                     (for/list ([tag (in-range (min count 10))] #:unless (set-member? seen tag))
-                       (number->string tag)))
-                   (define suffix (if (> (- count (set-count seen)) (length missing)) ", ..." ""))
-                   (raise-syntax-error 'pre-racket
-                                       (format "non-exhaustive match/values-at; missing tag(s): ~a~a"
-                                               (string-join missing ", ") suffix)
-                                       source))
-                 arms]
-                [else
-                 (unless (= (length arms) count)
-                   (raise-syntax-error 'pre-racket
-                                       (format "non-exhaustive match/values: ~a-arm sum ~s requires ~a branch(es), got ~a"
-                                               count count count (length arms))
-                                       source))
-                 (for/list ([arm (in-list arms)] [tag (in-naturals)])
-                   (match-define (variant-arm _ binders _ arm-source) arm)
-                   (unless (= (length binders) 1)
-                     (raise-syntax-error 'pre-racket
-                                         (format "match/values tag ~a requires 1 field binding(s), got ~a"
-                                                 tag (length binders))
-                                         arm-source))
-                   (struct-copy variant-arm arm [tag tag]))]))
-            (hash-set! resolved-matches expr resolved-arms)
-            (define merged
-              (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
-                (define-values (branch-env branch-gamma)
-                  (bind-pattern (car (variant-arm-binders arm)) '(Vector) env gamma))
-                (define arm-body (variant-arm-body arm))
-                (define target (combine-expected expected (widen-sibling-hint branch-expected)))
-                (define actual (infer arm-body branch-env target reachable? branch-gamma))
-                (define actual-live
-                  (if (dead-expr? arm-body)
-                      'dead
-                      (coerce-expected-results! expected actual arm-body branch-gamma reachable?
-                                                (variant-arm-source arm) (format "~a branch result" form-name))))
-                (merge-branch-types branch-expected actual-live (variant-arm-source arm)
-                                    (format "~a branch result" form-name))))
-            (when (or (not merged) (eq? merged 'dead))
-              (hash-set! dead expr #t))
-            (or merged 'dead))]
-      [(and (= (length scrutinee-types) 1)
-            (match (resolve (car scrutinee-types)) [`(⊕ ,sum-arms ...) sum-arms] [_ #f]))
-       => (λ (sum-arms)
-            (define sum-type (resolve (car scrutinee-types)))
-            (define count (length sum-arms))
-            (define inhabited-tags
-              (for/list ([arm-type (in-list sum-arms)]
-                         [tag (in-naturals)]
-                         #:unless (uninhabited-type? arm-type))
-                tag))
-            (define inhabited-count (length inhabited-tags))
-            (define-values (resolved-arms inputs)
-              (cond
-                [tagged?
-                 (define seen (mutable-seteq))
-                 (define arm-inputs
-                   (for/list ([arm (in-list arms)])
-                     (match-define (variant-arm tag binders _ arm-source) arm)
-                     (unless (< tag count)
-                       (raise-syntax-error 'pre-racket
-                                           (format "match/values-at tag ~a out of range for ~a-arm sum ~s"
-                                                   tag count (type-datum sum-type))
-                                           arm-source))
-                     (when (set-member? seen tag)
-                       (raise-syntax-error 'pre-racket (format "duplicate match/values-at tag: ~a" tag) arm-source))
-                     (set-add! seen tag)
-                     (unless (= (length binders) 1)
-                       (raise-syntax-error 'pre-racket
-                                           (format "match/values-at tag ~a requires 1 field binding(s), got ~a"
-                                                   tag (length binders))
-                                           arm-source))
-                     (list (list-ref sum-arms tag))))
-                 (define missing
-                   (for/list ([tag (in-list inhabited-tags)] #:unless (set-member? seen tag))
-                     (number->string tag)))
-                 (unless (null? missing)
-                   (raise-syntax-error 'pre-racket
-                                       (format "non-exhaustive match/values-at; missing tag(s): ~a"
-                                               (string-join missing ", "))
-                                       source))
-                 (values arms arm-inputs)]
-                [else
-                 (define arm-count (length arms))
-                 (define assigned-tags
-                   (cond
-                     [(= arm-count inhabited-count) inhabited-tags]
-                     [(and (< inhabited-count count) (= arm-count count)) (range count)]
-                     [(< inhabited-count count)
-                      (raise-syntax-error 'pre-racket
-                                          (format "match/values on ~a-arm sum ~s requires ~a inhabited branch(es) (or all ~a), got ~a"
-                                                  count (type-datum sum-type) inhabited-count count arm-count)
-                                          source)]
-                     [else
-                      (raise-syntax-error 'pre-racket
-                                          (format "non-exhaustive match/values: ~a-arm sum ~s requires ~a branch(es), got ~a"
-                                                  count (type-datum sum-type) count arm-count)
-                                          source)]))
-                 (define resolved
-                   (for/list ([arm (in-list arms)] [tag (in-list assigned-tags)])
-                     (struct-copy variant-arm arm [tag tag])))
-                 (define arm-inputs
-                   (for/list ([arm (in-list resolved)])
-                     (match-define (variant-arm tag binders _ arm-source) arm)
-                     (unless (= (length binders) 1)
-                       (raise-syntax-error 'pre-racket
-                                           (format "match/values-at tag ~a requires 1 field binding(s), got ~a"
-                                                   tag (length binders))
-                                           arm-source))
-                     (list (list-ref sum-arms tag))))
-                 (values resolved arm-inputs)]))
-            (hash-set! resolved-matches expr resolved-arms)
-            (define merged
-              (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)] [types (in-list inputs)])
-                (define-values (branch-env branch-gamma)
-                  (for/fold ([env env] [g gamma]) ([pat (in-list (variant-arm-binders arm))] [type (in-list types)])
-                    (bind-pattern pat type env g)))
-                (define arm-body (variant-arm-body arm))
-                (define target (combine-expected expected (widen-sibling-hint branch-expected)))
-                (define actual (infer arm-body branch-env target reachable? branch-gamma))
-                (define actual-live
-                  (if (dead-expr? arm-body)
-                      'dead
-                      (coerce-expected-results! expected actual arm-body branch-gamma reachable?
-                                                (variant-arm-source arm) (format "~a branch result" form-name))))
-                (merge-branch-types branch-expected actual-live (variant-arm-source arm)
-                                    (format "~a branch result" form-name))))
-            (when (or (not merged) (eq? merged 'dead))
-              (hash-set! dead expr #t))
-            (or merged 'dead))]
+              (or (match t [`(⊕ ,_ ...) #t] [_ #f])
+                  (and (exact-nonnegative-integer? t) (>= t 1)))))
+       (define sum-type (resolve (car scrutinee-types)))
+       (define count (sum-arm-count sum-type))
+       (define seen (mutable-seteqv))
+       (define has-else? #f)
+       (define resolved-arms
+         (for/list ([arm (in-list arms)])
+           (match-define (variant-arm pre-tag pats body arm-source) arm)
+           (define-values (tag b)
+             (if pre-tag
+                 (values pre-tag (car pats))
+                 (begin
+                   (unless (= (length pats) 1)
+                     (raise-syntax-error 'pre-racket "expected [(variant k id) body ...]" arm-source))
+                   (match (car pats)
+                     [(variant-pattern t (? binding? binder) _) (values t binder)]
+                     [_ (raise-syntax-error 'pre-racket "in pre-racket/kernel, match clauses must be [(variant k id) body ...]" arm-source)]))))
+           (cond
+             [(eq? tag 'else)
+              (when has-else?
+                (raise-syntax-error 'pre-racket "duplicate else match arm" arm-source))
+              (set! has-else? #t)
+              (variant-arm 'else (list b) body arm-source)]
+             [else
+              (unless (< tag count)
+                (raise-syntax-error 'pre-racket
+                                    (format "match tag ~a out of range for ~a-arm sum ~s"
+                                            tag count (type-datum sum-type))
+                                    arm-source))
+              (when (sum-arm-uninhabited? sum-type tag)
+                (raise-syntax-error 'pre-racket
+                                    (format "match clause targets uninhabited 0 arm (tag ~a)" tag)
+                                    arm-source))
+              (when (set-member? seen tag)
+                (raise-syntax-error 'pre-racket (format "duplicate match tag: ~a" tag) arm-source))
+              (set-add! seen tag)
+              (variant-arm tag (list b) body arm-source)])))
+       (define missing
+         (cond
+           [has-else? '()]
+           [(exact-nonnegative-integer? sum-type)
+            (if (= (set-count seen) sum-type)
+                '()
+                (let loop ([tag 0] [acc '()] [found 0])
+                  (cond
+                    [(or (= tag sum-type) (= found 8))
+                     (define rev (reverse acc))
+                     (if (< tag sum-type) (append rev '("...")) rev)]
+                    [(set-member? seen tag) (loop (add1 tag) acc found)]
+                    [else (loop (add1 tag) (cons (number->string tag) acc) (add1 found))])))]
+           [else
+            (for/list ([arm-type (in-list (cdr sum-type))] [tag (in-naturals)]
+                       #:unless (or (uninhabited-type? arm-type) (set-member? seen tag)))
+              (number->string tag))]))
+       (unless (null? missing)
+         (raise-syntax-error 'pre-racket
+                             (format "non-exhaustive match; missing tag(s): ~a" (string-join missing ", "))
+                             source))
+       (hash-set! resolved-matches expr resolved-arms)
+       (define merged
+         (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
+           (define arm-tag (variant-arm-tag arm))
+           (define arm-type (if (eq? arm-tag 'else) sum-type (sum-arm-type sum-type arm-tag)))
+           (define binder (car (variant-arm-binders arm)))
+           (define branch-env (hash-set env binder arm-type))
+           (define branch-gamma (gamma-add-binder gamma binder arm-type))
+           (define arm-body (variant-arm-body arm))
+           (define target (combine-expected expected (widen-sibling-hint branch-expected)))
+           (define actual (infer arm-body branch-env target reachable? branch-gamma))
+           (define actual-live
+             (if (dead-expr? arm-body)
+                 'dead
+                 (coerce-expected-results! expected actual arm-body branch-gamma reachable?
+                                           (variant-arm-source arm) "match branch result")))
+           (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match branch result")))
+       (when (or (not merged) (eq? merged 'dead))
+         (hash-set! dead expr #t))
+       (or merged 'dead)]
       [else
-       (define resolved-types (map resolve scrutinee-types))
-       (when (null? arms)
-         (define got
-           (match resolved-types
-             ['() '(Values)]
-             [(list t) (type-datum t)]
-             [ts `(Values ,@(map type-datum ts))]))
-         (raise-syntax-error 'pre-racket
-                             (format "~a with 0 branches requires a scrutinee of type 0, got ~s" form-name got)
-                             source))
-       (unless (= (length arms) 1)
-         (raise-syntax-error 'pre-racket
-                             (format "~a on non-sum type requires exactly 1 branch, got ~a" form-name (length arms))
-                             source))
-       (match-define (variant-arm tag binders arm-body arm-source) (car arms))
-       (when tagged?
-         (unless (= (length resolved-types) 1)
+       (if (= (length scrutinee-types) 1)
            (raise-syntax-error 'pre-racket
-                               (format "match/values-at requires a single-value scrutinee, got ~a value(s)"
-                                       (length resolved-types))
-                               source))
-         (unless (zero? tag)
+                               (format "match requires a sum or finite type scrutinee, got ~s"
+                                       (type-datum (resolve (car scrutinee-types))))
+                               source)
            (raise-syntax-error 'pre-racket
-                               (format "match/values-at tag ~a out of range for 1-arm type" tag)
-                               arm-source)))
-       (unless (= (length binders) (length resolved-types))
-         (raise-syntax-error 'pre-racket
-                             (format "match/values-at tag 0 requires ~a field binding(s), got ~a"
-                                     (length resolved-types) (length binders))
-                             arm-source))
-       (define resolved-arm (if tagged? (car arms) (struct-copy variant-arm (car arms) [tag 0])))
-       (hash-set! resolved-matches expr (list resolved-arm))
-       (define-values (branch-env branch-gamma)
-         (for/fold ([env env] [g gamma]) ([pat (in-list binders)] [type (in-list resolved-types)])
-           (bind-pattern pat type env g)))
-       (define res (infer arm-body branch-env expected reachable? branch-gamma))
-       (cond
-         [(dead-expr? arm-body)
-          (hash-set! dead expr #t)
-          'dead]
-         [else
-          (coerce-expected-results! expected res arm-body branch-gamma reachable?
-                                    arm-source (format "~a branch result" form-name))])]))
+                               (format "match requires a single-value scrutinee, got ~a value(s)"
+                                       (length scrutinee-types))
+                               source))]))
+
+  (define (compile-base-match expr scrutinee scrutinee-types arms env source expected reachable? gamma)
+    (cond
+      [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
+       (hash-set! dead expr #t)
+       'dead]
+      [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
+       (raise-syntax-error 'pre-racket "match: cannot infer scrutinee type; add a type annotation" source)]
+      [(not (= (length scrutinee-types) 1))
+       (raise-syntax-error 'pre-racket
+                           (format "match requires a single-value scrutinee, got ~a value(s)"
+                                   (length scrutinee-types))
+                           source)]
+      [(uninhabited-type? (resolve (car scrutinee-types)))
+       (unless (null? arms)
+         (raise-syntax-error 'pre-racket "match on uninhabited type 0 requires 0 branches" source))
+       (define kernel-absurd (expression `(match ,scrutinee ()) source))
+       (hash-set! rewritten expr kernel-absurd)
+       (infer kernel-absurd env expected reachable? gamma)]
+      [else
+       (define scr-type (resolve (car scrutinee-types)))
+       (define existing-var
+         (match (expression-form scrutinee)
+           [`(var ,b) b]
+           [_ #f]))
+       (define scr-var (or existing-var (binding (gensym 'm) source)))
+       (define (var-expr b [s source]) (expression `(var ,b) s))
+       (define (wrap-bind binder rhs-expr body-expr [s source])
+         (expression `(let-values ,(list binder) #f ,rhs-expr ,body-expr) s))
+       (define (compile-matrix cols col-types rows)
+         (cond
+           [(null? rows)
+            (raise-syntax-error 'pre-racket "non-exhaustive match" source)]
+           [else
+            (define first-pats (car (car rows)))
+            (define non-leaf-col
+              (for/first ([p (in-list first-pats)] [idx (in-naturals)]
+                          #:when (not (or (wildcard-pattern? p) (binding? p))))
+                idx))
+            (cond
+              [(not non-leaf-col)
+               ;; Row 0 matches unconditionally!
+               (match-define (list pats arm-body _arm-src) (car rows))
+               (for/fold ([body arm-body]) ([pat (in-list (reverse pats))] [col (in-list (reverse cols))])
+                 (if (binding? pat)
+                     (wrap-bind pat (var-expr col) body)
+                     body))]
+              [else
+               (define j non-leaf-col)
+               (define x (list-ref cols j))
+               (define T (resolve (list-ref col-types j)))
+               (cond
+                 ;; 1. Sum or Fin n
+                 [(or (match T [`(⊕ ,_ ...) #t] [_ #f])
+                      (and (exact-nonnegative-integer? T) (>= T 1)))
+                  (define n (sum-arm-count T))
+                  (for ([row (in-list rows)])
+                    (define pat (list-ref (car row) j))
+                    (match pat
+                      [(or (? wildcard-pattern?) (? binding?)) (void)]
+                      [(variant-pattern tag _ pat-src)
+                       (unless (< tag n)
+                         (raise-syntax-error 'pre-racket
+                                             (format "match tag ~a out of range for ~a-arm sum ~s"
+                                                     tag n (type-datum T))
+                                             pat-src))
+                       (when (sum-arm-uninhabited? T tag)
+                         (raise-syntax-error 'pre-racket
+                                             (format "match clause targets uninhabited 0 arm (tag ~a)" tag)
+                                             pat-src))]
+                      [_ (raise-syntax-error 'pre-racket
+                                             (format "expected variant or tag pattern for sum type ~s"
+                                                     (type-datum T))
+                                             (caddr row))]))
+                  (define active-count (sum-active-count T))
+                  (define-values (explicit-tags explicit-set)
+                    (let loop ([rs rows] [seen (seteqv)] [acc '()])
+                      (if (null? rs)
+                          (values (reverse acc) seen)
+                          (match (list-ref (car (car rs)) j)
+                            [(variant-pattern k _ _)
+                             (if (set-member? seen k)
+                                 (loop (cdr rs) seen acc)
+                                 (loop (cdr rs) (set-add seen k) (cons k acc)))]
+                            [_ (loop (cdr rs) seen acc)]))))
+                  (define has-default?
+                    (for/or ([row (in-list rows)])
+                      (define p (list-ref (car row) j))
+                      (or (wildcard-pattern? p) (binding? p))))
+                  (define use-else?
+                    (and has-default?
+                         (>= active-count 2)
+                         (> active-count (length explicit-tags))))
+                  (when (and (not use-else?)
+                             (not has-default?)
+                             (exact-nonnegative-integer? T)
+                             (< (length explicit-tags) T))
+                    (define missing-tag
+                      (for/first ([tag (in-range T)] #:unless (set-member? explicit-set tag))
+                        tag))
+                    (raise-syntax-error 'pre-racket
+                                        (format "non-exhaustive match; missing tag ~a" missing-tag)
+                                        source))
+                  (define dispatch-tags (if use-else? explicit-tags (sum-active-tags T)))
+                  (define explicit-arms
+                    (for/list ([tag (in-list dispatch-tags)])
+                      (define arm-type (sum-arm-type T tag))
+                      (define tmp-k (binding (gensym 'v) source))
+                      (define rows-k
+                        (for/fold ([acc '()]) ([row (in-list rows)])
+                          (match-define (list pats arm-body arm-src) row)
+                          (define pat (list-ref pats j))
+                          (match pat
+                            [(variant-pattern k subpat _)
+                             (if (= k tag)
+                                 (cons (list (list-set pats j subpat) arm-body arm-src) acc)
+                                 acc)]
+                            [(? wildcard-pattern?)
+                             (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)]
+                            [(? binding? b)
+                             (define rewrapped
+                               (expression `(ann ,(expression `(variant ,tag ,(var-expr tmp-k)) source) ,T) source))
+                             (cons (list (list-set pats j (wildcard-pattern source))
+                                         (wrap-bind b rewrapped arm-body arm-src)
+                                         arm-src)
+                                   acc)])))
+                      (define rows-k* (reverse rows-k))
+                      (when (null? rows-k*)
+                        (raise-syntax-error 'pre-racket
+                                            (format "non-exhaustive match; missing tag ~a" tag)
+                                            source))
+                      (define sub-tree
+                        (compile-matrix (list-set cols j tmp-k)
+                                        (list-set col-types j arm-type)
+                                        rows-k*))
+                      (variant-arm tag (list tmp-k) sub-tree source)))
+                  (define kernel-arms
+                    (if use-else?
+                        (let ()
+                          (define default-binder (binding (gensym 'vd) source))
+                          (define default-rows
+                            (reverse
+                             (for/fold ([acc '()]) ([row (in-list rows)])
+                               (match-define (list pats arm-body arm-src) row)
+                               (define pat (list-ref pats j))
+                               (match pat
+                                 [(? wildcard-pattern?)
+                                  (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)]
+                                 [(? binding? b)
+                                  (cons (list (list-set pats j (wildcard-pattern source))
+                                              (wrap-bind b (var-expr default-binder) arm-body arm-src)
+                                              arm-src)
+                                        acc)]
+                                 [_ acc]))))
+                          (define default-tree
+                            (compile-matrix (list-set cols j default-binder)
+                                            (list-set col-types j T)
+                                            default-rows))
+                          (append explicit-arms (list (variant-arm 'else (list default-binder) default-tree source))))
+                        explicit-arms))
+                  (expression `(match ,(var-expr x) ,kernel-arms) source)]
+                 ;; 2. (List U0 ... Up-1)
+                 [(match T [`(List ,elems ...) elems] [_ #f])
+                  => (λ (elems)
+                       (define p (length elems))
+                       (for ([row (in-list rows)])
+                         (define pat (list-ref (car row) j))
+                         (match pat
+                           [(or (? wildcard-pattern?) (? binding?)) (void)]
+                           [(list-pattern subpats rest-pat pat-src)
+                            (if rest-pat
+                                (unless (>= p (length subpats))
+                                  (raise-syntax-error 'pre-racket
+                                                      (format "list pattern requires at least ~a element(s), got ~a"
+                                                              (length subpats) p)
+                                                      pat-src))
+                                (unless (= p (length subpats))
+                                  (raise-syntax-error 'pre-racket
+                                                      (format "list pattern requires ~a element(s), got ~a"
+                                                              p (length subpats))
+                                                      pat-src)))]
+                           [_ (raise-syntax-error 'pre-racket
+                                                  (format "expected (list ...) pattern for type ~s" (type-datum T))
+                                                  (caddr row))]))
+                       (define tmps (for/list ([_ (in-list elems)]) (binding (gensym 'l) source)))
+                       (define cols-before (take cols j))
+                       (define cols-after (drop cols (add1 j)))
+                       (define types-before (take col-types j))
+                       (define types-after (drop col-types (add1 j)))
+                       (define extra-rest-col #f)
+                       (define extra-rest-type #f)
+                       (define extra-rest-start #f)
+                       (define rows*
+                         (for/list ([row (in-list rows)])
+                           (match-define (list pats arm-body arm-src) row)
+                           (define pat (list-ref pats j))
+                           (define pb (take pats j))
+                           (define pa (drop pats (add1 j)))
+                           (match pat
+                             [(? wildcard-pattern?)
+                              (list (append pb (make-list p (wildcard-pattern source)) pa) arm-body arm-src)]
+                             [(? binding? b)
+                              (define rewrapped (expression `(list ,(map var-expr tmps)) source))
+                              (list (append pb (make-list p (wildcard-pattern source)) pa)
+                                    (wrap-bind b rewrapped arm-body arm-src)
+                                    arm-src)]
+                             [(list-pattern subpats #f _)
+                              (list (append pb subpats pa) arm-body arm-src)]
+                             [(list-pattern subpats rest-pat _)
+                              (define m (length subpats))
+                              (define tail-tmps (drop tmps m))
+                              (define tail-types (drop elems m))
+                              (match rest-pat
+                                [(? wildcard-pattern?)
+                                 (list (append pb subpats (make-list (- p m) (wildcard-pattern source)) pa)
+                                       arm-body arm-src)]
+                                [(? binding? rb)
+                                 (define rewrapped (expression `(list ,(map var-expr tail-tmps)) source))
+                                 (list (append pb subpats (make-list (- p m) (wildcard-pattern source)) pa)
+                                       (wrap-bind rb rewrapped arm-body arm-src)
+                                       arm-src)]
+                                [_
+                                 (unless extra-rest-col
+                                   (set! extra-rest-col (binding (gensym 'lr) source))
+                                   (set! extra-rest-type `(List ,@tail-types))
+                                   (set! extra-rest-start m))
+                                 (list (append pb subpats (make-list (- p m) (wildcard-pattern source)) pa)
+                                       arm-body arm-src)])])))
+                       ;; If a nested rest pattern was used, bind extra-rest-col once and add it as a column
+                       (define-values (final-cols final-types final-rows)
+                         (if extra-rest-col
+                             (let ([rows**
+                                    (for/list ([orig-row (in-list rows)] [new-row (in-list rows*)])
+                                      (define pat (list-ref (car orig-row) j))
+                                      (define extra-pat
+                                        (match pat
+                                          [(list-pattern _ (and rp (not (? wildcard-pattern?)) (not (? binding?))) _) rp]
+                                          [_ (wildcard-pattern source)]))
+                                      (list (append (car new-row) (list extra-pat)) (cadr new-row) (caddr new-row)))])
+                               (values (append cols-before tmps cols-after (list extra-rest-col))
+                                       (append types-before elems types-after (list extra-rest-type))
+                                       rows**))
+                             (values (append cols-before tmps cols-after)
+                                     (append types-before elems types-after)
+                                     rows*)))
+                       (define sub-tree (compile-matrix final-cols final-types final-rows))
+                       (define wrapped-tree
+                         (if extra-rest-col
+                             (wrap-bind extra-rest-col
+                                        (expression `(list ,(map var-expr (drop tmps extra-rest-start))) source)
+                                        sub-tree)
+                             sub-tree))
+                       (expression `(let-values ,tmps #f
+                                      ,(expression `(list->values ,(var-expr x)) source)
+                                      ,wrapped-tree)
+                                   source))]
+                 ;; 3. Nominal struct S or (View S)
+                 [(match T
+                    [`(View (,(? nominal-struct-head? head) ,args ...)) (list #t head args)]
+                    [`(,(? nominal-struct-head? head) ,args ...) (list #f head args)]
+                    [_ #f])
+                  => (λ (info)
+                       (match-define (list viewing? head args) info)
+                       (define raw-fields (nominal-instantiated-fields head args))
+                       (define field-types (if viewing? (map view-project raw-fields) raw-fields))
+                       (define expected-ctor
+                         (for/first ([(op-name op) (in-hash operations)]
+                                     #:when (and (eq? (nominal-operation-action op) 'pack)
+                                                 (let*-values ([(_ arrow) (scheme-parts (nominal-operation-scheme op))]
+                                                               [(_ outs) (signature-parts arrow)])
+                                                   (and (pair? outs) (pair? (car outs)) (eq? (caar outs) head)))))
+                           op-name))
+                       (define unpack-name (string->symbol (format "~a->values" expected-ctor)))
+                       (for ([row (in-list rows)])
+                         (define pat (list-ref (car row) j))
+                         (match pat
+                           [(or (? wildcard-pattern?) (? binding?)) (void)]
+                           [(struct-pattern ctor subpats pat-src)
+                            (unless (eq? ctor expected-ctor)
+                              (raise-syntax-error 'pre-racket
+                                                  (format "match pattern ~a does not match struct type ~s"
+                                                          ctor (type-datum T))
+                                                  pat-src))
+                            (unless (= (length subpats) (length field-types))
+                              (raise-syntax-error 'pre-racket
+                                                  (format "struct pattern ~a requires ~a field(s), got ~a"
+                                                          ctor (length field-types) (length subpats))
+                                                  pat-src))]
+                           [_ (raise-syntax-error 'pre-racket
+                                                  (format "expected (~a ...) pattern for struct type ~s"
+                                                          expected-ctor (type-datum T))
+                                                  (caddr row))]))
+                       (define p (length field-types))
+                       (define tmps (for/list ([_ (in-list field-types)]) (binding (gensym 's) source)))
+                       (define cols* (append (take cols j) tmps (drop cols (add1 j))))
+                       (define types* (append (take col-types j) field-types (drop col-types (add1 j))))
+                       (define rows*
+                         (for/list ([row (in-list rows)])
+                           (match-define (list pats arm-body arm-src) row)
+                           (define pat (list-ref pats j))
+                           (define pb (take pats j))
+                           (define pa (drop pats (add1 j)))
+                           (match pat
+                             [(? wildcard-pattern?)
+                              (list (append pb (make-list p (wildcard-pattern source)) pa) arm-body arm-src)]
+                             [(? binding? b)
+                              (define rewrapped
+                                (if viewing?
+                                    (var-expr x)
+                                    (expression `(call ,expected-ctor ,(map var-expr tmps)) source)))
+                              (list (append pb (make-list p (wildcard-pattern source)) pa)
+                                    (wrap-bind b rewrapped arm-body arm-src)
+                                    arm-src)]
+                             [(struct-pattern _ subpats _)
+                              (list (append pb subpats pa) arm-body arm-src)])))
+                       (define sub-tree (compile-matrix cols* types* rows*))
+                       (expression `(let-values ,tmps #f
+                                      ,(expression `(call ,unpack-name ,(list (var-expr x))) source)
+                                      ,sub-tree)
+                                   source))]
+                 ;; 4. Boolean
+                 [(eq? T 'Boolean)
+                  (for ([row (in-list rows)])
+                    (define pat (list-ref (car row) j))
+                    (match pat
+                      [(or (? wildcard-pattern?) (? binding?) (lit-pattern (? boolean?) _)) (void)]
+                      [_ (raise-syntax-error 'pre-racket
+                                             "expected boolean literal (#t or #f), _, or variable in Boolean match"
+                                             (caddr row))]))
+                  (define (split-bool b)
+                    (for/fold ([acc '()]) ([row (in-list rows)])
+                      (match-define (list pats arm-body arm-src) row)
+                      (define pat (list-ref pats j))
+                      (match pat
+                        [(lit-pattern v _)
+                         (if (eq? v b)
+                             (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)
+                             acc)]
+                        [(? wildcard-pattern?)
+                         (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)]
+                        [(? binding? id)
+                         (cons (list (list-set pats j (wildcard-pattern source))
+                                     (wrap-bind id (expression `(bool ,b) source) arm-body arm-src)
+                                     arm-src)
+                               acc)])))
+                  (define true-rows (reverse (split-bool #t)))
+                  (define false-rows (reverse (split-bool #f)))
+                  (when (null? true-rows)
+                    (raise-syntax-error 'pre-racket "non-exhaustive match on Boolean; missing #t" source))
+                  (when (null? false-rows)
+                    (raise-syntax-error 'pre-racket "non-exhaustive match on Boolean; missing #f" source))
+                  (define t-tree (compile-matrix cols col-types true-rows))
+                  (define f-tree (compile-matrix cols col-types false-rows))
+                  (expression `(if ,(var-expr x) ,t-tree ,f-tree) source)]
+                 ;; 5. i32 / Refine
+                 [(or (eq? T 'i32) (refine-type? T))
+                  (define lits '())
+                  (for ([row (in-list rows)])
+                    (define pat (list-ref (car row) j))
+                    (match pat
+                      [(or (? wildcard-pattern?) (? binding?)) (void)]
+                      [(lit-pattern (? exact-integer? n) _)
+                       (unless (member n lits) (set! lits (append lits (list n))))]
+                      [_ (raise-syntax-error 'pre-racket
+                                             "expected integer literal, _, or variable in i32 match"
+                                             (caddr row))]))
+                  (define fallback-rows
+                    (for/fold ([acc '()]) ([row (in-list rows)])
+                      (match-define (list pats arm-body arm-src) row)
+                      (define pat (list-ref pats j))
+                      (match pat
+                        [(? wildcard-pattern?)
+                         (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)]
+                        [(? binding? id)
+                         (cons (list (list-set pats j (wildcard-pattern source))
+                                     (wrap-bind id (var-expr x) arm-body arm-src)
+                                     arm-src)
+                               acc)]
+                        [_ acc])))
+                  (when (null? fallback-rows)
+                    (raise-syntax-error 'pre-racket "non-exhaustive match on i32; add a wildcard _ or variable clause" source))
+                  (define fallback-tree (compile-matrix cols col-types (reverse fallback-rows)))
+                  (for/fold ([else-tree fallback-tree]) ([lit (in-list (reverse lits))])
+                    (define lit-rows
+                      (for/fold ([acc '()]) ([row (in-list rows)])
+                        (match-define (list pats arm-body arm-src) row)
+                        (define pat (list-ref pats j))
+                        (match pat
+                          [(lit-pattern n _)
+                           (if (= n lit)
+                               (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)
+                               acc)]
+                          [(? wildcard-pattern?)
+                           (cons (list (list-set pats j (wildcard-pattern source)) arm-body arm-src) acc)]
+                          [(? binding? id)
+                           (cons (list (list-set pats j (wildcard-pattern source))
+                                       (wrap-bind id (var-expr x) arm-body arm-src)
+                                       arm-src)
+                                 acc)])))
+                    (define then-tree (compile-matrix cols col-types (reverse lit-rows)))
+                    (define cond-expr (expression `(call i32= ,(list (var-expr x) (expression `(const ,lit) source))) source))
+                    (expression `(if ,cond-expr ,then-tree ,else-tree) source))]
+                 [(unknown? T)
+                  (define sample-pat
+                    (for/first ([row (in-list rows)]
+                                #:when (not (or (wildcard-pattern? (list-ref (car row) j))
+                                                (binding? (list-ref (car row) j)))))
+                      (list-ref (car row) j)))
+                  (match sample-pat
+                    [(struct-pattern ctor _ pat-src)
+                     (define op (hash-ref operations ctor #f))
+                     (unless (and op (eq? (nominal-operation-action op) 'pack))
+                       (raise-syntax-error 'pre-racket
+                                           (format "match pattern ~a is not a declared struct constructor" ctor)
+                                           pat-src))
+                     (define-values (bindings arrow) (scheme-parts (nominal-operation-scheme op)))
+                     (define subs
+                       (for/hasheq ([b (in-list bindings)])
+                         (match-define `(,param-name : ,kind) b)
+                         (define var (fresh-unknown!))
+                         (values param-name var)))
+                     (define-values (_field-types outs) (signature-parts (substitute-type arrow subs)))
+                     (unify! (car outs) T pat-src (format "match pattern ~a" ctor))
+                     (compile-matrix cols (list-set col-types j (resolve T)) rows)]
+                    [(list-pattern subpats #f pat-src)
+                     (define elem-vars (for/list ([_ (in-list subpats)]) (fresh-unknown!)))
+                     (unify! `(List ,@elem-vars) T pat-src "match list pattern")
+                     (compile-matrix cols (list-set col-types j (resolve T)) rows)]
+                    [_
+                     (raise-syntax-error 'pre-racket
+                                         (format "cannot destructure type ~s in match" (type-datum T))
+                                         source)])]
+                 [else
+                  (raise-syntax-error 'pre-racket
+                                      (format "cannot destructure type ~s in match" (type-datum T))
+                                      source)])])]))
+       (define (validate-pattern! pat pat-type fallback-src)
+         (define T (resolve pat-type))
+         (cond
+           [(unknown? T) (void)]
+           [else
+            (match pat
+              [(or (? wildcard-pattern?) (? binding?)) (void)]
+              [(variant-pattern tag subpat pat-src)
+               (unless (or (match T [`(⊕ ,_ ...) #t] [_ #f])
+                           (and (exact-nonnegative-integer? T) (>= T 1)))
+                 (raise-syntax-error 'pre-racket
+                                     (format "expected variant or tag pattern for sum type ~s" (type-datum T))
+                                     pat-src))
+               (define n (sum-arm-count T))
+               (unless (< tag n)
+                 (raise-syntax-error 'pre-racket
+                                     (format "match tag ~a out of range for ~a-arm sum ~s"
+                                             tag n (type-datum T))
+                                     pat-src))
+               (when (sum-arm-uninhabited? T tag)
+                 (raise-syntax-error 'pre-racket
+                                     (format "match clause targets uninhabited 0 arm (tag ~a)" tag)
+                                     pat-src))
+               (validate-pattern! subpat (sum-arm-type T tag) pat-src)]
+              [(list-pattern subpats rest-pat pat-src)
+               (define elems
+                 (match T
+                   [`(List ,es ...) es]
+                   [_ (raise-syntax-error 'pre-racket
+                                          (format "expected (list ...) pattern for type ~s" (type-datum T))
+                                          pat-src)]))
+               (define p (length elems))
+               (if rest-pat
+                   (unless (>= p (length subpats))
+                     (raise-syntax-error 'pre-racket
+                                         (format "list pattern requires at least ~a element(s), got ~a"
+                                                 (length subpats) p)
+                                         pat-src))
+                   (unless (= p (length subpats))
+                     (raise-syntax-error 'pre-racket
+                                         (format "list pattern requires ~a element(s), got ~a"
+                                                 p (length subpats))
+                                         pat-src)))
+               (for ([sp (in-list subpats)] [et (in-list elems)])
+                 (validate-pattern! sp et pat-src))
+               (when rest-pat
+                 (validate-pattern! rest-pat `(List ,@(drop elems (length subpats))) pat-src))]
+              [(struct-pattern ctor subpats pat-src)
+               (define-values (viewing? head args)
+                 (match T
+                   [`(View (,(? nominal-struct-head? h) ,as ...)) (values #t h as)]
+                   [`(,(? nominal-struct-head? h) ,as ...) (values #f h as)]
+                   [(or `(⊕ ,_ ...) (? exact-nonnegative-integer?))
+                    (raise-syntax-error 'pre-racket
+                                        (format "expected variant or tag pattern for sum type ~s" (type-datum T))
+                                        pat-src)]
+                   ['Boolean
+                    (raise-syntax-error 'pre-racket
+                                        "expected boolean literal (#t or #f), _, or variable in Boolean match"
+                                        pat-src)]
+                   [(? (λ (x) (or (eq? x 'i32) (refine-type? x))))
+                    (raise-syntax-error 'pre-racket
+                                        "expected integer literal, _, or variable in i32 match"
+                                        pat-src)]
+                   [_ (raise-syntax-error 'pre-racket
+                                          (format "cannot destructure type ~s in match" (type-datum T))
+                                          pat-src)]))
+               (define raw-fields (nominal-instantiated-fields head args))
+               (define field-types (if viewing? (map view-project raw-fields) raw-fields))
+               (define expected-ctor
+                 (for/first ([(op-name op) (in-hash operations)]
+                             #:when (and (eq? (nominal-operation-action op) 'pack)
+                                         (let*-values ([(_ arrow) (scheme-parts (nominal-operation-scheme op))]
+                                                       [(_ outs) (signature-parts arrow)])
+                                           (and (pair? outs) (pair? (car outs)) (eq? (caar outs) head)))))
+                   op-name))
+               (unless (eq? ctor expected-ctor)
+                 (raise-syntax-error 'pre-racket
+                                     (format "match pattern ~a does not match struct type ~s"
+                                             ctor (type-datum T))
+                                     pat-src))
+               (unless (= (length subpats) (length field-types))
+                 (raise-syntax-error 'pre-racket
+                                     (format "struct pattern ~a requires ~a field(s), got ~a"
+                                             ctor (length field-types) (length subpats))
+                                     pat-src))
+               (for ([sp (in-list subpats)] [ft (in-list field-types)])
+                 (validate-pattern! sp ft pat-src))]
+              [(lit-pattern v pat-src)
+               (cond
+                 [(boolean? v)
+                  (unless (eq? T 'Boolean)
+                    (raise-syntax-error 'pre-racket
+                                        (format "boolean literal pattern does not match type ~s" (type-datum T))
+                                        pat-src))]
+                 [(exact-integer? v)
+                  (unless (or (eq? T 'i32) (refine-type? T))
+                    (raise-syntax-error 'pre-racket
+                                        (format "integer literal pattern does not match type ~s" (type-datum T))
+                                        pat-src))]
+                 [else
+                  (raise-syntax-error 'pre-racket "unsupported literal pattern" pat-src)])]
+              [_ (raise-syntax-error 'pre-racket "unsupported match pattern" fallback-src)])]))
+       (for ([arm (in-list arms)])
+         (match-define (variant-arm _ pats _ arm-src) arm)
+         (validate-pattern! (car pats) scr-type arm-src))
+       (define init-rows
+         (for/list ([arm (in-list arms)])
+           (match-define (variant-arm _ pats arm-body arm-src) arm)
+           (list pats arm-body arm-src)))
+       (define tree (compile-matrix (list scr-var) (list scr-type) init-rows))
+       (define full-expr (if existing-var tree (wrap-bind scr-var scrutinee tree source)))
+       (hash-set! rewritten expr full-expr)
+       (infer full-expr env expected reachable? gamma)]))
 
   (define (split-at-expr? e)
     (match (expression-form e)
@@ -1085,6 +1528,147 @@
          (infer-heap-op expr name args env source expected reachable? '() gamma)]
         [`(inst-call ,name ,insts ,args) #:when (memq name '(put take swap peek))
          (infer-heap-op expr name args env source expected reachable? insts gamma)]
+        [`(apply ,callee ,insts ,prefix-args ,last-arg)
+         (define literal-elems
+           (match (expression-form last-arg)
+             [`(list ,es) es]
+             [_ #f]))
+         (cond
+           [literal-elems
+            (define all-args (append prefix-args literal-elems))
+            (define direct-call
+              (expression (if (null? insts)
+                              `(call ,callee ,all-args)
+                              `(inst-call ,callee ,insts ,all-args))
+                          source))
+            (hash-set! rewritten expr direct-call)
+            (infer direct-call env expected reachable? gamma)]
+           [else
+            (define last-got (infer-single last-arg "apply last argument" #f reachable? gamma))
+            (cond
+              [(eq? last-got 'dead)
+               ;; Unannotated dead tail: tail arity is unknown, but still validate callee,
+               ;; prefix arity bound, prefix argument types, and resolved kind constraints
+               ;; while preserving prefix type context and left-to-right evaluation order.
+               (define prefix-wants
+                 (if (or (hash-has-key? schemes callee)
+                         (hash-has-key? operations callee)
+                         (not (memq callee '(box-ref empty-vector drop-empty-vector vector-push vector-pop
+                                                     vector-swap vector-ref vector-split-at vector-append
+                                                     put take swap peek))))
+                     (let ()
+                       (define-values (inputs _outputs)
+                         (signature-parts (call-signature expr callee source reachable? gamma insts)))
+                       (define fixed-k (hash-ref rest-arities callee #f))
+                       (when (and (not fixed-k) (> (length prefix-args) (length inputs)))
+                         (raise-syntax-error 'pre-racket
+                                             (format "~a: expected ~a argument(s), got at least ~a"
+                                                     callee (length inputs) (length prefix-args))
+                                             source))
+                       (define check-count (if fixed-k (min (length prefix-args) fixed-k) (length prefix-args)))
+                       (for/fold ([dead? #f])
+                                 ([arg (in-list (take prefix-args check-count))]
+                                  [want (in-list (take inputs check-count))]
+                                  [index (in-naturals 1)])
+                         (define context (format "~a argument ~a" callee index))
+                         (define arg-live? (and reachable? (not dead?)))
+                         (define got (infer-single arg context (and (not (unresolved? (resolve want))) want) arg-live? gamma))
+                         (unless (eq? got 'dead)
+                           (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
+                         (or dead? (dead-expr? arg)))
+                       (append (take inputs check-count)
+                               (make-list (- (length prefix-args) check-count) #f)))
+                     #f))
+               (define prefix-tmps (for/list ([_ (in-list prefix-args)]) (binding (gensym 'ap) source)))
+               (define tail-tmp (binding (gensym 'at) (expression-source last-arg)))
+               (define dead-body
+                 (expression `(let-values ,(list tail-tmp) #f ,last-arg
+                                ,(expression `(var ,tail-tmp) source))
+                             source))
+               (define full-expr
+                 (for/fold ([acc dead-body])
+                           ([tmp (in-list (reverse prefix-tmps))]
+                            [a (in-list (reverse prefix-args))]
+                            [want (in-list (reverse (or prefix-wants (make-list (length prefix-args) #f))))])
+                   (define resolved-want (and want (resolve want)))
+                   (define rhs-a
+                     (if (and resolved-want (not (unresolved? resolved-want)))
+                         (expression `(ann ,a ,resolved-want) (expression-source a))
+                         a))
+                   (expression `(let-values ,(list tmp) #f ,rhs-a ,acc) source)))
+               (hash-set! rewritten expr full-expr)
+               (infer full-expr env expected reachable? gamma)]
+              [else
+               (define tail-count
+                 (match (walk-norm last-got)
+                   [`(List ,elem-types ...) (length elem-types)]
+                   [other
+                    (raise-syntax-error 'pre-racket
+                                        (format "apply: last argument must have a (List ...) type, got ~s"
+                                                (type-datum (resolve other)))
+                                        (expression-source last-arg))]))
+               (define prefix-wants
+                 (if (and (pair? prefix-args)
+                          (or (hash-has-key? schemes callee)
+                              (hash-has-key? operations callee)))
+                     (let ()
+                       (define-values (inputs _outputs)
+                         (signature-parts (call-signature expr callee source reachable? gamma insts #:register-instances? #f)))
+                       (define fixed-k (hash-ref rest-arities callee #f))
+                       (cond
+                         [(and fixed-k (<= (length prefix-args) fixed-k) (>= (length inputs) fixed-k))
+                          (take inputs (length prefix-args))]
+                         [(and (not fixed-k) (= (length inputs) (+ (length prefix-args) tail-count)))
+                          (take inputs (length prefix-args))]
+                         [else #f]))
+                     #f))
+               (define prefix-tmps (for/list ([_ (in-list prefix-args)]) (binding (gensym 'ap) source)))
+               (define tail-tmps (for/list ([_ (in-range tail-count)]) (binding (gensym 'at) source)))
+               (define all-arg-exprs
+                 (for/list ([b (in-list (append prefix-tmps tail-tmps))])
+                   (expression `(var ,b) source)))
+               (define inner-call
+                 (expression (if (null? insts)
+                                 `(call ,callee ,all-arg-exprs)
+                                 `(inst-call ,callee ,insts ,all-arg-exprs))
+                             source))
+               (define unpack-last
+                 (expression `(let-values ,tail-tmps #f
+                                ,(expression `(list->values ,last-arg) (expression-source last-arg))
+                                ,inner-call)
+                             source))
+               (define full-expr
+                 (for/fold ([acc unpack-last])
+                           ([tmp (in-list (reverse prefix-tmps))]
+                            [a (in-list (reverse prefix-args))]
+                            [want (in-list (reverse (or prefix-wants (make-list (length prefix-args) #f))))])
+                   (define rhs-a
+                     (if (and want (not (unresolved? (resolve want))))
+                         (expression `(ann ,a ,want) (expression-source a))
+                         a))
+                   (expression `(let-values ,(list tmp) #f ,rhs-a ,acc) source)))
+               (hash-set! rewritten expr full-expr)
+               (infer full-expr env expected reachable? gamma)])])]
+        [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
+         #:when (and (hash-has-key? rest-arities name)
+                     (not (hash-has-key? packed-rest-calls expr)))
+         (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
+         (define fixed-k (hash-ref rest-arities name))
+         (unless (>= (length args) fixed-k)
+           (raise-syntax-error 'pre-racket
+                               (format "~a: expected at least ~a argument(s), got ~a"
+                                       name fixed-k (length args))
+                               source))
+         (define packed-rest (expression `(list ,(drop args fixed-k)) source))
+         (define packed-args (append (take args fixed-k) (list packed-rest)))
+         (define new-call
+           (expression (if (null? call-insts)
+                           `(call ,name ,packed-args)
+                           `(inst-call ,name ,call-insts ,packed-args))
+                       source))
+         (hash-set! packed-rest-calls new-call #t)
+         (hash-set! rewritten expr new-call)
+         (infer new-call env expected reachable? gamma)]
         [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
          (define-values (inputs outputs) (signature-parts (call-signature expr name source reachable? gamma call-insts)))
@@ -1185,72 +1769,76 @@
          (when any-dead?
            (hash-set! dead expr #t))
          (if (or any-dead? (memq 'dead got-list)) 'dead got-list)]
-        [`(vector ,args)
+        [`(list ,args)
          (define wants
            (match expected
-             [(list (app walk-norm `(Vector ,ws ...)))
+             [(list (app walk-norm `(List ,ws ...)))
               #:when (= (length ws) (length args))
               ws]
              [_ (make-list (length args) #f)]))
          (define-values (got-rev any-dead?)
            (for/fold ([acc '()] [dead? #f]) ([arg (in-list args)] [want (in-list wants)])
              (define comp-live? (and reachable? (not dead?)))
-             (define got (infer-single arg "vector element" want comp-live? gamma))
+             (define got (infer-single arg "list element" want comp-live? gamma))
              (define final-got
                (if (and want (not (eq? got 'dead))
                         (refine-type? (walk-norm want))
                         (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
                    (begin
-                     (check-subtype! want got arg gamma comp-live? (expression-source arg) "vector element")
+                     (check-subtype! want got arg gamma comp-live? (expression-source arg) "list element")
                      want)
                    got))
              (values (cons final-got acc) (or dead? (dead-expr? arg)))))
          (define got-list (reverse got-rev))
          (when any-dead?
            (hash-set! dead expr #t))
-         (if (or any-dead? (memq 'dead got-list)) 'dead (list `(Vector ,@got-list)))]
-        [`(vector->values ,arg)
-         (define vec-hint (and (list? expected) `(Vector ,@expected)))
-         (define got (infer-single arg "vector->values argument 1" vec-hint reachable? gamma))
+         (if (or any-dead? (memq 'dead got-list)) 'dead (list `(List ,@got-list)))]
+        [`(list->values ,arg)
+         (define list-hint (and (list? expected) `(List ,@expected)))
+         (define got (infer-single arg "list->values argument 1" list-hint reachable? gamma))
          (cond
-           [(or (eq? got 'dead) (dead-expr? arg))
+           [(eq? got 'dead)
             (hash-set! dead expr #t)
             'dead]
            [else
-            (match (walk-norm got)
-              [`(Vector ,elems ...) elems]
-              [other
-               (raise-syntax-error 'pre-racket
-                                   (format "vector->values: expected a Vector type, got ~s"
-                                           (type-datum (resolve other)))
-                                   (expression-source arg))])])]
-        [`(values-at ,tag ,arg)
+            (define elems
+              (match (walk-norm got)
+                [`(List ,elems ...) elems]
+                [other
+                 (raise-syntax-error 'pre-racket
+                                     (format "list->values: expected a List type, got ~s"
+                                             (type-datum (resolve other)))
+                                     (expression-source arg))]))
+            (when (dead-expr? arg)
+              (hash-set! dead expr #t))
+            elems])]
+        [`(variant ,tag ,arg)
          (cond
            [(not expected)
             (raise-syntax-error 'pre-racket
-                                (format "values-at ~a: cannot infer sum type; use (ann (values-at ~a ...) (⊕ ...))"
+                                (format "variant ~a: cannot infer sum type; use (ann (variant ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
            [(and (= (length expected) 1) (unknown? (resolve (car expected))))
             (raise-syntax-error 'pre-racket
-                                (format "values-at ~a: cannot infer sum type; use (ann (values-at ~a ...) (⊕ ...))"
+                                (format "variant ~a: cannot infer sum type; use (ann (variant ~a ...) (⊕ ...))"
                                         tag tag)
                                 source)]
            [(and (= (length expected) 1) (eq? (resolve (car expected)) '0))
             (raise-syntax-error 'pre-racket "cannot construct a value of uninhabited type 0" source)]
            [(and (= (length expected) 1)
                  (let ([t (resolve (car expected))])
-                   (and (exact-nonnegative-integer? t) (>= t 2) t)))
+                   (and (exact-nonnegative-integer? t) (>= t 1) t)))
             => (λ (n)
                  (unless (< tag n)
                    (raise-syntax-error 'pre-racket
-                                       (format "values-at tag ~a out of range for ~a-arm sum ~s"
+                                       (format "variant tag ~a out of range for ~a-arm sum ~s"
                                                tag n n)
                                        source))
-                 (define got (infer-single arg (format "values-at ~a payload 1" tag) '(Vector) reachable? gamma))
+                 (define got (infer-single arg (format "variant ~a payload 1" tag) '(List) reachable? gamma))
                  (unless (eq? got 'dead)
-                   (check-subtype! '(Vector) got arg gamma reachable? (expression-source arg)
-                                   (format "values-at ~a payload 1" tag)))
+                   (check-subtype! '(List) got arg gamma reachable? (expression-source arg)
+                                   (format "variant ~a payload 1" tag)))
                  (cond
                    [(or (eq? got 'dead) (dead-expr? arg))
                     (hash-set! dead expr #t)
@@ -1263,11 +1851,11 @@
                  (define target (resolve (car expected)))
                  (unless (< tag (length arms))
                    (raise-syntax-error 'pre-racket
-                                       (format "values-at tag ~a out of range for ~a-arm sum ~s"
+                                       (format "variant tag ~a out of range for ~a-arm sum ~s"
                                                tag (length arms) (type-datum target))
                                        source))
                  (define want (list-ref arms tag))
-                 (define context (format "values-at ~a payload 1" tag))
+                 (define context (format "variant ~a payload 1" tag))
                  (define got (infer-single arg context want reachable? gamma))
                  (unless (eq? got 'dead)
                    (check-subtype! want got arg gamma reachable? (expression-source arg) context))
@@ -1279,30 +1867,15 @@
                     (list target)]))]
            [else
             (define target-types (map resolve expected))
-            (unless (= (length target-types) 1)
-              (raise-syntax-error 'pre-racket
-                                  (format "values-at ~a: requires a single-value expected type, got ~a value(s)"
-                                          tag (length target-types))
-                                  source))
-            (unless (zero? tag)
-              (raise-syntax-error 'pre-racket
-                                  (format "values-at tag ~a out of range for 1-arm type ~s"
-                                          tag (type-datum (car target-types)))
-                                  source))
-            (define want (car target-types))
-            (define context "values-at 0 payload 1")
-            (define got (infer-single arg context want reachable? gamma))
-            (unless (eq? got 'dead)
-              (check-subtype! want got arg gamma reachable? (expression-source arg) context))
-            (cond
-              [(or (eq? got 'dead) (dead-expr? arg))
-               (hash-set! dead expr #t)
-               'dead]
-              [else
-               (list (if (and (refine-type? (walk-norm want))
-                              (or (refine-type? (walk-norm got)) (eq? (walk-norm got) 'i32)))
-                         want
-                         got))])])]
+            (if (= (length target-types) 1)
+                (raise-syntax-error 'pre-racket
+                                    (format "variant ~a: expected a sum or finite type, got ~s"
+                                            tag (type-datum (car target-types)))
+                                    source)
+                (raise-syntax-error 'pre-racket
+                                    (format "variant ~a: requires a single-value expected type, got ~a value(s)"
+                                            tag (length target-types))
+                                    source))])]
         [`(ann ,value ,type)
          (define annotated (substitute-type type rigid-types))
          (validate-refine-type! annotated env source)
@@ -1382,50 +1955,101 @@
                            (pred-or (pred-and test-fact py)
                                     (pred-and (pred-not test-fact) pn)))))
             merged])]
-        [`(match/values-at ,scrutinee ,arms)
+        [`(match ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable? gamma))
-         (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? #t gamma)]
-        [`(match/values ,scrutinee ,arms)
-         (define split-rhs? (and (= (length arms) 1) (split-at-expr? scrutinee)))
-         (define entry-seq var-seq)
-         (define kappa (and split-rhs? (split-id 'split)))
-         (define scrutinee-types
-           (parameterize ([current-split-kappa kappa])
-             (infer scrutinee env #f reachable? gamma)))
-         (define res (infer-match-variant expr scrutinee scrutinee-types arms env source expected reachable? #f gamma))
-         (when kappa
-           (check-no-split-escape! kappa entry-seq res expected source))
-         res]
-        [`(let-values ,bindings ,rhs ,body)
+         (if (or (eq? (current-pre-racket-tier) 'kernel)
+                 (or (null? arms) (variant-arm-tag (car arms))))
+             (infer-kernel-match expr scrutinee scrutinee-types arms env source expected reachable? gamma)
+             (compile-base-match expr scrutinee scrutinee-types arms env source expected reachable? gamma))]
+        [`(match+ ,scrutinee ,arms)
+         (define scrutinee-types (infer scrutinee env #f reachable? gamma))
+         (cond
+           [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
+            (define kernel-absurd (expression `(match ,scrutinee ()) source))
+            (hash-set! rewritten expr kernel-absurd)
+            (infer kernel-absurd env expected reachable? gamma)]
+           [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
+            (raise-syntax-error 'pre-racket "match+: cannot infer scrutinee type; add a type annotation" source)]
+           [(not (= (length scrutinee-types) 1))
+            (raise-syntax-error 'pre-racket
+                                (format "match+ requires a single-value scrutinee, got ~a value(s)"
+                                        (length scrutinee-types))
+                                source)]
+           [(uninhabited-type? (resolve (car scrutinee-types)))
+            (unless (null? arms)
+              (raise-syntax-error 'pre-racket "match+ on uninhabited type 0 requires 0 branches" source))
+            (define kernel-absurd (expression `(match ,scrutinee ()) source))
+            (hash-set! rewritten expr kernel-absurd)
+            (infer kernel-absurd env expected reachable? gamma)]
+           [(or (match (resolve (car scrutinee-types)) [`(⊕ ,_ ...) #t] [_ #f])
+                (and (exact-nonnegative-integer? (resolve (car scrutinee-types)))
+                     (>= (resolve (car scrutinee-types)) 1)))
+            (define scr-t (resolve (car scrutinee-types)))
+            (define active-count (sum-active-count scr-t))
+            (unless (= (length arms) active-count)
+              (raise-syntax-error 'pre-racket
+                                  (format "match+ on ~s requires ~a active branch(es), got ~a"
+                                          (type-datum scr-t) active-count (length arms))
+                                  source))
+            (define active-tags (sum-active-tags scr-t))
+            (define wrapped-arms
+              (for/list ([arm (in-list arms)] [tag (in-list active-tags)])
+                (match-define (variant-arm _ pats arm-body arm-src) arm)
+                (variant-arm #f (list (variant-pattern tag (car pats) arm-src)) arm-body arm-src)))
+            (compile-base-match expr scrutinee scrutinee-types wrapped-arms env source expected reachable? gamma)]
+           [else
+            (raise-syntax-error 'pre-racket
+                                (format "match+ requires a sum or finite type scrutinee, got ~s"
+                                        (type-datum (resolve (car scrutinee-types))))
+                                source)])]
+        [`(let-values ,bindings ,rest-binder ,rhs ,body)
          (define split-rhs? (split-at-expr? rhs))
          (define entry-seq var-seq)
          (define kappa (and split-rhs? (split-id 'split)))
          (define rhs-values
            (parameterize ([current-split-kappa kappa])
              (infer rhs env #f reachable? gamma)))
+         (define k (length bindings))
          (cond
            [(or (eq? rhs-values 'dead) (dead-expr? rhs))
             (hash-set! dead expr #t)
+            (define all-binders (if rest-binder (append bindings (list rest-binder)) bindings))
             (define dead-env
-              (if (and (list? rhs-values) (= (length bindings) (length rhs-values)))
-                  (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list rhs-values)])
-                    (hash-set env binder type))
-                  (for/fold ([env env]) ([binder (in-list bindings)])
+              (if (and (list? rhs-values)
+                       (if rest-binder (>= (length rhs-values) k) (= (length rhs-values) k)))
+                  (let* ([env1 (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list (take rhs-values k))])
+                                 (hash-set env binder type))])
+                    (if rest-binder
+                        (hash-set env1 rest-binder `(List ,@(drop rhs-values k)))
+                        env1))
+                  (for/fold ([env env]) ([binder (in-list all-binders)])
                     (hash-set env binder (fresh-unknown!)))))
             (infer body dead-env expected #f gamma)
             'dead]
            [else
-            (unless (= (length bindings) (length rhs-values))
-              (raise-syntax-error 'pre-racket
-                                  (format "let-values pattern: expected ~a value(s), got ~a"
-                                          (length bindings) (length rhs-values))
-                                  source))
+            (if rest-binder
+                (unless (>= (length rhs-values) k)
+                  (raise-syntax-error 'pre-racket
+                                      (format "let-values pattern: expected at least ~a value(s), got ~a"
+                                              k (length rhs-values))
+                                      source))
+                (unless (= (length rhs-values) k)
+                  (raise-syntax-error 'pre-racket
+                                      (format "let-values pattern: expected ~a value(s), got ~a"
+                                              k (length rhs-values))
+                                      source)))
+            (define fixed-types (take rhs-values k))
+            (define all-binders (if rest-binder (append bindings (list rest-binder)) bindings))
+            (define all-types
+              (if rest-binder
+                  (append fixed-types (list `(List ,@(drop rhs-values k))))
+                  fixed-types))
             (define body-env
-              (for/fold ([env env]) ([binder (in-list bindings)] [type (in-list rhs-values)])
+              (for/fold ([env env]) ([binder (in-list all-binders)] [type (in-list all-types)])
                 (hash-set env binder type)))
-            (define body-gamma0 (gamma-add-binders gamma bindings rhs-values))
+            (define body-gamma0 (gamma-add-binders gamma all-binders all-types))
             (define body-gamma
-              (if (= (length bindings) 1)
+              (if (and (not rest-binder) (= k 1))
                   (let ([b (car bindings)]
                         [rv (hash-ref expr-vals rhs #f)]
                         [bf (hash-ref bool-facts rhs 'none)])
@@ -2278,7 +2902,48 @@
               (raise-syntax-error 'pre-racket
                                   (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
                                   source))]))]))
-  inputs)
+  (define (apply-rewrites e)
+    (define e* (hash-ref rewritten e #f))
+    (if e*
+        (apply-rewrites e*)
+        (let ()
+          (match-define (expression form source) e)
+          (define form*
+            (match form
+              [(or `(const ,_) `(bool ,_) `(var ,_)) form]
+              [`(ann ,v ,t) `(ann ,(apply-rewrites v) ,t)]
+              [`(view ,pairs ,b) `(view ,pairs ,(apply-rewrites b))]
+              [`(list->values ,a) `(list->values ,(apply-rewrites a))]
+              [`(variant ,k ,a) `(variant ,k ,(apply-rewrites a))]
+              [`(values ,as) `(values ,(map apply-rewrites as))]
+              [`(list ,as) `(list ,(map apply-rewrites as))]
+              [`(call ,c ,as) `(call ,c ,(map apply-rewrites as))]
+              [`(inst-call ,c ,is ,as) `(inst-call ,c ,is ,(map apply-rewrites as))]
+              [`(if ,t ,y ,n) `(if ,(apply-rewrites t) ,(apply-rewrites y) ,(apply-rewrites n))]
+              [`(let-values ,bs ,rb ,r ,b) `(let-values ,bs ,rb ,(apply-rewrites r) ,(apply-rewrites b))]
+              [`(match ,s ,arms)
+               (define resolved-arms (hash-ref resolved-matches e arms))
+               (define arms*
+                 (for/list ([arm (in-list resolved-arms)])
+                   (struct-copy variant-arm arm [body (apply-rewrites (variant-arm-body arm))])))
+               (when (hash-has-key? resolved-matches e)
+                 (hash-set! resolved-matches e arms*))
+               `(match ,(apply-rewrites s) ,arms*)]
+              [_ form]))
+          (if (equal? form form*)
+              e
+              (let ([new-e (expression form* source)])
+                (when (hash-has-key? results e)
+                  (hash-set! results new-e (hash-ref results e)))
+                (when (hash-has-key? dead e)
+                  (hash-set! dead new-e #t))
+                (when (hash-has-key? resolved-matches e)
+                  (hash-set! resolved-matches new-e (hash-ref resolved-matches e)))
+                (when (hash-has-key? vector-sizes e)
+                  (hash-set! vector-sizes new-e (hash-ref vector-sizes e)))
+                new-e)))))
+  (define body* (apply-rewrites body))
+  (values inputs (struct-copy definition def [body body*])))
 
 (define (check-linearity def inputs results resolved-matches)
   (define (dead? state) (eq? state 'dead))
@@ -2342,8 +3007,8 @@
              (if (dead? after-body)
                  'dead
                  (set-union after-body frozen-linear))]
-            [(or `(vector->values ,arg) `(values-at ,_ ,arg)) (use arg state)]
-            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(vector ,args))
+            [(or `(list->values ,arg) `(variant ,_ ,arg)) (use arg state)]
+            [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(list ,args))
              (for/fold ([state state]) ([arg (in-list args)])
                (use arg state))]
             [`(if ,test ,yes ,no)
@@ -2364,7 +3029,7 @@
                             (show-bindings (set-subtract after-no after-yes))
                             (show-bindings (set-subtract after-yes after-no)))
                     source)])])]
-            [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
+            [`(match ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
              (define resolved-arms (hash-ref resolved-matches expr arms))
              (cond
@@ -2376,11 +3041,13 @@
                   (for/list ([arm (in-list resolved-arms)])
                     (match-define (variant-arm tag binders body arm-source) arm)
                     (define field-types
-                      (match scrutinee-types
-                        [`((⊕ ,sum-arms ...))
-                         (list (list-ref sum-arms tag))]
-                        [(list (? exact-nonnegative-integer?)) '((Vector))]
-                        [ts ts]))
+                      (if (eq? tag 'else)
+                          scrutinee-types
+                          (match scrutinee-types
+                            [`((⊕ ,sum-arms ...))
+                             (list (list-ref sum-arms tag))]
+                            [(list (? exact-nonnegative-integer?)) '((List))]
+                            [ts ts])))
                     (define (flatten-pattern-leaves pats types)
                       (append*
                        (for/list ([pat (in-list pats)] [type (in-list types)])
@@ -2402,20 +3069,28 @@
                       (check-exit after-body leaf-binders))
                     (cons after-body arm-source)))
                 (merge-arms arm-states "match/values-at branches consume different outer linear bindings")])]
-            [`(let-values ,binders ,rhs ,body)
+            [`(let-values ,binders ,rest-binder ,rhs ,body)
              (define after-rhs (use rhs state))
              (cond
                [(dead? after-rhs) 'dead]
                [else
+                (define rhs-types (hash-ref results rhs))
+                (define k (length binders))
+                (define all-binders (if rest-binder (append binders (list rest-binder)) binders))
+                (define all-types
+                  (if rest-binder
+                      (append (take rhs-types k) (list `(List ,@(drop rhs-types k))))
+                      rhs-types))
                 (define after-body
-                  (use body (available-add after-rhs binders (hash-ref results rhs))))
+                  (use body (available-add after-rhs all-binders all-types)))
                 (cond
                   [(dead? after-body) 'dead]
                   [else
-                   (check-exit after-body binders)
+                   (check-exit after-body all-binders)
                    after-body])])]))))
 
-  (match-define (definition _ params _ body _) def)
+  (match-define (definition _ fixed-params rest-param _ body _) def)
+  (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
   (define final-state (use body (available-add (seteq) params inputs)))
   (unless (dead? final-state)
     (check-exit final-state params)))

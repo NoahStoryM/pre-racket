@@ -222,7 +222,7 @@ as hygienic `syntax-rules` prelude macros.
   takes `else`); both branches must agree on PreRacket result types and incoming linear
   consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
-  `(ann (ebox) (Empty-Boxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
+  `(ann (ebox) (Empty-Boxof i32))` or `(ann (variant 0 7) (⊕ i32 Void))`).
 - `(view (x ...+) body ...+)` lexically freezes one or more outer bindings
   `x ...` (owned boxes, linear stack structs/sums, or existing `View`s) by
   binding identity, binds them read-only as `(View T)` inside `body`, requires
@@ -241,33 +241,42 @@ as hygienic `syntax-rules` prelude macros.
   Works on user `∀`/`All` functions, `ebox`/`debox` (any static-layout object type),
   `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
   and polymorphic `struct` operations (e.g. `((inst-at pair 0 i32))`).
-- `(values-at k e ...)` constructs arm `k` (a static non-negative integer literal)
-  of an unboxed sum against a known expected type (from return signature, call
-  argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
-  than degrading to `values`).
-- `(match/values-at expr [(k pat ...) body ...+] ...)` eliminates an unboxed sum
-  via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
-  additive zero `0`/`Nothing` with 0 branches (`unreachable`). Uninhabited arms (`0`,
-  `zero-factor?` products, or all-`0` sums) may be omitted and route directly
+- `(variant k expr)` constructs arm `k` (a static non-negative integer literal)
+  of an unboxed sum with a single `Value` payload `expr` against a known
+  expected type (from return signature, call argument, `ann`, or sibling branch;
+  unannotated `variant` is rejected rather than degrading to `values`).
+- `(match expr [(variant k id) body ...+] ...)` in `pre-racket/kernel` eliminates
+  an unboxed sum via Wasm `br_table` (`n ≥ 2`), a tagless 1-arm wrapper (`n = 1`),
+  or additive zero `0`/`Nothing` with 0 branches (`unreachable`). Clauses targeting
+  uninhabited `0` arms are rejected statically; omitted `0` arms route directly
   to `unreachable` in `br_table`, enabling sparse custom tag layouts such as
-  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
-  variable binder or an arbitrarily nested irrefutable `struct` pattern
-  `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
-- `(match/values expr [(pat ...) body ...+] ...)` (`pre-racket/base` and `pre-racket`) is
-  type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
-  total arms, supplying `K` branches automatically maps them in order to the `K`
-  inhabited tags (skipping all uninhabited `0` padding arms), while supplying
-  all `N` branches remains accepted for generic macros; `match`,
-  `match-let*`, and `match-let*-values` automatically inherit this behavior.
+  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings.
 
-**Prelude Macros** (`pre-racket/base` and `pre-racket`, expanded hygienically via `syntax-rules` before type checking):
-- `(begin e ...+)` evaluates one or more expressions in order and returns the
-  final expression's results; every earlier expression must return `1` / `Void`.
+**Prelude Forms & Macros** (`pre-racket/base` and `pre-racket`):
+- `(tag n)` constructs finite-arm unit `(variant n (list))`, and `[(tag n) body ...]`
+  matches `(variant n (list))` in `match`.
+- `(match expr [pat body ...+] ...)` compiles single-value nested patterns (`_`, `id`,
+  integer/boolean literals, `(variant k pat)`, `(tag k)`, `(list pat ... [. rest])`,
+  and `(ctor pat ...)`) down to kernel eliminators (`let-values`, `list->values`,
+  `<ctor>->values`, flat `match`, `if`).
+- `(match+ expr [pat body ...+] ...)` matches `expr`'s inhabited (non-`0`) `⊕` arms
+  in order (skipping `0` arms; 0 clauses on `0` = `absurd`), delegating to `match`.
+- `(match* (e ...) [(pat ...) body ...+] ...)` and
+  `(define/match (name arg ...) [(pat ...) body ...+] ...)` provide Racket-style
+  multi-scrutinee and definition-head pattern matching (with `define/match` header
+  parameters restricted to plain identifiers).
+- `(match/values expr [(pat ...) body ...+] ...)` packs the return channel via
+  `let-values` and forwards to `match` (supporting `. rest`).
+- `(begin e ...+)` desugars via `(let-values ([_ e1]) (begin e2 ...))`, allowing any
+  `Copy` value or channel to be discarded while rejecting dropped linear bindings.
+- `(let-values ([(id ... [. rest]) rhs] ...) body ...+)`, `let*-values`, and
+  `(define (f arg ... . rest) ...)` pack trailing channel values/arguments into
+  a static `(List Tk ... Tn)`, while `(apply f arg ... xs)` unpacks `xs : (List ...)`
+  with zero runtime overhead. `define` in `base` also supports irrefutable
+  parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
 - `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
   implicit `begin` body.
-- `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
-  multi-value bindings in order with an implicit `begin` body.
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.
@@ -275,25 +284,22 @@ as hygienic `syntax-rules` prelude macros.
   disjunction over `Boolean` (`(and)` → `#t`, `(or)` → `#f`, single-operand
   `(and e)` / `(or e)` checks `(ann e Boolean)` with zero runtime overhead;
   short-circuiting respects branch linearity).
-- `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0` / `Nothing`.
-- `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
-  matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
+- `(absurd e)` expands to `(match e)`, eliminating a value of type `0` / `Nothing`.
 - **Fused boxed-sum matching**: `(let-values ([(eb v) (take expr)]) (match v ...))`
   (and `(match (box-ref expr) ...)` on `View (Box (⊕ ...))`) automatically lower in
   `private/lower.rkt` to fused tag-first `br_table` dispatch that loads only the tag at
   offset `0` and the active arm's payload slots before the arm body runs. Users who prefer
   shorthand can define a 2-line hygienic `define-syntax-rule` expanding to `let-values` +
   `take` + `match` and receive the exact same fused lowering.
-- `(match-let* ([pat rhs] ...) body ...+)` sequentially binds single-value irrefutable
-  patterns (variables or nested `struct` patterns) via `match` with an implicit `begin` body.
-- `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
-  irrefutable patterns via `match/values` with an implicit `begin` body—for example,
+- `(match-let* ([pat rhs] ...) body ...+)` and `(match-let*-values ([(pat ...) rhs] ...) body ...+)`
+  sequentially bind irrefutable patterns via `match` / `match/values` with an implicit
+  `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`,
-`match/values`, and `match/values-at` bodies desugar like `begin`.
+`match/values`, and `match` bodies desugar like `begin`.
 
 ### Scalar Refinement Types (`Refine`)
 
@@ -302,7 +308,7 @@ PreRacket supports erased scalar refinement types `(Refine [x : i32] P)` in `pre
 - **Predicate grammar**: exact integer literals, `x`, immutable in-scope `i32`/`Refine` local variables (in `ann`), `+`, `-`, constant-factor `*`, comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`), and boolean connectives (`and`, `or`, `not`, `#t`, `#f`).
 - **Erased representation & ABI red line**: `(Refine [x : i32] P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine [x : i32] #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine [x : i32] #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
 - **Sound 3-valued solver (`private/refine.rkt`)**: checks obligations using intervals, difference constraints (`x - y <= c`), and known-equality substitution, returning `'proved`, `'refuted`, or `'unknown`. Only `'proved` passes statically; both `'refuted` and `'unknown` are rejected with distinct diagnostics.
-- **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `values-at`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
+- **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `variant`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
 
 ```racket
 (define-type ASCII (Refine [c : i32] (and (>= c 0) (< c 128))))
@@ -371,7 +377,7 @@ traversals without lifetime annotations:
 
 - `0` (also written `Nothing` or `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
   constructor, distinct from `1` / `Void` / `(values)`). Eliminating `e : 0` via
-  `(match/values-at e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
+  `(match e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
   vacuously satisfied on that path. `0` / `Nothing` (and any `zero-factor?` type
   such as `(⊗ 0 i32)`) is valid in function return types and `⊕` sum arms, and
@@ -382,7 +388,7 @@ traversals without lifetime annotations:
   `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
   reorders `0` arms—so `0` / `Nothing` acts as uninhabited tag padding for sparse custom tag
   layouts (e.g., `(define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))` places `i32`
-  at tag `2` and `Box i32` at tag `5`, while `match/values-at` and `match`
+  at tag `2` and `Box i32` at tag `5`, while `match` and `match`
   omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
   nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
   followed by active payload slots and zero padding.
@@ -391,8 +397,8 @@ traversals without lifetime annotations:
   `1` is unit, and `(⊕ 1 ... 1)` with `n ≥ 2` arms normalizes to the integer `n`
   directly in $O(1)$ space rather than expanding). For `n ≥ 2`, it occupies 1
   `i32` tag slot and 0 payload slots. Usable in signatures, `define-type`, `ann`,
-  `inst-at`, and `Box`/`EBox` payloads; construct with `(values-at k)` and
-  eliminate with `match/values-at`.
+  `inst-at`, and `Box`/`EBox` payloads; construct with `(variant k)` and
+  eliminate with `match`.
 
 ```racket
 #lang pre-racket/base
@@ -417,7 +423,7 @@ traversals without lifetime annotations:
   (let-values ([(eb v) (take xs)])
     (match v
       [(nil)      (debox eb) acc]
-      [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+      [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
 ```
 
 ### Parameterized Type Aliases (`define-type`)
@@ -517,7 +523,7 @@ bytes: tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...` 
 arms are inhabited, or tag-elided payload-only slots when exactly one arm is inhabited),
 and nominal structures. Zero-slot payloads (`1` / `Void`, 0-slot nominal
 `struct`s such as `Nil`/`False`/`True`, 0-slot products, and single-inhabited 0-slot sums
-such as `(⊕ 0 1)` or `(⊕ 0 Unit)`) have a zero-byte heap payload and require **zero heap
+such as `(⊕ 0 (List))` or `(⊕ 0 Unit)`) have a zero-byte heap payload and require **zero heap
 allocation and zero memory traffic**: in Path C, `ebox` emits the 1-Word
 sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
 the sentinel handle through with zero loads or stores—supporting unlimited live ZST
@@ -561,7 +567,7 @@ The same tag-first fusion applies to read-only `(match (box-ref xs) ...)` over
 `(View (Box (⊕ ...)))` with zero `i32.store` instructions. When a sum has only a
 single inhabited arm (such as `(⊕ 0 A)`), both the runtime tag and `br_table`
 are elided completely, loading payload slots directly from offset `0` (or
-collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 1))`).
+collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 (List)))`).
 
 ```racket
 #lang pre-racket
@@ -575,7 +581,7 @@ collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 1
   (let-values ([(eb v) (take xs)])
     (match v
       [(nil)      (debox eb) acc]
-      [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+      [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
 
 (: free-list (All ([a : Copy]) (-> (Listof a) Void)))
 (define (free-list xs)

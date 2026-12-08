@@ -255,15 +255,15 @@
 
     (: step-sum (→ (⊕ i32 (⊗ i32 i32) 1) i32 i32))
     (define (step-sum st acc)
-      (match/values-at st
-        [(0 n)
+      (match st
+        [(variant 0 n)
          (if (s32<= n 0)
              acc
-             (step-sum (values-at 1 (vector (i32- n 1) 2)) (i32+ acc n)))]
-        [(1 p)
-         (let-values ([(n k) (vector->values p)])
-           (step-sum (values-at 0 n) (i32+ acc k)))]
-        [(2 _) acc]))
+             (step-sum (variant 1 (list (i32- n 1) 2)) (i32+ acc n)))]
+        [(variant 1 p)
+         (let-values ([(n k) (list->values p)])
+           (step-sum (variant 0 n) (i32+ acc k)))]
+        [(variant 2 _) acc]))
 
     (: fact (→ i32 i32))
     (define (fact n)
@@ -283,7 +283,7 @@
         (values (sum-to 200 0)
                 steps
                 total
-                (step-sum (values-at 0 10) 0)
+                (step-sum (variant 0 10) 0)
                 (fact 6)
                 (is-even 12))))))
 

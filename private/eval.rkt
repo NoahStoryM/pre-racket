@@ -72,7 +72,7 @@
 
 (define (sum-result-type? type)
   (or (match type [`(⊕ ,_ ...) #t] [_ #f])
-      (and (exact-nonnegative-integer? type) (>= type 2))))
+      (and (exact-nonnegative-integer? type) (>= type 1))))
 
 (define (eval-pre-racket-export checked export-name [args '()] #:fuel [initial-fuel default-fuel])
   (unless (checked-module? checked)
@@ -565,7 +565,9 @@
            [_ (trap! 'arity)])]))
 
     (define (call-definition def arg-vals)
-      (define params (definition-params def))
+      (define fixed-params (definition-params def))
+      (define rest-param (definition-rest-param def))
+      (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
       (unless (= (length params) (length arg-vals)) (trap! 'arity))
       (define env
         (for/hasheq ([param (in-list params)] [val (in-list arg-vals)])
@@ -589,12 +591,12 @@
          (revoke-token! tok)
          res]
         [`(values ,args) (eval-operands args env)]
-        [`(vector ,args) (list (vec-tuple-val (eval-single-operands args env)))]
-        [`(vector->values ,arg)
+        [`(list ,args) (list (vec-tuple-val (eval-single-operands args env)))]
+        [`(list->values ,arg)
          (match (eval-expr arg env)
            [(list (vec-tuple-val elems)) elems]
            [_ (trap! 'ownership)])]
-        [`(values-at ,tag ,arg)
+        [`(variant ,tag ,arg)
          (define arg-vals (eval-expr arg env))
          (define expr-types (hash-ref results expr))
          (if (and (list? expr-types)
@@ -604,12 +606,19 @@
                [(list v) (list (sum-val tag v))]
                [_ (trap! 'arity)])
              arg-vals)]
-        [`(let-values ,bindings ,rhs ,body)
+        [`(let-values ,bindings ,rest-binder ,rhs ,body)
          (define rhs-vals (eval-expr rhs env))
-         (unless (= (length bindings) (length rhs-vals)) (trap! 'arity))
-         (define body-env
-           (for/fold ([e env]) ([binder (in-list bindings)] [val (in-list rhs-vals)])
+         (define k (length bindings))
+         (if rest-binder
+             (unless (>= (length rhs-vals) k) (trap! 'arity))
+             (unless (= (length rhs-vals) k) (trap! 'arity)))
+         (define env1
+           (for/fold ([e env]) ([binder (in-list bindings)] [val (in-list (take rhs-vals k))])
              (hash-set e binder val)))
+         (define body-env
+           (if rest-binder
+               (hash-set env1 rest-binder (vec-tuple-val (drop rhs-vals k)))
+               env1))
          (eval-expr body body-env)]
         [`(if ,test ,yes ,no)
          (match (eval-expr test env)
@@ -619,7 +628,7 @@
                 (eval-expr yes env)
                 (eval-expr no env))]
            [_ (trap! 'arity)])]
-        [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
+        [`(match ,scrutinee ,arms)
          (define resolved-arms (hash-ref resolved-matches expr arms))
          (define (bind-pattern-val pat val e)
            (match pat
@@ -636,11 +645,14 @@
            [(null? resolved-arms) (trap! 'unreachable)]
            [(and (= (length svals) 1) (sum-val? (car svals)))
             (match-define (sum-val tag payload-val) (car svals))
-            (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) resolved-arms))
+            (define arm
+              (or (findf (λ (a) (equal? (variant-arm-tag a) tag)) resolved-arms)
+                  (findf (λ (a) (eq? (variant-arm-tag a) 'else)) resolved-arms)))
             (unless arm (trap! 'unreachable))
             (define pats (variant-arm-binders arm))
             (unless (= (length pats) 1) (trap! 'arity))
-            (define arm-env (bind-pattern-val (car pats) payload-val env))
+            (define bound-val (if (eq? (variant-arm-tag arm) 'else) (car svals) payload-val))
+            (define arm-env (bind-pattern-val (car pats) bound-val env))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
             (define arm (car resolved-arms))

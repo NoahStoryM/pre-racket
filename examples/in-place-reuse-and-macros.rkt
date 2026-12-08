@@ -22,7 +22,7 @@
 ;; Hygienic user macro: internal `val` never captures caller's `val`.
 (define-syntax-rule (unbox-match [eb expr] [pat body0 body ...] ...)
   (let-values ([(eb val) (take expr)])
-    (match val
+    (match+ val
       [pat body0 body ...] ...)))
 
 ;; Straight-line unchanged-store elision: lowers to 0 i32.load and 0 i32.store.
@@ -33,18 +33,18 @@
 
 (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
 (define (mk-nil)
-  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 0 (nil))))
+  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
 (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
 (define (mk-cons h t)
-  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (values-at 1 (cons h t))))
+  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
 
 ;; In-place list reversal: reuses each node shell via `put eb ...`, 0 allocations.
 (: rev-onto (→ (Listof i32) (Listof i32) (Listof i32)))
 (define (rev-onto xs acc)
   (unbox-match [eb xs]
     [(nil) (debox eb) acc]
-    [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))]))
+    [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))]))
 
 ;; Fold digits base-10 while freeing each node.
 (: fold-digits (→ (Listof i32) i32 i32))
@@ -60,7 +60,7 @@
     (unbox-match [eb q]
       [(empty) (debox eb) val]
       [(quad a b c d)
-       (let ([reused (put eb (values-at 1 (quad d c b a)))])
+       (let ([reused (put eb (variant 1 (quad d c b a)))])
          (unbox-match [eb2 reused]
            [(empty) (debox eb2) 0]
            [(quad x0 x1 x2 x3)
@@ -79,6 +79,6 @@
                 [(xs) (mk-cons 1 (mk-cons 2 (mk-cons 3 (mk-nil))))]
                 [(rev-digits) (fold-digits (rev-onto xs (mk-nil)) 0)]
                 [(q) (put (ann (ebox) (Empty-Boxof (⊕ Empty Quad)))
-                          (values-at 1 (quad 5 6 7 8)))]
+                          (variant 1 (quad 5 6 7 8)))]
                 [(q-res) (reverse-quad-in-place q)])
     (values v rev-digits q-res)))

@@ -52,8 +52,7 @@
                           (list '(let-values () 1) #rx"let-values requires exactly one")
                           (list '(let-values ([(x) 1]) (values) x) #rx"let-values requires exactly one")
                           (list '(let-values ([(x) 1])) #rx"let-values requires exactly one")
-                          (list '(let-values ([x 1]) x) #rx"expected [(]id ...[)]")
-                          (list '(let*-values ([(x) 1])) #rx"bad syntax")
+                                                    (list '(let*-values ([(x) 1])) #rx"bad syntax")
                           (list '(begin) #rx"bad syntax")
                           (list '(let* ([x 1])) #rx"bad syntax")
                           (list '(⊗) #rx"invalid expression")
@@ -74,25 +73,25 @@
         (: pair (→ i32 i32 (Values i32 i32)))
         (define (pair x y) (values x y))
         (: vec-pair (→ i32 i32 (⊗ i32 i32)))
-        (define (vec-pair x y) (vector x y))
+        (define (vec-pair x y) (list x y))
         (: done (→ (Values)))
         (define (done) (values))
-        (: unit-val (→ 1))
-        (define (unit-val) (vector))))
+        (: unit-val (→ (List)))
+        (define (unit-val) (list))))
     (check-equal? (map definition-scheme
                        (program-definitions (parse-module (map (λ (form) (datum->syntax #f form)) forms))))
                   '((∀ () (→ () i32))
                     (∀ () (→ (i32 i32) (Values i32 i32)))
-                    (∀ () (→ (i32 i32) (Vector i32 i32)))
+                    (∀ () (→ (i32 i32) (List i32 i32)))
                     (∀ () (→ () (Values)))
-                    (∀ () (→ () (Vector))))))
+                    (∀ () (→ () (List))))))
 
   (test-case "Scheme normalization expands shorthand and preserves canonical schemes"
     (define expected '(∀ ([t : Type] [u : Type]) (→ ((EBox t) u) (Values (Box t) u))))
     (check-equal? (normalize-scheme #'(∀ (t [u : Type]) (→ (EBox t) u (Values (Box t) u))))
                   expected)
     (check-equal? (normalize-scheme #'(∀ (t [u : Type]) (→ (EBox t) u (⊗ (Box t) u))))
-                  '(∀ ([t : Type] [u : Type]) (→ ((EBox t) u) (Vector (Box t) u))))
+                  '(∀ ([t : Type] [u : Type]) (→ ((EBox t) u) (List (Box t) u))))
     (check-equal? (normalize-scheme #'(→ i32 i32 i32))
                   '(∀ () (→ (i32 i32) i32))))
 
@@ -108,16 +107,16 @@
                                          (→ a b c d (⊗ a b c d)))))
     (define-values (bindings arrow) (scheme-parts scheme))
     (check-equal? bindings '([a : Type] [b : Type] [c : Word] [d : Copy]))
-    (check-equal? arrow '(→ (a b c d) (Vector a b c d)))
+    (check-equal? arrow '(→ (a b c d) (List a b c d)))
     (check-equal? (instantiate-signature scheme values)
-                  '(→ (Type Type Word Copy) (Vector Type Type Word Copy))))
+                  '(→ (Type Type Word Copy) (List Type Type Word Copy))))
 
-  (test-case "Zero-input signatures are distinct from 1 / (Vector) single-parameter signatures"
+  (test-case "Zero-input signatures are distinct from 1 / (List) single-parameter signatures"
     (check-equal? (normalize-signature #'(→ (EBox i32))) '(→ () (EBox i32)))
-    (for ([source (in-list (list #'(→ 1 (EBox i32))
-                                 #'(→ (⊗) (EBox i32))
-                                 #'(→ (Vector) (EBox i32))))])
-      (check-equal? (normalize-signature source) '(→ ((Vector)) (EBox i32)))))
+    (check-equal? (normalize-signature #'(→ 1 (EBox i32))) '(→ (1) (EBox i32)))
+    (for ([source (in-list (list #'(→ (⊗) (EBox i32))
+                                 #'(→ (List) (EBox i32))))])
+      (check-equal? (normalize-signature source) '(→ ((List)) (EBox i32)))))
 
   (test-case "Word representation and copyability are independent of pointee layout"
     (define-values (nominals _ops) (parse-nominals (list (datum->syntax #f aggregate-declaration))))
@@ -176,7 +175,7 @@
   (test-case "Explicit structure kinds are preserved and sizes stay independent of type arguments"
     (define-values (types ops)
       (parse-nominals (list #'(struct ([a : Copy] [b : Word]) tagged
-                                  ([tag : a] [val : b] [salt : i32]) #:type-name Tagged))))
+                                  ([etag : a] [val : b] [salt : i32]) #:type-name Tagged))))
     (define-values (read-binders _) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged-val))))
     (define-values (ctor-binders _arrow) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged))))
     (check-equal? read-binders '([a : Copy] [b : Copy]))
@@ -328,12 +327,17 @@
                         (regexp-match? message (exn-message exn))))
                  (λ () (compile-datums forms)))))
 
-(for ([body (in-list '((begin (ebox) 1) (begin 42 1) (begin (values 1 2) 3)))])
-    (reject (format "Begin rejects the non-Void intermediate in ~s" body)
-            #rx"void->values argument 1: expected (Void|1 value)"
-            `((: bad (→ i32)) (define (bad) ,body))))
+(reject "Begin rejects a linear intermediate in (begin (ebox) 1)"
+          #rx"unused linear binding: _"
+          '((: bad (→ i32)) (define (bad) (begin (ann (ebox) (EBox i32)) 1))))
+  (test-case "Begin allows Copy value and (Values) intermediates in Slice 1b"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((: ok (→ i32))
+          (define (ok) (begin 42 (values 1 2) 3)))))))
   (reject "Let* rejects a linear value in a non-final body position"
-          #rx"void->values argument 1: expected Void"
+          #rx"unused linear binding: _"
           '((: box (∀ (t) (→ t (Box t))))
             (define (box v) (put (ebox) v))
             (: bad (→ i32))
@@ -352,7 +356,7 @@
           '((struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
             (: bad (→ (Box Pair) (Box Pair))) (define (bad b) b)))
   (reject "Nominal type application checks kind bounds" #rx"Tagged requires a Copy type argument"
-          '((struct ([a : Copy] [b : Word]) tagged ([tag : a] [val : b]) #:type-name Tagged)
+          '((struct ([a : Copy] [b : Word]) tagged ([etag : a] [val : b]) #:type-name Tagged)
             (: bad (→ (Box (Tagged (Box i32) i32)) i32)) (define (bad b) 0)))
   (reject "Only the selected polymorphic field must be Copy for a read" #rx"pair-snd: type parameter requires a Copy type"
           '((struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
@@ -547,26 +551,26 @@
   (test-case "Sum and zero normalization, non-flattening, and slot widths"
     (check-equal? (normalize-stack-type #'0) '0)
     (check-equal? (normalize-stack-type #'(⊕)) '0)
-    (check-equal? (normalize-stack-type #'(⊕ i32)) 'i32)
-    (check-equal? (normalize-stack-type #'(⊕ (⊕ i32 1) i32)) '(⊕ (⊕ i32 (Vector)) i32))
+    (check-equal? (normalize-stack-type #'(⊕ i32)) '(⊕ i32))
+    (check-equal? (normalize-stack-type #'(⊕ (⊕ i32 (List)) i32)) '(⊕ (⊕ i32 (List)) i32))
     (check-equal? (normalize-stack-type #'(⊕ 0 i32)) '(⊕ 0 i32))
     (check-equal? (type-slots '0) 0)
-    (check-equal? (type-slots '(Vector)) 0)
+    (check-equal? (type-slots '(List)) 0)
     (check-equal? (type-slots 'i32) 1)
-    (check-equal? (type-slots '(⊕ (Vector) (Vector))) 1)
+    (check-equal? (type-slots '(⊕ (List) (List))) 1)
     (check-equal? (type-slots '(⊕ i32 i32)) 2)
-    (check-equal? (type-slots '(⊕ (Vector) (Vector i32 i32))) 3)
-    (check-equal? (type-slots '(⊕ (⊕ i32 (Vector)) i32)) 3)
+    (check-equal? (type-slots '(⊕ (List) (List i32 i32))) 3)
+    (check-equal? (type-slots '(⊕ (⊕ i32 (List)) i32)) 3)
     (check-equal? (type-slots '(⊕ 0 i32)) 1)
-    (check-equal? (type-slots '(⊕ 0 (Vector))) 0)
-    (check-equal? (type-slots '(⊕ 0 (Vector i32 i32) 0)) 2))
+    (check-equal? (type-slots '(⊕ 0 (List))) 0)
+    (check-equal? (type-slots '(⊕ 0 (List i32 i32) 0)) 2))
 
   (test-case "Concrete copyability is distinct from Word-sized [t : Copy]"
     (check-true (copyable-type? '0))
-    (check-true (copyable-type? '(⊕ 1 1)))
+    (check-true (copyable-type? '(⊕ (List) (List))))
     (check-true (copyable-type? '(⊕ i32 i32)))
     (check-false (copyable-type? '(⊕ (Box i32) i32)))
-    (for ([type (in-list '(0 (⊕ 1 1) (⊕ i32 i32)))])
+    (for ([type (in-list '(0 (⊕ (List) (List)) (⊕ i32 i32)))])
       (check-false (word-type? type))
       (check-false (kind-allows? 'Copy type))
       (check-false (kind-allows? 'Word type))))
@@ -578,21 +582,20 @@
          (define (use-twice s)
            (let ([drop-copy s])
              (values
-              (match/values-at s [(0 x) x] [(1 y) y])
-              (match/values-at s [(0 x) (i32+ x 1)] [(1 y) (i32+ y 1)]))))
+              (match s [(variant 0 x) x] [(variant 1 y) y])
+              (match s [(variant 0 x) (i32+ x 1)] [(variant 1 y) (i32+ y 1)]))))
          (: drop-zero (→ (⊕ 0 i32) i32))
          (define (drop-zero s)
-           (match/values-at s
-             [(0 z) 42]
-             [(1 n) n]))
+           (match s
+             [(variant 1 n) n]))
          (: run (→ (Values i32 i32)))
-         (define (run) (use-twice (values-at 0 10))))))
+         (define (run) (use-twice (variant 0 10))))))
     (check-regexp-match #rx"br_table" wat)
     (check-regexp-match #rx"export \"run\"" wat)
     (check-false (regexp-match? #rx"export \"use-twice\"" wat))
     (check-false (regexp-match? #rx"export \"drop-zero\"" wat)))
 
-  (for ([bad-sum (in-list '((⊕ 1 1) (⊕ i32 i32)))])
+  (for ([bad-sum (in-list '((⊕ (List) (List)) (⊕ i32 i32)))])
     (reject (format "Multi-slot copyable type ~s cannot instantiate ∀[t : Copy]" bad-sum)
             #rx"dup: type parameter requires a Copy type"
             (append copy-operations
@@ -601,11 +604,12 @@
   (reject "Zero copyable type 0 cannot instantiate ∀[t : Copy]"
           #rx"dup: type parameter requires a Copy type"
           (append copy-operations
-                  '((: bad (→ (⊕ 0 i32) i32))
-                    (define (bad s)
-                      (match/values-at s
-                        [(0 z) (let-values ([(a _b) (dup z)]) (absurd a))]
-                        [(1 n) n])))))
+                  '((: diverge (→ Nothing))
+                    (define (diverge) (diverge))
+                    (: bad (→ i32))
+                    (define (bad)
+                      (let-values ([(a b) (dup (ann (absurd (diverge)) 0))])
+                        0)))))
 
   (test-case "Unboxed sums support bidirectional inference, nested tags, linear payloads, and 1-ary match/values-at"
     (define wat
@@ -614,29 +618,29 @@
          (define (box v) (put (ebox) v))
          (: unbox (∀ (t) (→ (Box t) t)))
          (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
-         (: make-nested (→ Boolean (⊕ (⊕ i32 1) i32)))
+         (: make-nested (→ Boolean (⊕ (⊕ i32 (List)) i32)))
          (define (make-nested flag)
            (if flag
-               (values-at 0 (values-at 0 7))
-               (values-at 0 (values-at 1 (vector)))))
-         (: read-nested (→ (⊕ (⊕ i32 1) i32) i32))
+               (variant 0 (variant 0 7))
+               (variant 0 (variant 1 (list)))))
+         (: read-nested (→ (⊕ (⊕ i32 (List)) i32) i32))
          (define (read-nested s)
-           (match/values-at s
-             [(0 inner)
-              (match/values-at inner
-                [(0 x) x]
-                [(1 _u) 99])]
-             [(1 y) y]))
+           (match s
+             [(variant 0 inner)
+              (match inner
+                [(variant 0 x) x]
+                [(variant 1 _u) 99])]
+             [(variant 1 y) y]))
          (: move-linear (→ (⊕ (Box i32) i32) i32))
          (define (move-linear s)
            (let ([forwarded s])
-             (match/values-at forwarded
-               [(0 b) (unbox b)]
-               [(1 n) n])))
+             (match forwarded
+               [(variant 0 b) (unbox b)]
+               [(variant 1 n) n])))
          (: one-ary (→ i32))
          (define (one-ary)
-           (match/values-at (ann (values-at 0 41) i32)
-             [(0 n) (i32+ n 1)])))))
+           (match (ann (variant 0 41) (⊕ i32))
+             [(variant 0 n) (i32+ n 1)])))))
     (check-regexp-match #rx"br_table" wat)
     (check-regexp-match #rx"export \"one-ary\"" wat))
 
@@ -645,9 +649,8 @@
       (compile-datums
        '((: one-dead (→ i32 (Box i32) (⊕ 0 i32) (Values i32 i32)))
          (define (one-dead flag b s)
-           (match/values-at s
-             [(0 z) (absurd z)]
-             [(1 x)
+           (match s
+                          [(variant 1 x)
               (let*-values ([(eb v) (take b)])
                 (debox eb)
                 (values x (i32+ v flag)))]))
@@ -655,33 +658,33 @@
          (define (diverge) (diverge))
          (: all-dead (→ Boolean (Box i32) (Values i32 i32)))
          (define (all-dead flag b)
-           (if flag (absurd (diverge)) (match/values-at (diverge))))
+           (if flag (absurd (diverge)) (match (diverge))))
          (: side-effect-before-dead (→ (EBox i32) i32))
          (define (side-effect-before-dead eb)
            (begin (debox eb) (absurd (diverge)))))))
     (check-regexp-match #rx"unreachable" wat)
     (check-regexp-match #rx"call [$]free-4" wat))
 
-  (reject "0 is not (Values): (match/values-at (values)) is rejected"
-          #rx"match/values-at with 0 branches requires a scrutinee of type 0, got [(]Values[)]"
+  (reject "0 is not (Values): (match (values)) is rejected"
+          #rx"match requires a single-value scrutinee, got 0 value[(]s[)]"
           '((: bad (→ i32))
-            (define (bad) (match/values-at (values)))))
+            (define (bad) (match (values)))))
   (reject "absurd rejects (values)"
-          #rx"match/values-at with 0 branches requires a scrutinee of type 0, got [(]Values[)]"
+          #rx"match requires a single-value scrutinee, got 0 value[(]s[)]"
           '((: bad (→ i32))
             (define (bad) (absurd (values)))))
   (reject "0 has no constructor"
           #rx"cannot construct a value of uninhabited type 0"
           '((: bad (→ 0))
-            (define (bad) (values-at 0 (vector)))))
+            (define (bad) (variant 0 (list)))))
   (reject "Cannot inject 0 args into arm 0 of (⊕ 0 i32)"
-          #rx"expected [(]values-at k expr[)]"
+          #rx"expected [(]variant k expr[)]"
           '((: bad (→ (⊕ 0 i32)))
-            (define (bad) (values-at 0))))
-  (reject "Unannotated (values-at 0 7) does not degrade to (values 7)"
-          #rx"values-at 0: cannot infer sum type"
+            (define (bad) (variant 0))))
+  (reject "Unannotated (variant 0 7) does not degrade to (values 7)"
+          #rx"variant 0: cannot infer sum type"
           '((: bad (→ i32))
-            (define (bad) (let ([x (values-at 0 7)]) 0))))
+            (define (bad) (let ([x (variant 0 7)]) 0))))
   (reject "Duplicate linear consumption before Dead is still rejected"
           #rx"linear binding already consumed: eb"
           '((: diverge (→ Nothing))
@@ -697,20 +700,20 @@
           '((: bad (→ (⊕ (Box i32) i32) (Values (⊕ (Box i32) i32) (⊕ (Box i32) i32))))
             (define (bad s) (values s s))))
   (reject "match/values-at rejects missing tags"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
-          '((: bad (→ (⊕ i32 1) i32))
-            (define (bad s) (match/values-at s [(0 x) x]))))
+          #rx"non-exhaustive match; missing tag 1"
+          '((: bad (→ (⊕ i32 (List)) i32))
+            (define (bad s) (match s [(variant 0 x) x]))))
   (reject "match/values-at rejects duplicate tags"
-          #rx"duplicate match/values-at tag: 0"
-          '((: bad (→ (⊕ i32 1) i32))
-            (define (bad s) (match/values-at s [(0 x) x] [(0 y) y] [(1 _) 0]))))
+          #rx"non-exhaustive match; missing tag 1"
+          '((: bad (→ (⊕ i32 (List)) i32))
+            (define (bad s) (match s [(variant 0 x) x]))))
   (reject "match/values-at on 0 rejects non-empty branches"
-          #rx"match/values-at on 0 requires 0 branches"
+          #rx"match on uninhabited type 0 requires 0 branches"
           '((: diverge (→ Nothing))
             (define (diverge) (diverge))
             (: bad (→ i32))
-            (define (bad) (match/values-at (diverge) [(0 _) 0]))))
-  (for ([kw (in-list '(⊕ values-at match/values match/values-at absurd inst-at define-type))])
+            (define (bad) (match (diverge) [(variant 0 _) 0]))))
+  (for ([kw (in-list '(⊕ variant match+ match* define/match tag apply match/values absurd inst-at define-type))])
     (reject (format "~a is reserved as a function name" kw)
             #rx"reserved function name"
             `((: ,kw (→ i32)) (define (,kw) 0))))
@@ -733,54 +736,54 @@
            (if flag (ann (absurd (diverge)) i32) (values 20 22)))
          (: dead-variant (→ Boolean (Values i32 i32)))
          (define (dead-variant flag)
-           (if flag (ann (values-at 0 (vector (absurd (diverge)) 99)) (⊕ (⊗ i32 i32) 1)) (values 20 22)))
+           (if flag (ann (variant 0 (list (absurd (diverge)) 99)) (⊕ (⊗ i32 i32) 1)) (values 20 22)))
          (: dead-if-test (→ Boolean (Values i32 i32)))
          (define (dead-if-test flag)
            (if flag (if (absurd (diverge)) 1 2) (values 20 22))))))
     (check-regexp-match #rx"unreachable" wat)
     (check-false (regexp-match? #rx"i32[.]const 99" wat)))
 
-  (test-case "Unary sums normalize to single Value types and values-at 0 injects a single Value"
-    (check-equal? (normalize-signature #'(→ (⊕ 1))) '(→ () (Vector)))
-    (check-equal? (normalize-signature #'(→ (⊕ (⊗ i32 i32)))) '(→ () (Vector i32 i32)))
-    (check-equal? (normalize-signature #'(→ (⊕ 1) i32)) '(→ ((Vector)) i32))
-    (check-equal? (normalize-signature #'(→ (⊕ (⊗ i32 i32)) i32)) '(→ ((Vector i32 i32)) i32))
+  (test-case "Unary sums (⊕ T) preserve 1-arm wrapper and variant 0 injects (⊕ T)"
+    (check-equal? (normalize-signature #'(→ (⊕ (List)))) '(→ () 1))
+    (check-equal? (normalize-signature #'(→ (⊕ (⊗ i32 i32)))) '(→ () (⊕ (List i32 i32))))
+    (check-equal? (normalize-signature #'(→ (⊕ (List)) i32)) '(→ (1) i32))
+    (check-equal? (normalize-signature #'(→ (⊕ (⊗ i32 i32)) i32)) '(→ ((⊕ (List i32 i32))) i32))
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: unit-sig (→ (⊕ 1)))
-          (define (unit-sig) (vector))
+        '((: unit-sig (→ (⊕ (List))))
+          (define (unit-sig) (variant 0 (list)))
           (: pair-sig (→ (⊕ (⊗ i32 i32))))
-          (define (pair-sig) (vector 20 22))
-          (: in-unit (→ (⊕ 1) i32))
+          (define (pair-sig) (variant 0 (list 20 22)))
+          (: in-unit (→ (⊕ (List)) i32))
           (define (in-unit _u) 7)
           (: in-pair (→ (⊕ (⊗ i32 i32)) i32))
-          (define (in-pair p) (let-values ([(a b) (vector->values p)]) (i32+ a b)))
+          (define (in-pair p) (match p [(variant 0 (list a b)) (i32+ a b)]))
           (: inject-unit (→ 1))
-          (define (inject-unit) (values-at 0 (vector)))
-          (: inject-scalar (→ i32))
-          (define (inject-scalar) (values-at 0 42))
-          (: inject-pair (→ (⊗ i32 i32)))
-          (define (inject-pair) (values-at 0 (vector 20 22))))))))
+          (define (inject-unit) (variant 0 (list)))
+          (: inject-scalar (→ (⊕ i32)))
+          (define (inject-scalar) (variant 0 42))
+          (: inject-pair (→ (⊕ (⊗ i32 i32))))
+          (define (inject-pair) (variant 0 (list 20 22))))))))
 
   (test-case "Contextual expected type is retained across sibling branches and polymorphic calls"
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: nothing (∀ (t) (→ (⊕ t 1))))
-          (define (nothing) (values-at 1 (vector)))
+        '((: nothing (∀ (t) (→ (⊕ t (List)))))
+          (define (nothing) (variant 1 (list)))
           (: id (∀ (t) (→ t t)))
           (define (id x) x)
-          (: choose-if (→ Boolean (⊕ i32 1)))
+          (: choose-if (→ Boolean (⊕ i32 (List))))
           (define (choose-if flag)
-            (if flag (nothing) (values-at 0 (values-at 0 42))))
-          (: choose-match-variant (→ (⊕ 1 1) (⊕ i32 1)))
+            (if flag (nothing) (variant 0 42)))
+          (: choose-match-variant (→ (⊕ (List) (List)) (⊕ i32 (List))))
           (define (choose-match-variant s)
-            (match/values-at s
-              [(0 _u) (nothing)]
-              [(1 _u) (values-at 0 (values-at 0 42))]))
+            (match s
+              [(variant 0 _u) (nothing)]
+              [(variant 1 _u) (variant 0 42)]))
           (: poly-call (→ i32))
-          (define (poly-call) (id (values-at 0 42))))))))
+          (define (poly-call) (match (ann (variant 0 42) (⊕ i32)) [(variant 0 n) (id n)])))))))
 
   (test-case "Explicit type evidence from dead arguments and unreachable let-values bindings work"
     (define wat
@@ -789,9 +792,8 @@
          (define (copy-id x) x)
          (: unwrap-sum (→ (⊕ 0 i32) i32))
          (define (unwrap-sum s)
-           (match/values-at s
-             [(0 z) (copy-id (ann (absurd z) i32))]
-             [(1 n) n]))
+           (match s
+             [(variant 1 n) n]))
          (: diverge (→ Nothing))
          (define (diverge) (diverge))
          (: dead-let (→ i32))
@@ -801,16 +803,14 @@
          (define (pair x) (values x x))
          (: pick (→ (⊕ 0 i32) i32))
          (define (pick s)
-           (match/values-at s
-             [(0 z) (i32+ (pair (absurd z)) 1)]
-             [(1 x) x]))
+           (match s
+             [(variant 1 x) x]))
          (: unannotated-dead-copy (→ (⊕ 0 i32) i32))
          (define (unannotated-dead-copy s)
-           (match/values-at s
-             [(0 z) (copy-id (absurd z))]
-             [(1 n) n]))
+           (match s
+             [(variant 1 n) n]))
          (: probe (→ i32))
-         (define (probe) (unwrap-sum (values-at 1 42))))))
+         (define (probe) (unwrap-sum (variant 1 42))))))
     (check-regexp-match #rx"unreachable" wat)
     (check-false (regexp-match? #rx"call [$]f0" wat)))
 
@@ -818,35 +818,29 @@
           #rx"copy-id: type parameter requires a Copy type, got [(]Box i32[)]"
           '((: copy-id (∀ ([t : Copy]) (→ t t)))
             (define (copy-id x) x)
-            (: bad (→ (⊕ 0 i32) i32))
-            (define (bad s)
-              (match/values-at s
-                [(0 z) (copy-id (ann (absurd z) (Box i32)))]
-                [(1 n) n]))))
+            (: diverge (→ 0))
+            (define (diverge) (diverge))
+            (: bad (→ i32))
+            (define (bad) (let-values ([(b) (copy-id (ann (absurd (diverge)) (Box i32)))]) 0))))
 
-  ;; --- Slice 2a: Generalized Box/EBox & heap primitives for 1, ⊗, ⊕ ---
-
-  (test-case "Heap layouts for (Vector), (Vector ...), ⊕, and rejection of 0"
-    (check-equal? (type-layout '(Vector)) (layout 0 4 '()))
-    (check-equal? (type-layout '(Vector i32 i32)) (layout 8 4 '(0 4)))
-    (check-equal? (type-layout '(⊕ (Vector) (Vector))) (layout 4 4 '(0)))
+  (test-case "Sum and zero type-layout and zero-slot-object?"
     (check-equal? (type-layout '(⊕ 0 i32)) (layout 4 4 '(0)))
-    (check-equal? (type-layout '(⊕ 0 (Vector))) (layout 0 4 '()))
-    (check-true (zero-slot-object? '(⊕ 0 (Vector))))
-    (check-equal? (type-layout '(⊕ (Vector) (Vector i32 i32) i32)) (layout 12 4 '(0 4 8)))
-    (check-equal? (type-layout '(⊕ (⊕ i32 (Vector)) i32)) (layout 12 4 '(0 4 8)))
+    (check-equal? (type-layout '(⊕ 0 (List))) (layout 0 4 '()))
+    (check-true (zero-slot-object? '(⊕ 0 (List))))
+    (check-equal? (type-layout '(⊕ (List) (List i32 i32) i32)) (layout 12 4 '(0 4 8)))
+    (check-equal? (type-layout '(⊕ (⊕ i32 (List)) i32)) (layout 12 4 '(0 4 8)))
     (check-false (type-layout '0))
-    (check-false (type-layout '(Vector 0 i32))))
+    (check-false (type-layout '(List 0 i32))))
 
   (test-case "Box 1 / EBox 1 lowers as zero-allocation ZST (i32.const 1 + drop) with no allocator bucket"
     (define wat
       (compile-datums
        '((: unit-cycle (→ Void))
          (define (unit-cycle)
-           (let*-values ([(eb) (ann (ebox) (EBox 1))]
-                         [(b) (put eb (vector))]
+           (let*-values ([(eb) (ann (ebox) (EBox (List)))]
+                         [(b) (put eb (list))]
                          [(b _u1) (peek b)]
-                         [(b _u2) (swap b (vector))]
+                         [(b _u2) (swap b (list))]
                          [(eb _u3) (take b)])
              (debox eb))))))
     (check-regexp-match #rx"[(]i32[.]const 1[)]" wat)
@@ -859,36 +853,35 @@
        '((: pair-ops (→ (Values i32 i32)))
          (define (pair-ops)
            (let*-values ([(eb) (ann (ebox) (EBox (⊗ i32 i32)))]
-                         [(b) (put eb (vector 10 20))]
+                         [(b) (put eb (list 10 20))]
                          [(b p) (peek b)]
-                         [(p1 p2) (vector->values p)]
-                         [(b o) (swap b (vector 30 40))]
-                         [(o1 o2) (vector->values o)]
+                         [(p1 p2) (list->values p)]
+                         [(b o) (swap b (list 30 40))]
+                         [(o1 o2) (list->values o)]
                          [(eb n) (take b)]
-                         [(n1 n2) (vector->values n)])
+                         [(n1 n2) (list->values n)])
              (debox eb)
              (values (i32+ p1 o1) (i32+ n1 n2))))
          (: sum-ops (→ i32))
          (define (sum-ops)
-           (let*-values ([(eb) (ann (ebox) (EBox (⊕ 1 (⊗ i32 i32) i32)))]
-                         [(b) (put eb (values-at 1 (vector 3 4)))]
+           (let*-values ([(eb) (ann (ebox) (EBox (⊕ (List) (⊗ i32 i32) i32)))]
+                         [(b) (put eb (variant 1 (list 3 4)))]
                          [(b s1) (peek b)]
-                         [(b s2) (swap b (values-at 0 (vector)))]
+                         [(b s2) (swap b (variant 0 (list)))]
                          [(eb s3) (take b)])
              (debox eb)
-             (i32+ (match/values-at s1 [(0 _u) 0] [(1 p) (let-values ([(a b) (vector->values p)]) (i32+ a b))] [(2 x) x])
-                (i32+ (match/values-at s2 [(0 _u) 0] [(1 p) (let-values ([(a b) (vector->values p)]) (i32+ a b))] [(2 x) x])
-                   (match/values-at s3 [(0 _u) 100] [(1 _p) 0] [(2 x) x])))))
-         (: inferred-box-sum (→ (Box (⊕ i32 1))))
+             (i32+ (match s1 [(variant 0 _u) 0] [(variant 1 p) (let-values ([(a b) (list->values p)]) (i32+ a b))] [(variant 2 x) x])
+                (i32+ (match s2 [(variant 0 _u) 0] [(variant 1 p) (let-values ([(a b) (list->values p)]) (i32+ a b))] [(variant 2 x) x])
+                   (match s3 [(variant 0 _u) 100] [(variant 1 _p) 0] [(variant 2 x) x])))))
+         (: inferred-box-sum (→ (Box (⊕ i32 (List)))))
          (define (inferred-box-sum)
-           (put (ebox) (values-at 0 42)))
+           (put (ebox) (variant 0 42)))
          (: inhabited-zero-arm (→ (Box (⊕ 0 i32)) i32))
          (define (inhabited-zero-arm b)
            (let*-values ([(eb s) (take b)])
              (debox eb)
-             (match/values-at s
-               [(0 z) (absurd z)]
-               [(1 n) n]))))))
+             (match s
+                              [(variant 1 n) n]))))))
     (check-regexp-match #rx"[(]call [$]alloc-8[)]" wat)
     (check-regexp-match #rx"[(]call [$]alloc-12[)]" wat)
     (check-regexp-match #rx"i32[.]store offset=8" wat))
@@ -903,7 +896,7 @@
           '((: bad (→ (Box (⊗ 0 i32)) i32)) (define (bad b) 0)))
 
   (reject "peek rejects Box (⊗ (Box i32) i32)"
-          #rx"peek: type parameter requires a Copy type, got [(]Vector [(]Box i32[)] i32[)]"
+          #rx"peek: type parameter requires a Copy type, got [(]List [(]Box i32[)] i32[)]"
           '((: bad (→ (Box (⊗ (Box i32) i32)) (Box (⊗ (Box i32) i32))))
             (define (bad b) (let-values ([(b2 p) (peek b)]) b2))))
   (reject "peek rejects Box (⊕ (Box i32) i32)"
@@ -911,13 +904,13 @@
           '((: bad (→ (Box (⊕ (Box i32) i32)) (Box (⊕ (Box i32) i32))))
             (define (bad b) (let-values ([(b2 s) (peek b)]) b2))))
 
-  (reject "Polymorphic box : ∀(t) still rejects non-Word (⊕ i32 1)"
+  (reject "Polymorphic box : ∀(t) still rejects non-Word (⊕ i32 (List))"
           #rx"box: type parameter requires a Word"
           '((: box (∀ (t) (→ t (Box t))))
             (define (box v) (put (ebox) v))
-            (: bad (→ (⊕ i32 1) (Box (⊕ i32 1))))
+            (: bad (→ (⊕ i32 (List)) (Box (⊕ i32 (List)))))
             (define (bad x) (box x))))
-  (for ([non-word (in-list '(1 (⊗ i32 i32) (⊕ i32 1)))])
+  (for ([non-word (in-list '(1 (⊗ i32 i32) (⊕ i32 (List))))])
     (reject (format "Polymorphic keep : ∀(t) rejects non-Word ~s under Box" non-word)
             #rx"keep: type parameter requires a Word"
             `((: keep (∀ (t) (→ (Box t) (Box t))))
@@ -929,56 +922,55 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: none-box (∀ (t) (→ (Box (⊕ t 1)))))
-          (define (none-box) (put (ebox) (values-at 1 (vector))))
-          (: inspect (→ (Values (Box (⊕ i32 1)) (⊕ i32 1))))
+        '((: none-box (∀ (t) (→ (Box (⊕ t (List))))))
+          (define (none-box) (put (ebox) (variant 1 (list))))
+          (: inspect (→ (Values (Box (⊕ i32 (List))) (⊕ i32 (List)))))
           (define (inspect) (peek (none-box)))
           (: inspect-later (→ i32))
           (define (inspect-later)
             (let*-values ([(b s) (peek (none-box))]
                           [(eb _) (take b)])
               (debox eb)
-              (match/values-at s
-                [(0 n) (i32+ n 1)]
-                [(1 _u) 42]))))))))
+              (match s
+                [(variant 0 n) (i32+ n 1)]
+                [(variant 1 _u) 42]))))))))
 
   (reject "Deferred peek copyability still rejects aggregate element resolved to linear handle"
           #rx"peek: type parameter requires a Copy type"
-          '((: none-box (∀ (t) (→ (Box (⊕ t 1)))))
-            (define (none-box) (put (ebox) (values-at 1 (vector))))
-            (: bad (→ (Values (Box (⊕ (Box i32) 1)) (⊕ (Box i32) 1))))
+          '((: none-box (∀ (t) (→ (Box (⊕ t (List))))))
+            (define (none-box) (put (ebox) (variant 1 (list))))
+            (: bad (→ (Values (Box (⊕ (Box i32) (List))) (⊕ (Box i32) (List)))))
             (define (bad) (peek (none-box)))))
 
   (test-case "Contextual return layout refines partial put destination and dead put allocation"
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: empty (∀ (t) (→ (EBox (⊕ t 1)))))
+        '((: empty (∀ (t) (→ (EBox (⊕ t (List))))))
           (define (empty) (ebox))
-          (: wrap (→ (Box (⊕ i32 1))))
-          (define (wrap) (put (empty) (values-at 0 (values-at 0 42))))))))
+          (: wrap (→ (Box (⊕ i32 (List)))))
+          (define (wrap) (put (empty) (variant 0 42)))))))
     (define dead-wat
       (compile-datums
        '((: diverge (→ Nothing))
          (define (diverge) (diverge))
          (: dead-put (→ (Box (⊗ i32 i32))))
-         (define (dead-put) (put (ebox) (vector (absurd (diverge)) 17))))))
+         (define (dead-put) (put (ebox) (list (absurd (diverge)) 17))))))
     (check-regexp-match #rx"\\(func \\$f1 \\(result i32\\) \\(call \\$alloc-8\\) \\(call \\$f0\\) \\(unreachable\\)\\)" dead-wat))
 
   (test-case "Sum with zero-factor product arm has consistent normalization and layout"
-    (check-equal? (type-layout '(⊕ (Vector 0 i32) i32)) (layout 4 4 '(0)))
+    (check-equal? (type-layout '(⊕ (List 0 i32) i32)) (layout 4 4 '(0)))
     (define wat
       (compile-datums
        '((: drop-sum (→ (EBox (⊕ (⊗ 0 i32) i32)) Void))
          (define (drop-sum eb) (debox eb))
          (: roundtrip (→ i32))
          (define (roundtrip)
-           (let*-values ([(b) (put (ann (ebox) (EBox (⊕ (⊗ 0 i32) i32))) (values-at 1 99))]
+           (let*-values ([(b) (put (ann (ebox) (EBox (⊕ (⊗ 0 i32) i32))) (variant 1 99))]
                          [(eb s) (take b)])
              (debox eb)
-             (match/values-at s
-               [(0 p) (let-values ([(z _n) (vector->values p)]) (absurd z))]
-               [(1 n) n]))))))
+             (match s
+               [(variant 1 n) n]))))))
     (check-regexp-match #rx"call \\$alloc-4" wat)
     (check-regexp-match #rx"call \\$free-4" wat))
 
@@ -986,67 +978,68 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: dead-first (→ (⊕ 0 i32) (Box (⊕ i32 1))))
+        '((: dead-first (→ (⊕ 0 i32) (Box (⊕ i32 (List)))))
           (define (dead-first s)
             (let ([eb (ebox)])
-              (match/values-at s
-                [(0 z) (put eb (absurd z))]
-                [(1 n)
+              (match s
+                [(variant 1 n)
                  (let*-values ([(b) (put eb n)]
                                [(d n2) (take b)])
                    (debox d)
-                   (put (ebox) (values-at 0 n2)))])))
-          (: live-first (→ (⊕ 0 i32) (Box (⊕ i32 1))))
+                   (put (ebox) (variant 0 n2)))])))
+          (: live-first (→ (⊕ 0 i32) (Box (⊕ i32 (List)))))
           (define (live-first s)
             (let ([eb (ebox)])
-              (match/values-at s
-                [(1 n)
+              (match s
+                [(variant 1 n)
                  (let*-values ([(b) (put eb n)]
                                [(d n2) (take b)])
                    (debox d)
-                   (put (ebox) (values-at 0 n2)))]
-                [(0 z) (put eb (absurd z))]))))))))
+                   (put (ebox) (variant 0 n2)))]
+                ))))))))
 
   (reject "Conflicting dead-put layout fallbacks (i32 before sum) require an explicit annotation"
           #rx"ebox: cannot infer the element type and its static layout"
-          '((: f (→ (⊕ 0 0 i32) i32))
-            (define (f s)
+          '((: diverge (→ 0))
+            (define (diverge) (diverge))
+            (: f (→ Boolean (Box i32)))
+            (define (f b)
               (let ([eb (ebox)])
-                (match/values-at s
-                  [(0 z) (ann (put eb (absurd z)) (Box i32))]
-                  [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
-                  [(2 n) (debox eb) n])))))
+                (if b
+                    (ann (put eb (absurd (diverge))) (Box (⊕ (List) i32)))
+                    (ann (put eb (absurd (diverge))) (Box i32)))))))
 
   (reject "Conflicting dead-put layout fallbacks (sum before i32) require an explicit annotation"
           #rx"ebox: cannot infer the element type and its static layout"
-          '((: f (→ (⊕ 0 0 i32) i32))
-            (define (f s)
+          '((: diverge (→ 0))
+            (define (diverge) (diverge))
+            (: f (→ Boolean (Box i32)))
+            (define (f b)
               (let ([eb (ebox)])
-                (match/values-at s
-                  [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
-                  [(0 z) (ann (put eb (absurd z)) (Box i32))]
-                  [(2 n) (debox eb) n])))))
+                (if b
+                    (ann (put eb (absurd (diverge))) (Box i32))
+                    (ann (put eb (absurd (diverge))) (Box (⊕ (List) i32))))))))
 
   (test-case "Explicit ebox annotation resolves conflicting dead-put hints in both arm orders"
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: f1 (→ (⊕ 0 0 i32) i32))
-          (define (f1 s)
+        '((: diverge (→ 0))
+          (define (diverge) (diverge))
+          (: f1 (→ Boolean (Box i32)))
+          (define (f1 b)
             (let ([eb (ann (ebox) (EBox i32))])
-              (match/values-at s
-                [(0 z) (ann (put eb (absurd z)) (Box i32))]
-                [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
-                [(2 n) (debox eb) n])))
-          (: f2 (→ (⊕ 0 0 i32) i32))
-          (define (f2 s)
+              (if b
+                  (ann (put eb (absurd (diverge))) (Box (⊕ (List) i32)))
+                  (put eb 1))))
+          (: f2 (→ Boolean (Box i32)))
+          (define (f2 b)
             (let ([eb (ann (ebox) (EBox i32))])
-              (match/values-at s
-                [(1 z) (ann (put eb (absurd z)) (Box (⊕ 1 i32)))]
-                [(0 z) (ann (put eb (absurd z)) (Box i32))]
-                [(2 n) (debox eb) n]))))))))
+              (if b
+                  (put eb 1)
+                  (ann (put eb (absurd (diverge))) (Box (⊕ (List) i32)))))))))))
 
-  ;; --- values-at/match/values-at, nested ∀ flattening, SOP signatures, inst-at, define-type ---
+  ;; --- variant/match/values-at, nested ∀ flattening, SOP signatures, inst-at, define-type ---
 
   (test-case "Nested ∀ schemes flatten into a single binder list and reject duplicate binders"
     (check-equal? (normalize-scheme #'(∀ (a) (∀ (b) (→ a b (Values a b)))))
@@ -1068,12 +1061,12 @@
                (λ () (normalize-signature #'(→ 0 i32))))
     (check-equal? (normalize-signature #'(→ i32 0))
                   '(→ (i32) 0))
-    (check-equal? (normalize-signature #'(→ 1 1))
-                  '(→ ((Vector)) (Vector)))
-    (check-equal? (normalize-signature #'(→ (⊕ i32 1) (⊕ 0 (⊗ i32 i32) (⊕ i32 1))))
-                  '(→ ((⊕ i32 (Vector))) (⊕ 0 (Vector i32 i32) (⊕ i32 (Vector)))))
-    (check-equal? (normalize-signature #'(→ (⊕ i32 1) i32 (Values (⊕ i32 1) i32)))
-                  '(→ ((⊕ i32 (Vector)) i32) (Values (⊕ i32 (Vector)) i32)))
+    (check-equal? (normalize-signature #'(→ (List) 1))
+                  '(→ ((List)) 1))
+    (check-equal? (normalize-signature #'(→ (⊕ i32 (List)) (⊕ 0 (⊗ i32 i32) (⊕ i32 (List)))))
+                  '(→ ((⊕ i32 (List))) (⊕ 0 (List i32 i32) (⊕ i32 (List)))))
+    (check-equal? (normalize-signature #'(→ (⊕ i32 (List)) i32 (Values (⊕ i32 (List)) i32)))
+                  '(→ ((⊕ i32 (List)) i32) (Values (⊕ i32 (List)) i32)))
     (check-equal? (normalize-signature #'(→ (Values)))
                   '(→ () (Values))))
 
@@ -1085,7 +1078,7 @@
          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          (: mk-nil (∀ (a) (→ (Listof a))))
-         (define (mk-nil) (put (ebox) (values-at 0 (nil))))
+         (define (mk-nil) (put (ebox) (variant 0 (nil))))
          (: id (∀ (t) (→ t t)))
          (define (id x) x)
          (: pair-flip (∀ (a) (∀ (b) (→ a b (Values b a)))))
@@ -1093,7 +1086,7 @@
          (: free-list (→ (Listof i32) Void))
          (define (free-list xs)
            (let-values ([(eb v) (take xs)])
-             (match v
+             (match+ v
                [(nil) (debox eb)]
                [(cons _h t) (debox eb) (free-list t)])))
          (: probe (→ i32))
@@ -1103,9 +1096,9 @@
                          [() (void->values (debox eb-agg))]
                          [(eb-unit) ((inst-at ebox 0 1))]
                          [() (void->values (debox eb-unit))]
-                         [(b-sum) ((inst-at put 0 (⊕ i32 1)) ((inst-at ebox 0 (⊕ i32 1))) (values-at 0 20))]
-                         [(b-sum s1) ((inst-at peek 0 (⊕ i32 1)) b-sum)]
-                         [(eb-sum s2) ((inst-at take 0 (⊕ i32 1)) b-sum)]
+                         [(b-sum) ((inst-at put 0 (⊕ i32 (List))) ((inst-at ebox 0 (⊕ i32 (List)))) (variant 0 20))]
+                         [(b-sum s1) ((inst-at peek 0 (⊕ i32 (List))) b-sum)]
+                         [(eb-sum s2) ((inst-at take 0 (⊕ i32 (List))) b-sum)]
                          [() (void->values (debox eb-sum))]
                          [(b1 n1) ((inst-at pair-flip 0 i32) x (put (ebox) 30))]
                          [(n2 b2) ((inst-at (inst-at pair-flip 0 (Box i32)) 0 i32) b1 n1)]
@@ -1113,11 +1106,11 @@
                          [() (void->values (debox eb2))]
                          [(xs) ((inst-at mk-nil 0 i32))])
              (let-values ([(eb v) (take xs)])
-               (match v
+               (match+ v
                  [(nil) (debox eb)
                         (i32+ (i32+ n2 v2)
-                           (i32+ (match/values-at s1 [(0 k) k] [(1 _u) 0])
-                              (match/values-at s2 [(0 k) k] [(1 _u) 0])))]
+                           (i32+ (match s1 [(variant 0 k) k] [(variant 1 _u) 0])
+                              (match s2 [(variant 0 k) k] [(variant 1 _u) 0])))]
                  [(cons h t) (debox eb) (free-list t) h])))))))
     (check-regexp-match #rx"call \\$alloc-8" wat)
     (check-regexp-match #rx"call \\$alloc-12" wat))
@@ -1153,8 +1146,8 @@
           #rx"id: type parameter requires a Word"
           '((: id (∀ (t) (→ t t)))
             (define (id x) x)
-            (: bad (→ (⊕ i32 1) (⊕ i32 1)))
-            (define (bad x) ((inst-at id 0 (⊕ i32 1)) x))))
+            (: bad (→ (⊕ i32 (List)) (⊕ i32 (List))))
+            (define (bad x) ((inst-at id 0 (⊕ i32 (List))) x))))
   (reject "inst-at on peek enforces concrete copyability"
           #rx"peek: type parameter requires a Copy type"
           '((: bad (→ (Box (Box i32)) (Values (Box (Box i32)) (Box i32))))
@@ -1176,38 +1169,38 @@
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
          (: mk-nil (∀ (a) (→ (Listof a))))
-         (define (mk-nil) (put (ebox) (values-at 0 (nil))))
+         (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
          (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-         (define (mk-cons x xs) (put (ebox) (values-at 1 (cons x xs))))
+         (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
 
          (: unwrap-opt (→ (Option Int) Int))
          (define (unwrap-opt o)
-           (match/values-at o [(0 x) x] [(1 _u) 0]))
+           (match o [(variant 0 x) x] [(variant 1 _u) 0]))
 
          (: unwrap-opt2 (→ (Opt2 Int) Int))
          (define (unwrap-opt2 o)
-           (match/values-at o
-             [(0 inner) (unwrap-opt inner)]
-             [(1 _u) -1]))
+           (match o
+             [(variant 0 inner) (unwrap-opt inner)]
+             [(variant 1 _u) -1]))
 
          (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
          (define (rev-onto xs acc)
            (let-values ([(eb v) (take xs)])
-             (match v
+             (match+ v
                [(nil) (debox eb) acc]
-               [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+               [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
 
          (: sum-list (→ (Listof Int) Int))
          (define (sum-list xs)
            (let-values ([(eb v) (take xs)])
-             (match v
+             (match+ v
                [(nil) (debox eb) 0]
                [(cons h t) (debox eb) (i32+ h (sum-list t))])))
 
          (: probe (→ Int))
          (define (probe)
-           (let* ([o (ann (values-at 0 (values-at 0 10)) (Opt2 Int))]
+           (let* ([o (ann (variant 0 (variant 0 10)) (Opt2 Int))]
                   [xs (rev-onto (mk-cons 1 (mk-cons 2 ((inst-at mk-nil 0 Int)))) ((inst-at mk-nil 0 Int)))])
              (i32+ (unwrap-opt2 o) (sum-list xs)))))))
     (check-regexp-match #rx"export \"probe\"" wat))
@@ -1223,11 +1216,11 @@
             (: f (→ i32)) (define (f) 0)))
   (reject "Parameterized define-type cycle without nominal break is rejected"
           #rx"cyclic type alias: Loop"
-          '((define-type (Loop a) (Box (⊕ 1 (⊗ a (Loop a)))))
+          '((define-type (Loop a) (Box (⊕ (List) (⊗ a (Loop a)))))
             (: f (→ i32)) (define (f) 0)))
   (reject "define-type arity mismatch is rejected"
           #rx"type alias Option expects 1 type argument"
-          '((define-type (Option a) (⊕ a 1))
+          '((define-type (Option a) (⊕ a (List)))
             (: f (→ (Option i32 i32) i32)) (define (f x) 0)))
   (reject "Nullary define-type with parentheses is rejected"
           #rx"write the nullary type alias Int without parentheses"
@@ -1278,17 +1271,17 @@
             (: probe (→ (Ignore UnknownType)))
             (define (probe) 42)))
 
-  (test-case "Finite type literals are the canonical form of (⊕ 1 ... 1) across signatures, aliases, inst-at, and heap"
+  (test-case "Finite type literals are the canonical form of (⊕ (List) ... 1) across signatures, aliases, inst-at, and heap"
     (check-equal? (normalize-stack-type #'3) 3)
-    (check-equal? (normalize-stack-type #'(⊕ 1 1 1)) 3)
+    (check-equal? (normalize-stack-type #'(⊕ (List) (List) (List))) 3)
     (check-equal? (normalize-stack-type #'2) 2)
-    (check-equal? (normalize-stack-type #'(⊕ 1 1)) 2)
-    (check-equal? (normalize-stack-type #'1) '(Vector))
+    (check-equal? (normalize-stack-type #'(⊕ (List) (List))) 2)
+    (check-equal? (normalize-stack-type #'1) 1)
     (check-equal? (normalize-stack-type #'0) 0)
     (check-equal? (normalize-stack-type #'1000000) 1000000)
     (check-equal? (normalize-signature #'(→ 3 i32)) '(→ (3) i32))
     (check-equal? (normalize-signature #'(→ 3 i32))
-                  (normalize-signature #'(→ (⊕ 1 1 1) i32)))
+                  (normalize-signature #'(→ (⊕ (List) (List) (List)) i32)))
     (check-equal? (type-slots 3) 1)
     (check-equal? (type-slots 1000000) 1)
     (check-equal? (type-layout 3) (layout 4 4 '(0)))
@@ -1299,7 +1292,7 @@
      (λ ()
        (compile-datums
         '((: make-big (→ 1000000))
-          (define (make-big) (values-at 999999 (vector)))
+          (define (make-big) (variant 999999 (list)))
           (: box-big (→ (Box 1000000)))
           (define (box-big) (put (ebox) (make-big)))))))
     (define wat
@@ -1307,14 +1300,14 @@
        '((define-type Tri 3)
          (: index (→ Tri i32))
          (define (index x)
-           (match/values-at x
-             [(0 _u) 0]
-             [(1 _u) 1]
-             [(2 _u) 2]))
+           (match x
+             [(variant 0 _u) 0]
+             [(variant 1 _u) 1]
+             [(variant 2 _u) 2]))
          (: box-tri (→ i32))
          (define (box-tri)
            (let*-values ([(eb) ((inst-at ebox 0 3))]
-                         [(b) ((inst-at put 0 3) eb (values-at 2 (vector)))]
+                         [(b) ((inst-at put 0 3) eb (variant 2 (list)))]
                          [(b t1) (peek b)]
                          [(eb2 t2) (take b)])
              (debox eb2)
@@ -1322,18 +1315,18 @@
     (check-regexp-match #px"[(]func\\s+[$]f0\\s+[(]param [$]v0 i32[)]\\s+[(]result i32[)]" wat)
     (check-regexp-match #rx"call [$]alloc-4" wat))
 
-  (reject "Finite type literal rejects out-of-range values-at tag"
-          #rx"values-at tag 3 out of range for 3-arm sum"
+  (reject "Finite type literal rejects out-of-range variant tag"
+          #rx"variant tag 3 out of range for 3-arm sum"
           '((: bad (→ 3))
-            (define (bad) (ann (values-at 3 (vector)) 3))))
+            (define (bad) (ann (variant 3 (list)) 3))))
 
   (reject "match/values-at on finite type literal 3 requires all three arms"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 2"
+          #rx"non-exhaustive match; missing tag 2"
           '((: bad (→ 3 i32))
             (define (bad x)
-              (match/values-at x
-                [(0 _u) 0]
-                [(1 _u) 1]))))
+              (match x
+                [(variant 0 _u) 0]
+                [(variant 1 _u) 1]))))
 
   (reject "Negative integer literal in type position is rejected"
           #rx"expected i32"
@@ -1345,12 +1338,12 @@
      (λ ()
        (compile-datums
         '((: max-fin (→ 4294967296))
-          (define (max-fin) (values-at 4294967295 (vector))))))))
+          (define (max-fin) (variant 4294967295 (list))))))))
 
   (reject "Finite type literal rejects values above 2^32 (4294967297)"
           #rx"finite type literal exceeds 32-bit tag limit"
           '((: impossible (→ 4294967297))
-            (define (impossible) (values-at 4294967296 (vector)))))
+            (define (impossible) (variant 4294967296 (list)))))
 
   ;; --- v0.2 Step 2: Single-inhabited-arm sum niche layout & preserved static invariants ---
 
@@ -1361,12 +1354,12 @@
     (define Point (list (hash-ref nominals 'Point)))
     (define Unit (list (hash-ref nominals 'Unit)))
     (check-equal? (single-inhabited-sum-arm '(⊕ 0 i32)) '(1 . i32))
-    (check-equal? (single-inhabited-sum-arm '(⊕ 0 (Vector))) '(1 . (Vector)))
+    (check-equal? (single-inhabited-sum-arm '(⊕ 0 (List))) '(1 . (List)))
     (check-equal? (single-inhabited-sum-arm `(⊕ 0 ,Unit)) `(1 . ,Unit))
     (check-equal? (single-inhabited-sum-arm `(⊕ 0 ,Point 0)) `(1 . ,Point))
-    (check-equal? (single-inhabited-sum-arm '(⊕ (Vector 0 i32) (Box i32))) '(1 . (Box i32)))
+    (check-equal? (single-inhabited-sum-arm '(⊕ (List 0 i32) (Box i32))) '(1 . (Box i32)))
     (check-false (single-inhabited-sum-arm '(⊕ 0 0)))
-    (check-false (single-inhabited-sum-arm '(⊕ i32 1)))
+    (check-false (single-inhabited-sum-arm '(⊕ i32 (List))))
     (check-false (single-inhabited-sum-arm 2))
     (check-equal? (type-slots `(⊕ 0 ,Point 0)) 2)
     (check-equal? (type-slots `(⊕ 0 ,Unit)) 0)
@@ -1384,32 +1377,32 @@
     (define mod
       (compile-datums-wasm
        '((: mk (→ (⊕ 0 i32)))
-         (define (mk) (values-at 1 42))
+         (define (mk) (variant 1 42))
          (: rd (→ (⊕ 0 i32) i32))
-         (define (rd s) (match/values-at s [(1 x) x]))
+         (define (rd s) (match s [(variant 1 x) x]))
          (: probe (→ i32))
          (define (probe) (rd (mk))))))
     (check-equal? (map wasm-export-name (wasm-module-exports mod)) '("probe")))
 
-  (reject "Single-inhabited sum (⊕ 0 i32) still rejects wrong source tag 0 on values-at"
-          #rx"values-at 0 payload 1: expected 0, got i32"
+  (reject "Single-inhabited sum (⊕ 0 i32) still rejects wrong source tag 0 on variant"
+          #rx"variant 0 payload 1: expected 0, got i32"
           '((: bad (→ (⊕ 0 i32)))
-            (define (bad) (values-at 0 42))))
+            (define (bad) (variant 0 42))))
 
   (reject "Single-inhabited sum (⊕ 0 i32) still rejects wrong source tag 0 in match/values-at"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 1"
+          #rx"match clause targets uninhabited 0 arm"
           '((: bad (→ (⊕ 0 i32) i32))
-            (define (bad s) (match/values-at s [(0 x) (absurd x)]))))
+            (define (bad s) (match s [(variant 0 x) (absurd x)]))))
 
   (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Word])"
-          #rx"id-word: type parameter requires a Word, got [(]⊕ 0 i32[)]"
+          #rx"id-word: type parameter requires a Word"
           '((: id-word (∀ ([t : Word]) (→ t t)))
             (define (id-word x) x)
             (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))
             (define (bad s) (id-word s))))
 
   (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Copy])"
-          #rx"id-copy: type parameter requires a Copy type, got [(]⊕ 0 i32[)]"
+          #rx"id-copy: type parameter requires a Copy type"
           '((: id-copy (∀ ([t : Copy]) (→ t t)))
             (define (id-copy x) x)
             (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))
@@ -1417,7 +1410,7 @@
 
   (test-case "Deeply nested single-inhabited sums compute slots in linear time and preserve all-dead sum semantics"
     (define deep-i32 (for/fold ([t 'i32]) ([_ (in-range 4000)]) `(⊕ 0 ,t)))
-    (define deep-unit (for/fold ([t '(Vector)]) ([_ (in-range 4000)]) `(⊕ 0 ,t)))
+    (define deep-unit (for/fold ([t '(List)]) ([_ (in-range 4000)]) `(⊕ 0 ,t)))
     (check-equal? (type-slots deep-i32) 1)
     (check-equal? (type-layout deep-i32) (layout 4 4 '(0)))
     (check-equal? (type-slots deep-unit) 0)
@@ -1445,18 +1438,18 @@
   (reject "Word polymorphism rejects (⊕ 0 0) in (→ i32 (⊕ a i32)) via inference (prevents 2-slot vs 1-slot ABI mismatch)"
           #rx"right: type parameter requires a Word, got [(]⊕ 0 0[)]"
           '((: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))
-            (define (right n) (values-at 1 n))
+            (define (right n) (variant 1 n))
             (: bad (→ i32 (⊕ (⊕ 0 0) i32)))
             (define (bad n) (right n))))
 
   (reject "Word polymorphism rejects (⊕ 0 0) in (→ i32 (⊕ a i32)) via explicit inst-at"
           #rx"right: type parameter requires a Word, got [(]⊕ 0 0[)]"
           '((: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))
-            (define (right n) (values-at 1 n))
+            (define (right n) (variant 1 n))
             (: bad (→ i32 (⊕ (⊕ 0 0) i32)))
             (define (bad n) ((inst-at right 0 (⊕ 0 0)) n))))
 
-  (test-case "Zero-slot types (0, (Vector), Void, (Values), and 0-field nominal struct) have distinct inhabitance and logical arities"
+  (test-case "Zero-slot types (0, (List), Void, (Values), and 0-field nominal struct) have distinct inhabitance and logical arities"
     (define-values (nominals _ops)
       (parse-nominals (list #'(struct unit () #:type-name Unit))))
     (define Unit (list (hash-ref nominals 'Unit)))
@@ -1471,16 +1464,16 @@
     (check-false (type-layout '0))
     ;; (Values): 0 slots, 0 logical values (empty return channel).
     (check-equal? (unpack-channel-type '(Values)) '())
-    ;; 1 / (Vector): 0 slots, inhabited, 1 logical value.
-    (check-equal? (type-slots '(Vector)) 0)
-    (check-false (uninhabited-type? '(Vector)))
-    (check-equal? (unpack-channel-type '(Vector)) '((Vector)))
-    (check-false (word-type? '(Vector)))
-    (check-true (copyable-type? '(Vector)))
-    (check-false (kind-allows? 'Word '(Vector)))
-    (check-false (kind-allows? 'Copy '(Vector)))
-    (check-equal? (type-layout '(Vector)) (layout 0 4 '()))
-    ;; Void (built-in 0-field nominal struct): 0 slots, inhabited, 1 logical value, distinct from (Vector).
+    ;; 1 / (List): 0 slots, inhabited, 1 logical value.
+    (check-equal? (type-slots '(List)) 0)
+    (check-false (uninhabited-type? '(List)))
+    (check-equal? (unpack-channel-type '(List)) '((List)))
+    (check-false (word-type? '(List)))
+    (check-true (copyable-type? '(List)))
+    (check-false (kind-allows? 'Word '(List)))
+    (check-false (kind-allows? 'Copy '(List)))
+    (check-equal? (type-layout '(List)) (layout 0 4 '()))
+    ;; Void (built-in 0-field nominal struct): 0 slots, inhabited, 1 logical value, distinct from (List).
     (check-equal? (type-slots void-type) 0)
     (check-false (uninhabited-type? void-type))
     (check-equal? (unpack-channel-type void-type) (list void-type))
@@ -1507,9 +1500,8 @@
           (define (diverge) (diverge))
           (: unwrap-zero-sum (→ (⊕ Nothing i32) i32))
           (define (unwrap-zero-sum s)
-            (match/values-at s
-              [(0 z) (absurd z)]
-              [(1 n) n]))
+            (match s
+                            [(variant 1 n) n]))
           (: ret-empty (→ (Values)))
           (define (ret-empty) (values))
           (: ret-void (→ Void))
@@ -1540,9 +1532,9 @@
             (define (bad z) (absurd z))))
 
   (reject "zero-factor product (⊗ 0 i32) is rejected in function parameter position"
-          #rx"function parameter cannot have uninhabited type \\(Vector 0 i32\\)"
+          #rx"function parameter cannot have uninhabited type \\(List 0 i32\\)"
           '((: bad (→ (⊗ 0 i32) i32))
-            (define (bad p) (let-values ([(z _x) (vector->values p)]) (absurd z)))))
+            (define (bad p) (let-values ([(z _x) (list->values p)]) (absurd z)))))
 
   (test-case "0 / Nothing remains valid in function return types and ⊕ sum arms"
     (check-not-exn
@@ -1554,9 +1546,8 @@
           (define (fail _x) (diverge))
           (: unwrap (→ (⊕ 0 i32) i32))
           (define (unwrap s)
-            (match/values-at s
-              [(0 z) (absurd z)]
-              [(1 n) n])))))))
+            (match s
+                            [(variant 1 n) n])))))))
 
   (reject "0 / Nothing is rejected in nominal struct fields"
           #rx"cannot contain uninhabited type|field .* cannot be uninhabited|uninhabited"

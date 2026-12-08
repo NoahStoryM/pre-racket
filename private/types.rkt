@@ -224,14 +224,14 @@
     [(_ _) #f]))
 
 (define reserved-forms
-  '(let let* let-values let*-values values vector vector->values begin if cond and or ann ⊗ ⊕ :
-        define define-syntax define-syntax-rule syntax-rules
-        define-type struct match match-let* match-let*-values
-        values-at match/values match/values-at absurd inst-at view))
+  '(let let* let-values let*-values values list list->values begin if cond and or ann ⊗ ⊕ :
+        define define/match define-syntax define-syntax-rule syntax-rules
+        define-type struct match match+ match* match-let* match-let*-values
+        variant tag match/values absurd apply inst-at view))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
-      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof Vector Vectorof Empty-Vectorof Slice View Refine Struct Values U ⊎ Void Nothing
+      (memq name '(i32 Boolean Box Boxof EBox Empty-Boxof List Vectorof Empty-Vectorof Slice View Refine Struct Values U ⊎ Void Nothing
                    → -> ⊸ ∀ All Type Word Copy Nat Prov Root void void->values not ebox debox put take swap peek box-ref
                    empty-vector drop-empty-vector vector-push vector-pop vector-swap vector-ref
                    vector-split-at vector-append
@@ -265,7 +265,7 @@
   (match type
     [(? exact-nonnegative-integer?) #t]
     [`(View ,inner) (value-type? inner names)]
-    [`(Vector ,parts ...) (andmap (λ (part) (value-type? part names)) parts)]
+    [`(List ,parts ...) (andmap (λ (part) (value-type? part names)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (arm) (value-type? arm names)) arms)]
     [`(,(? nominal-struct-head? head) ,_ ...) #t]
     [_ (word-type? type names)]))
@@ -280,7 +280,7 @@
   (match type
     ['0 #t]
     [`(View ,inner) (zero-factor? inner seen)]
-    [`(Vector ,parts ...) (ormap (λ (p) (zero-factor? p seen)) parts)]
+    [`(List ,parts ...) (ormap (λ (p) (zero-factor? p seen)) parts)]
     [`(Values ,parts ...) (ormap (λ (p) (zero-factor? p seen)) parts)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -292,7 +292,7 @@
   (match type
     ['0 #t]
     [`(View ,inner) (uninhabited-type? inner seen)]
-    [`(Vector ,parts ...) (ormap (λ (p) (uninhabited-type? p seen)) parts)]
+    [`(List ,parts ...) (ormap (λ (p) (uninhabited-type? p seen)) parts)]
     [`(Values ,parts ...) (ormap (λ (p) (uninhabited-type? p seen)) parts)]
     [`(⊕ ,arms ...)
      (andmap (λ (a) (uninhabited-type? a seen)) arms)]
@@ -306,8 +306,9 @@
 ;; (every other arm satisfies uninhabited-type?), return (cons k* Tk*). Otherwise return #f.
 (define (single-inhabited-sum-arm type)
   (match type
+    [1 (cons 0 '(List))]
     [`(⊕ ,arms ...)
-     #:when (>= (length arms) 2)
+     #:when (>= (length arms) 1)
      (let loop ([remaining arms] [idx 0] [found #f])
        (match remaining
          ['() found]
@@ -332,7 +333,7 @@
       [`(Box ,inner) (loop inner)]
       [`(EBox ,inner) (loop inner)]
       [`(Slice ,_ ,inner ,_ ,_) (loop inner)]
-      [`(Vector ,parts ...) (ormap loop parts)]
+      [`(List ,parts ...) (ormap loop parts)]
       [`(Values ,parts ...) (ormap loop parts)]
       [`(⊕ ,arms ...) (ormap loop arms)]
       [`(,(? nominal-struct-head? head) ,args ...)
@@ -357,7 +358,7 @@
 (define (copyable-type? type [seen '()])
   (match type
     [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
-    [`(Vector ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
+    [`(List ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (copyable-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -371,7 +372,7 @@
   (match type
     [`(View ,_) #t]
     [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
-    [`(Vector ,parts ...) (andmap (λ (p) (unrestricted-type? p seen)) parts)]
+    [`(List ,parts ...) (andmap (λ (p) (unrestricted-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (unrestricted-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -397,11 +398,11 @@
     [`(Box ,_) `(View ,type)]
     [`(EBox ,_) `(View ,type)]
     [`(Slice ,_ ,_ ,_ ,_) `(View ,type)]
-    [`(Vector ,parts ...)
-     `(Vector ,@(map (λ (p) (view-project p kind-env)) parts))]
+    [`(List ,parts ...)
+     `(List ,@(map (λ (p) (view-project p kind-env)) parts))]
     [`(⊕ ,arms ...)
      (define projected (map (λ (a) (view-project a kind-env)) arms))
-     (if (andmap (λ (a) (equal? a '(Vector))) projected)
+     (if (andmap (λ (a) (equal? a '(List))) projected)
          (length projected)
          `(⊕ ,@projected))]
     [`(,(? nominal-struct-head?) ,_ ...)
@@ -482,8 +483,9 @@
             (let ([slots (type-slots type names)])
               (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i))))])]
         ['0 #f]
+        [1 (layout 0 4 '())]
         [(? exact-nonnegative-integer?) (layout 4 4 '(0))]
-        [`(Vector ,_ ...)
+        [`(List ,_ ...)
          (and (stack-type? type names)
               (let ([slots (type-slots type names)])
                 (layout (* 4 slots) 4 (for/list ([i (in-range slots)]) (* 4 i)))))]
@@ -511,8 +513,9 @@
       (match t
         ['0 (values 0 #t)]
         [`(View ,inner) (loop inner)]
+        [1 (values 0 #f)]
         [(? exact-nonnegative-integer?) (values 1 #f)]
-        [(or `(Vector ,parts ...) `(Values ,parts ...))
+        [(or `(List ,parts ...) `(Values ,parts ...))
          (for/fold ([total 0] [uninhab? #f]) ([part (in-list parts)])
            (define-values (ps pu) (loop part))
            (values (+ total ps) (or uninhab? pu)))]
@@ -837,7 +840,6 @@
     [(? exact-nonnegative-integer? n)
      (cond
        [(= n 0) '0]
-       [(= n 1) '(Vector)]
        [else
         (when (eq? (current-pre-racket-tier) 'kernel)
           (raise-syntax-error 'pre-racket
@@ -850,15 +852,14 @@
         n])]
     [`(Values ,_ ...)
      (raise-syntax-error 'pre-racket
-                         "Values is only allowed in top-level return-channel positions; use (Vector ...) for a first-class product value"
+                         "Values is only allowed in top-level return-channel positions; use (List ...) for a first-class product value"
                          source)]
-    [`(,head ,parts ...) #:when (memq head '(Vector ⊗))
-     `(Vector ,@(map norm parts))]
+    [`(,head ,parts ...) #:when (memq head '(List ⊗))
+     `(List ,@(map norm parts))]
     [`(,head) #:when (memq head '(⊕ ⊎ U)) '0]
-    [`(,head ,single) #:when (memq head '(⊕ ⊎ U)) (norm single)]
     [`(,head ,arms ...) #:when (memq head '(⊕ ⊎ U))
      (define normalized-arms (map norm arms))
-     (if (andmap (λ (arm) (equal? arm '(Vector))) normalized-arms)
+     (if (andmap (λ (arm) (equal? arm '(List))) normalized-arms)
          (length normalized-arms)
          `(⊕ ,@normalized-arms))]
     [`(View ,inner)
@@ -918,7 +919,7 @@
        (raise-syntax-error 'pre-racket (format "write the monomorphic type ~a without parentheses" name) source))
      (nominal-instance head (map norm args))]
     [_ (raise-syntax-error 'pre-racket
-                           "expected i32, Boolean, Void, (Vector ...), (⊕ ...), (Box T), (EBox T), (Vectorof A f e), (Slice P A f e), a declared structure type, or a bound type variable"
+                           "expected i32, Boolean, Void, (List ...), (⊕ ...), (Box T), (EBox T), (Vectorof A f e), (Slice P A f e), a declared structure type, or a bound type variable"
                            source)]))
 
 (define (normalize-word-type datum type-env nat-env prov-env kind-env nominals aliases source [active '()])

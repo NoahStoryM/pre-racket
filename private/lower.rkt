@@ -169,7 +169,8 @@
   (if opt? (optimize-wasm-module mod) mod))
 
 (define (lower-function def names operations results dead resolved-matches vector-sizes allocator-call)
-  (match-define (definition name params scheme body _) def)
+  (match-define (definition name fixed-params rest-param scheme body _) def)
+  (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define type-names
     (for/list ([b (in-list type-bindings)] #:when (kind? (caddr b)))
@@ -226,10 +227,10 @@
          [(or `(const ,_) `(bool ,_) `(var ,_)) #t]
          [`(ann ,v ,_) (expr-pure-memory? v)]
          [`(values ,args) (andmap expr-pure-memory? args)]
-         [`(vector ,args) (andmap expr-pure-memory? args)]
-         [`(vector->values ,arg) (expr-pure-memory? arg)]
-         [`(values-at ,_ ,arg) (expr-pure-memory? arg)]
-         [`(let-values ,_ ,rhs ,body)
+         [`(list ,args) (andmap expr-pure-memory? args)]
+         [`(list->values ,arg) (expr-pure-memory? arg)]
+         [`(variant ,_ ,arg) (expr-pure-memory? arg)]
+         [`(let-values ,_ ,_ ,rhs ,body)
           (and (expr-pure-memory? rhs) (expr-pure-memory? body))]
          [`(if ,test ,yes ,no)
           (and (expr-pure-memory? test) (expr-pure-memory? yes) (expr-pure-memory? no))]
@@ -262,18 +263,18 @@
       (match (expression-form e)
         [`(var ,b) (eq? b target)]
         [`(ann ,inner ,_) (walk inner)]
-        [`(vector->values ,inner) (walk inner)]
+        [`(list->values ,inner) (walk inner)]
         [`(view ,frozen-pairs ,body)
          (or (ormap (λ (p) (eq? (cdr p) target)) frozen-pairs)
              (walk body))]
-        [`(values-at ,_ ,arg) (walk arg)]
-        [(or `(values ,args) `(vector ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
+        [`(variant ,_ ,arg) (walk arg)]
+        [(or `(values ,args) `(list ,args) `(call ,_ ,args) `(inst-call ,_ ,_ ,args))
          (ormap walk args)]
-        [`(let-values ,_ ,rhs ,body)
+        [`(let-values ,_ ,_ ,rhs ,body)
          (or (walk rhs) (walk body))]
         [`(if ,t ,y ,n)
          (or (walk t) (walk y) (walk n))]
-        [(or `(match/values-at ,scrut ,arms) `(match/values ,scrut ,arms))
+        [`(match ,scrut ,arms)
          (or (walk scrut)
              (ormap (λ (a) (walk (variant-arm-body a))) arms))]
         [_ #f])))
@@ -292,10 +293,40 @@
        (for/fold ([env env]) ([sp (in-list sub-pats)] [sg (in-list sub-groups)] [st (in-list sub-types)])
          (bind-pattern-locals sp sg st env))]))
 
+  ;; Choose between a dense br_table and a compact sparse i32.eq/br_if chain
+  ;; so matches with an else branch and high/sparse tags scale with the number
+  ;; of explicit arms rather than the maximum tag value or Fin cardinality.
+  (define (make-tag-dispatch tag-local present-tags label-by-tag else-label trap-label sum-info)
+    (define count (if (list? sum-info) (length sum-info) sum-info))
+    (define table-len (if else-label (if (null? present-tags) 0 (add1 (last present-tags))) count))
+    (define use-sparse?
+      (and else-label
+           (or (null? present-tags)
+               (> table-len (max 16 (* 2 (length present-tags)))))))
+    (cond
+      [use-sparse?
+       (append
+        (append*
+         (for/list ([tag (in-list present-tags)])
+           `((local.get ,tag-local)
+             (i32.const ,tag)
+             (i32.eq)
+             (br_if ,(hash-ref label-by-tag tag)))))
+        `((br ,else-label)))]
+      [else
+       (define default-target (or else-label trap-label))
+       (define table-targets
+         (for/list ([tag (in-range table-len)])
+           (cond
+             [(hash-has-key? label-by-tag tag) (hash-ref label-by-tag tag)]
+             [(and else-label (not (and (list? sum-info) (uninhabited-type? (list-ref sum-info tag))))) else-label]
+             [else trap-label])))
+       `((local.get ,tag-local) (br_table ,@table-targets ,default-target))]))
+
   ;; Fused lowering for (Box (⊕ ...)) / (View (Box (⊕ ...))) with n >= 2 arms:
   ;; evaluate box-arg once into ptr-local, load ONLY the tag at offset 0, dispatch
-  ;; via br_table, and inside each reachable arm load ONLY that arm's active payload
-  ;; slots before lowering the arm body (so put/debox on eb is safe).
+  ;; via br_table (or sparse chain), and inside each reachable arm load ONLY that
+  ;; arm's active payload slots before lowering the arm body (so put/debox on eb is safe).
   (define (lower-fused-boxed-sum-match match-expr box-arg eb-binder sum-arms arms env facts)
     (define box-code (lower box-arg env facts))
     (cond
@@ -306,21 +337,18 @@
        (define tag-local (new-local!))
        (define base-env (if eb-binder (hash-set env eb-binder (list ptr-local)) env))
        (define arm-facts (retain-facts facts box-arg))
-       (define count (length sum-arms))
+       (define sum-type `(⊕ ,@sum-arms))
+       (define else-arm (findf (λ (a) (eq? (variant-arm-tag a) 'else)) arms))
        (define arm-by-tag
-         (for/hasheqv ([arm (in-list arms)])
+         (for/hasheqv ([arm (in-list arms)] #:when (integer? (variant-arm-tag arm)))
            (values (variant-arm-tag arm) arm)))
        (define done-label (fresh-label! 'done))
        (define trap-label (fresh-label! 'trap))
-       (define present-tags
-         (for/list ([tag (in-range count)] #:when (hash-has-key? arm-by-tag tag))
-           tag))
+       (define else-label (and else-arm (fresh-label! 'else)))
+       (define present-tags (sort (hash-keys arm-by-tag) <))
        (define label-by-tag
          (for/hasheqv ([tag (in-list present-tags)])
            (values tag (fresh-label! 'arm))))
-       (define table-targets
-         (for/list ([tag (in-range count)])
-           (hash-ref label-by-tag tag trap-label)))
        (define expr-types (hash-ref results match-expr))
        (define dead-result? (or (dead-expr? match-expr) (eq? expr-types 'dead)))
        (define result (if dead-result? '() (result-clause expr-types type-names)))
@@ -334,9 +362,25 @@
               `((local.get ,ptr-local) ,(memory-instruction 'i32.load (* 4 i)) (local.set ,loc)))))
          (define arm-env (bind-pattern-locals (car binders) arm-payload-locals arm-type base-env))
          (append arm-loads (lower body arm-env arm-facts)))
-       (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
+       (define (lower-else-arm arm)
+         (match-define (variant-arm _ binders body _) arm)
+         (define max-payload (sub1 (type-slots sum-type type-names)))
+         (define arm-payload-locals (new-locals! max-payload))
+         (define arm-loads
+           (append*
+            (for/list ([loc (in-list arm-payload-locals)] [i (in-naturals 1)])
+              `((local.get ,ptr-local) ,(memory-instruction 'i32.load (* 4 i)) (local.set ,loc)))))
+         (define arm-env (bind-pattern-locals (car binders) (cons tag-local arm-payload-locals) sum-type base-env))
+         (append arm-loads (lower body arm-env arm-facts)))
+       (define inner (make-tag-dispatch tag-local present-tags label-by-tag else-label trap-label sum-arms))
+       (define inner+else
+         (if else-arm
+             `((block ,else-label ,@inner)
+               ,@(lower-else-arm else-arm)
+               (br ,done-label))
+             inner))
        (define dispatched
-         (for/fold ([body inner])
+         (for/fold ([body inner+else])
                    ([tag (in-list present-tags)])
            (define label (hash-ref label-by-tag tag))
            (define arm (hash-ref arm-by-tag tag))
@@ -359,7 +403,7 @@
     (define rhs* (unwrap-ann rhs))
     (define body* (unwrap-ann body))
     (match (expression-form body*)
-      [(or `(match/values-at ,scrutinee ,raw-arms) `(match/values ,scrutinee ,raw-arms))
+      [`(match ,scrutinee ,raw-arms)
        (define arms (hash-ref resolved-matches body* raw-arms))
        (define scrutinee-var (unwrap-var-binder scrutinee))
        (define scrutinee-types (hash-ref results scrutinee))
@@ -410,9 +454,9 @@
        (match (expression-form e)
          [`(ann ,inner ,_) (flatten-slot-items (list inner) env)]
          [`(values ,inner-args) (flatten-slot-items inner-args env)]
-         [`(vector ,inner-args) (flatten-slot-items inner-args env)]
-         [`(vector->values ,inner) (flatten-slot-items (list inner) env)]
-         [`(values-at ,tag ,inner-arg)
+         [`(list ,inner-args) (flatten-slot-items inner-args env)]
+         [`(list->values ,inner) (flatten-slot-items (list inner) env)]
+         [`(variant ,tag ,inner-arg)
           #:when (match (hash-ref results e)
                    [`(,target)
                     (match (single-inhabited-sum-arm target)
@@ -535,37 +579,46 @@
       [`(values ,args)
        (define-values (code _) (lower-operands args env facts))
        code]
-      [`(vector ,args)
+      [`(list ,args)
        (define-values (code _) (lower-operands args env facts))
        code]
-      [`(vector->values ,arg)
+      [`(list->values ,arg)
        (lower arg env facts)]
-      [`(values-at ,tag ,arg)
+      [`(variant ,tag ,arg)
        (define arg-code (lower arg env facts))
        (define dead? (dead-expr? arg))
        (cond
          [dead? arg-code]
          [else
           (match (hash-ref results expr)
+            [`(,target)
+             #:when (single-inhabited-sum-arm target)
+             (match-define (cons inhabited-tag _) (single-inhabited-sum-arm target))
+             (if (= tag inhabited-tag)
+                 arg-code
+                 (append arg-code '((unreachable))))]
             [`(,(and target `(⊕ ,arms ...)))
-             (match (single-inhabited-sum-arm target)
-               [(cons inhabited-tag _)
-                (if (= tag inhabited-tag)
-                    arg-code
-                    (append arg-code '((unreachable))))]
-               [#f
-                (define total-payload (sub1 (type-slots target type-names)))
-                (define arm-slots (type-slots (list-ref arms tag) type-names))
-                (define pad (- total-payload arm-slots))
-                `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))])]
+             (define total-payload (sub1 (type-slots target type-names)))
+             (define arm-slots (type-slots (list-ref arms tag) type-names))
+             (define pad (- total-payload arm-slots))
+             `((i32.const ,tag) ,@arg-code ,@(make-list pad '(i32.const 0)))]
             [`(,(? exact-nonnegative-integer?))
              `(,@arg-code (i32.const ,tag))]
             [_ arg-code])])]
-      [`(let-values ,bindings ,rhs ,body)
+      [`(let-values ,bindings ,rest-binder ,rhs ,body)
        (define rhs-types (hash-ref results rhs))
        (define rhs-dead? (or (dead-expr? rhs) (eq? rhs-types 'dead)))
+       (define (bind-let-groups env groups)
+         (define k (length bindings))
+         (define env1
+           (for/fold ([env env]) ([binder (in-list bindings)] [group (in-list (take groups k))])
+             (hash-set env binder group)))
+         (if rest-binder
+             (hash-set env1 rest-binder (append* (drop groups k)))
+             env1))
        (define fused-code
          (and (not rhs-dead?)
+              (not rest-binder)
               (try-lower-fused-let-match bindings rhs body env facts)))
        ;; Non-returning operands need not have a box layout.
        (define-values (take-box-arg take-offsets)
@@ -581,9 +634,7 @@
               (new-locals! (type-slots type type-names))))
           (define ptr-local (caar groups))
           (define val-locals (append* (cdr groups)))
-          (define body-env
-            (for/fold ([env env]) ([binder (in-list bindings)] [group (in-list groups)])
-              (hash-set env binder group)))
+          (define body-env (bind-let-groups env groups))
           (define base-facts (retain-facts facts take-box-arg))
           (define body-facts (hash-set base-facts ptr-local (list->vector val-locals)))
           (define loads
@@ -592,25 +643,40 @@
                `((local.get ,ptr-local) ,(memory-instruction 'i32.load offset) (local.set ,val-local)))))
           (append box-code `((local.set ,ptr-local)) loads (lower body body-env body-facts))]
          [else
-          (define rhs-code (lower rhs env facts))
+          (define alias-var
+            (or (unwrap-var-binder rhs)
+                (match (expression-form (unwrap-ann rhs))
+                  [`(list->values ,inner) (unwrap-var-binder inner)]
+                  [(or `(call ,c (,inner)) `(inst-call ,c ,_ (,inner)))
+                   #:when (match (hash-ref operations c #f)
+                            [(nominal-operation _ 'unpack _ _ _ _ _) #t]
+                            [_ #f])
+                   (unwrap-var-binder inner)]
+                  [_ #f])))
+          (define alias-locs (and (not rhs-dead?) alias-var (hash-ref env alias-var #f)))
           (cond
-            [rhs-dead? rhs-code]
-            [else
+            [(and alias-locs
+                  (= (length alias-locs) (for/sum ([type (in-list rhs-types)]) (type-slots type type-names))))
              (define groups
-               (for/list ([type (in-list rhs-types)])
-                 (new-locals! (type-slots type type-names))))
-             (define body-env
-               (for/fold ([env env]) ([binder (in-list bindings)] [group (in-list groups)])
-                 (hash-set env binder group)))
+               (let loop ([ts rhs-types] [locs alias-locs] [acc '()])
+                 (if (null? ts)
+                     (reverse acc)
+                     (let ([k (type-slots (car ts) type-names)])
+                       (loop (cdr ts) (drop locs k) (cons (take locs k) acc))))))
+             (define body-env (bind-let-groups env groups))
              (define base-facts (retain-facts facts rhs))
-             (define rhs-var (unwrap-var-binder rhs))
-             (define body-facts
-               (if (and rhs-var (= (length bindings) 1) (= (length (car groups)) 1))
-                   (let* ([src-locs (hash-ref env rhs-var)]
-                          [src-fact (and (= (length src-locs) 1) (hash-ref base-facts (car src-locs) #f))])
-                     (if src-fact (hash-set base-facts (caar groups) src-fact) base-facts))
-                   base-facts))
-             (append rhs-code (local-sets (append* groups)) (lower body body-env body-facts))])])]
+             (lower body body-env base-facts)]
+            [else
+             (define rhs-code (lower rhs env facts))
+             (cond
+               [rhs-dead? rhs-code]
+               [else
+                (define groups
+                  (for/list ([type (in-list rhs-types)])
+                    (new-locals! (type-slots type type-names))))
+                (define body-env (bind-let-groups env groups))
+                (define base-facts (retain-facts facts rhs))
+                (append rhs-code (local-sets (append* groups)) (lower body body-env base-facts))])])])]
       [`(if ,test ,yes ,no)
        (define test-code (lower test env facts))
        (cond
@@ -628,7 +694,7 @@
                 (if ,@(result-clause expr-types type-names)
                     (then ,@yes-code)
                     (else ,@no-code))))])]
-      [(or `(match/values-at ,scrutinee ,arms) `(match/values ,scrutinee ,arms))
+      [`(match ,scrutinee ,arms)
        (lower-match-variant expr scrutinee (hash-ref resolved-matches expr arms) env facts)]
       [(or `(call ,callee ,args) `(inst-call ,callee ,_ ,args))
        ;; A non-returning call may have the enclosing context's result type.
@@ -720,24 +786,20 @@
       [tagged-sum-info
        => (λ (sum-info)
             (define sum-type (car scrutinee-types))
-            (define count (if (list? sum-info) (length sum-info) sum-info))
             (define max-payload (sub1 (type-slots sum-type type-names)))
             (define tag-local (new-local!))
             (define payload-locals (new-locals! max-payload))
+            (define else-arm (findf (λ (a) (eq? (variant-arm-tag a) 'else)) arms))
             (define arm-by-tag
-              (for/hasheqv ([arm (in-list arms)])
+              (for/hasheqv ([arm (in-list arms)] #:when (integer? (variant-arm-tag arm)))
                 (values (variant-arm-tag arm) arm)))
             (define done-label (fresh-label! 'done))
             (define trap-label (fresh-label! 'trap))
-            (define present-tags
-              (for/list ([tag (in-range count)] #:when (hash-has-key? arm-by-tag tag))
-                tag))
+            (define else-label (and else-arm (fresh-label! 'else)))
+            (define present-tags (sort (hash-keys arm-by-tag) <))
             (define label-by-tag
               (for/hasheqv ([tag (in-list present-tags)])
                 (values tag (fresh-label! 'arm))))
-            (define table-targets
-              (for/list ([tag (in-range count)])
-                (hash-ref label-by-tag tag trap-label)))
             (define expr-types (hash-ref results expr))
             (define dead-result? (or (dead-expr? expr) (eq? expr-types 'dead)))
             (define result (if dead-result? '() (result-clause expr-types type-names)))
@@ -746,14 +808,24 @@
               (define arm-locals (take payload-locals (type-slots arm-type type-names)))
               (define arm-env (bind-pattern-locals (car binders) arm-locals arm-type env))
               (lower body arm-env arm-facts))
-            (define inner `((local.get ,tag-local) (br_table ,@table-targets ,trap-label)))
+            (define (lower-else-arm arm)
+              (match-define (variant-arm _ binders body _) arm)
+              (define arm-env (bind-pattern-locals (car binders) (cons tag-local payload-locals) sum-type env))
+              (lower body arm-env arm-facts))
+            (define inner (make-tag-dispatch tag-local present-tags label-by-tag else-label trap-label sum-info))
+            (define inner+else
+              (if else-arm
+                  `((block ,else-label ,@inner)
+                    ,@(lower-else-arm else-arm)
+                    (br ,done-label))
+                  inner))
             (define dispatched
-              (for/fold ([body inner])
+              (for/fold ([body inner+else])
                         ([tag (in-list present-tags)])
                 (define label (hash-ref label-by-tag tag))
                 (define arm (hash-ref arm-by-tag tag))
                 `((block ,label ,@body)
-                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '(Vector)))
+                  ,@(lower-arm arm (if (list? sum-info) (list-ref sum-info tag) '(List)))
                   (br ,done-label))))
             `(,@scrutinee-code
               ,@(local-sets (cons tag-local payload-locals))
