@@ -240,21 +240,133 @@
            [else (values (reverse acc) s)])]
         [else (values (reverse acc) #f)])))
 
-  ;; Multi-expression bodies desugar via a hygienic fresh discarded rest binder,
-  ;; keeping user lexical scope (including any outer `_` binding) untouched.
-  (define (walk-body bodies ctx call)
+  (define (parse-let-values-formals formals-stx call)
+    (define-values (fixed-raw rest-raw)
+      (cond
+        [(identifier? formals-stx) (values '() formals-stx)]
+        [else
+         (define-values (fps rp) (parse-improper-syntax-list formals-stx))
+         (when (and rp (null? fps))
+           (raise-syntax-error 'pre-racket "expected (id ...), (id ...+ . rest), or id"
+                               (or (syntax-property formals-stx source-key) call formals-stx)))
+         (values fps rp)]))
+    (for ([id (in-list (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))])
+      (unless (identifier? id)
+        (raise-syntax-error 'pre-racket "expected binding identifiers"
+                            (or (syntax-property id source-key) call id))))
+    (values fixed-raw rest-raw))
+
+  (define (rebuild-let-values-formals fixed-raw rest-raw all*)
+    (cond
+      [(and (null? fixed-raw) rest-raw) (car all*)]
+      [rest-raw
+       (let loop ([xs all*])
+         (if (null? (cddr xs))
+             (cons (car xs) (cadr xs))
+             (cons (car xs) (loop (cdr xs)))))]
+      [else all*]))
+
+  (define (check-body-duplicates! ids seen call)
+    (for ([id (in-list ids)] #:unless (eq? (syntax-e id) '_))
+      (when (ormap (λ (prev) (bound-identifier=? prev id)) seen)
+        (raise-syntax-error 'pre-racket
+                            (format "duplicate definition in body: ~a" (syntax-e id))
+                            (or (syntax-property id source-key) call id)))))
+
+  ;; Sequential body expansion: supports internal `define`, `define-values`, and
+  ;; `match-define` (let*-style: RHS evaluates in the prior scope, new names are
+  ;; visible only to subsequent forms, duplicates in the same body are rejected),
+  ;; while ordinary intermediate expressions desugar via a hygienic fresh discarded
+  ;; rest binder that keeps user lexical scope (including outer `_`) untouched.
+  (define (walk-body bodies ctx call [seen '()])
     (match bodies
-      [(list last) (walk last ctx call)]
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
-       (define first* (walk first ctx call))
-       (define discard* (datum->syntax #f (fresh-name! '_) site))
-       (datum->syntax first
-                      (list #'let-values
-                            (list (list discard* first*))
-                            (walk-body rest ctx call))
-                      site)]))
-  (define (expand-pattern-arm pats-raw bodies ctx call)
+       (define (local-def-head? sym)
+         (syntax-parse first
+           [(h:id . _)
+            (and (eq? (syntax-e #'h) sym)
+                 (not (head-rule #'h ctx)))]
+           [_ #f]))
+       (cond
+         [(local-def-head? 'define)
+          (syntax-parse first
+            [(_ (fn:id . _) _ ...)
+             (raise-syntax-error 'pre-racket
+                                 "local function definitions are not supported; define top-level functions instead"
+                                 site)]
+            [(_ id:id rhs)
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   "body cannot end with a definition; a final expression is required"
+                                   site))
+             (check-body-duplicates! (list #'id) seen call)
+             (define rhs* (walk #'rhs ctx call))
+             (define child (syntax-local-make-definition-context ctx))
+             (define id-in (internal-definition-context-add-scopes child #'id))
+             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define id* (car (bind-group! (list id-in) child call)))
+             (define seen* (if (eq? (syntax-e id-in) '_) seen-in (cons id-in seen-in)))
+             (datum->syntax first
+                            (list #'let-values
+                                  (list (list (list id*) rhs*))
+                                  (walk-body rest-in child call seen*))
+                            site)]
+            [_ (raise-syntax-error 'pre-racket "expected (define id expr)" site)])]
+         [(local-def-head? 'define-values)
+          (syntax-parse first
+            [(_ formals rhs)
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   "body cannot end with a definition; a final expression is required"
+                                   site))
+             (define-values (fixed-raw rest-raw) (parse-let-values-formals #'formals call))
+             (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
+             (check-body-duplicates! all-raw seen call)
+             (define rhs* (walk #'rhs ctx call))
+             (define child (syntax-local-make-definition-context ctx))
+             (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
+             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define all* (bind-group! all-in child call))
+             (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
+             (define seen* (append (filter (λ (x) (not (eq? (syntax-e x) '_))) all-in) seen-in))
+             (datum->syntax first
+                            (list #'let-values
+                                  (list (list pat* rhs*))
+                                  (walk-body rest-in child call seen*))
+                            site)]
+            [_ (raise-syntax-error 'pre-racket "expected (define-values formals expr)" site)])]
+         [(local-def-head? 'match-define)
+          (when (eq? tier 'kernel)
+            (raise-syntax-error 'pre-racket
+                                "match-define is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                site))
+          (syntax-parse first
+            [(_ pat rhs)
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   "body cannot end with a definition; a final expression is required"
+                                   site))
+             (define rhs* (walk #'rhs ctx call))
+             (define-values (pats* body*)
+               (expand-pattern-arm (list #'pat) rest ctx call #:seen seen #:add-to-seen? #t))
+             (datum->syntax first
+                            (list #'match rhs* (datum->syntax first (list (car pats*) body*) site))
+                            site)]
+            [_ (raise-syntax-error 'pre-racket "expected (match-define pattern expr)" site)])]
+         [(null? rest)
+          (walk first ctx call)]
+         [else
+          (define first* (walk first ctx call))
+          (define discard* (datum->syntax #f (fresh-name! '_) site))
+          (datum->syntax first
+                         (list #'let-values
+                               (list (list discard* first*))
+                               (walk-body rest ctx call seen))
+                         site)])]))
+  (define (expand-pattern-arm pats-raw bodies ctx call #:seen [seen '()] #:add-to-seen? [add-to-seen? #f])
     (define arm-ctx (syntax-local-make-definition-context ctx))
     (define leaf-ids '())
     (define (normalize-tag-pat pat)
@@ -312,7 +424,11 @@
                              pat-site)]))
     (define norm-pats (map normalize-tag-pat pats-raw))
     (for ([p (in-list norm-pats)]) (collect-leaves! p))
-    (define renamed-leaves (bind-group! (reverse leaf-ids) arm-ctx call))
+    (define leaves-in (reverse leaf-ids))
+    (define seen-in (map (λ (s) (internal-definition-context-add-scopes arm-ctx s)) seen))
+    (when add-to-seen?
+      (check-body-duplicates! leaves-in seen-in call))
+    (define renamed-leaves (bind-group! leaves-in arm-ctx call))
     (define remaining-renamed renamed-leaves)
     (define (rebuild-pat raw-pat)
       (define pat (normalize-tag-pat raw-pat))
@@ -350,7 +466,8 @@
     (define pats* (map rebuild-pat norm-pats))
     (define bodies-in
       (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
-    (values pats* (walk-body bodies-in arm-ctx call)))
+    (define next-seen (if add-to-seen? (append leaves-in seen-in) '()))
+    (values pats* (walk-body bodies-in arm-ctx call next-seen)))
   (define (walk form ctx [call #f])
     (define site (or (syntax-property form source-key) call form))
     (define (rebuild items) (datum->syntax form items site))
@@ -371,14 +488,34 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view
-                               begin let let* let*-values absurd and or define-syntax define-syntax-rule syntax-rules)
+                               begin let let* let*-values absurd and or define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values apply cond and or define-syntax define-syntax-rule syntax-rules)))
+                               '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values match-define apply cond and or define-syntax define-syntax-rule syntax-rules)))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                          (syntax-e #'kw))
+                                 site)]
+            [(begin body ...+)
+             (walk-body (syntax->list #'(body ...)) ctx call)]
+            [(begin)
+             (raise-syntax-error 'pre-racket "begin: bad syntax; requires at least one body expression" site)]
+            [(define (fn:id . _) _ ...)
+             (raise-syntax-error 'pre-racket
+                                 "local function definitions are not supported; define top-level functions instead"
+                                 site)]
+            [(define . _)
+             (raise-syntax-error 'pre-racket
+                                 "define is only allowed as an internal definition followed by a body expression"
+                                 site)]
+            [(define-values . _)
+             (raise-syntax-error 'pre-racket
+                                 "define-values is only allowed as an internal definition followed by a body expression"
+                                 site)]
+            [(match-define . _)
+             (raise-syntax-error 'pre-racket
+                                 "match-define is only allowed as an internal definition followed by a body expression"
                                  site)]
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
