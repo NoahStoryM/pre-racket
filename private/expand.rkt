@@ -240,21 +240,19 @@
            [else (values (reverse acc) s)])]
         [else (values (reverse acc) #f)])))
 
-  ;; Multi-expression bodies desugar via (let-values ([_ e1]) (begin e2 ...)).
+  ;; Multi-expression bodies desugar via a hygienic fresh discarded rest binder,
+  ;; keeping user lexical scope (including any outer `_` binding) untouched.
   (define (walk-body bodies ctx call)
     (match bodies
       [(list last) (walk last ctx call)]
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
        (define first* (walk first ctx call))
-       (define child (syntax-local-make-definition-context ctx))
-       (define underscore (internal-definition-context-add-scopes child (datum->syntax first '_ site)))
-       (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
-       (define underscore* (car (bind-group! (list underscore) child call)))
+       (define discard* (datum->syntax #f (fresh-name! '_) site))
        (datum->syntax first
                       (list #'let-values
-                            (list (list underscore* first*))
-                            (walk-body rest-in child call))
+                            (list (list discard* first*))
+                            (walk-body rest ctx call))
                       site)]))
   (define (expand-pattern-arm pats-raw bodies ctx call)
     (define arm-ctx (syntax-local-make-definition-context ctx))

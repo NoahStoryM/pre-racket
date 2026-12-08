@@ -3,6 +3,7 @@
 (require racket/list
          racket/match
          racket/set
+         (only-in "refine.rkt" s32-decode)
          "types.rkt"
          "structs.rkt")
 
@@ -68,7 +69,7 @@
     [(exact-integer? d)
      (unless (<= (- (expt 2 31)) d (sub1 (expt 2 32)))
        (raise-syntax-error 'pre-racket "integer literal out of i32 range" pat-stx))
-     (lit-pattern d pat-stx)]
+     (lit-pattern (s32-decode d) pat-stx)]
     [(boolean? d)
      (lit-pattern d pat-stx)]
     [(pair? d)

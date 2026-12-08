@@ -823,8 +823,9 @@
           tag)))
 
   (define (infer-kernel-match expr scrutinee scrutinee-types arms env source expected reachable? gamma)
+    (define scrutinee-dead? (dead-expr? scrutinee))
     (cond
-      [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
+      [(eq? scrutinee-types 'dead)
        (hash-set! dead expr #t)
        (hash-set! resolved-matches expr '())
        'dead]
@@ -898,6 +899,7 @@
                              (format "non-exhaustive match; missing tag(s): ~a" (string-join missing ", "))
                              source))
        (hash-set! resolved-matches expr resolved-arms)
+       (define branch-reachable? (and reachable? (not scrutinee-dead?)))
        (define merged
          (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
            (define arm-tag (variant-arm-tag arm))
@@ -907,16 +909,21 @@
            (define branch-gamma (gamma-add-binder gamma binder arm-type))
            (define arm-body (variant-arm-body arm))
            (define target (combine-expected expected (widen-sibling-hint branch-expected)))
-           (define actual (infer arm-body branch-env target reachable? branch-gamma))
+           (define actual (infer arm-body branch-env target branch-reachable? branch-gamma))
            (define actual-live
              (if (dead-expr? arm-body)
                  'dead
-                 (coerce-expected-results! expected actual arm-body branch-gamma reachable?
+                 (coerce-expected-results! expected actual arm-body branch-gamma branch-reachable?
                                            (variant-arm-source arm) "match branch result")))
            (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match branch result")))
-       (when (or (not merged) (eq? merged 'dead))
-         (hash-set! dead expr #t))
-       (or merged 'dead)]
+       (cond
+         [scrutinee-dead?
+          (hash-set! dead expr #t)
+          'dead]
+         [else
+          (when (or (not merged) (eq? merged 'dead))
+            (hash-set! dead expr #t))
+          (or merged 'dead)])]
       [else
        (if (= (length scrutinee-types) 1)
            (raise-syntax-error 'pre-racket
@@ -928,11 +935,103 @@
                                        (length scrutinee-types))
                                source))]))
 
+  (define (subst-type-bindings t subst)
+    (if (hash-empty? subst)
+        t
+        (let loop ([x t])
+          (match x
+            [(refine-var name key)
+             (define mapped (hash-ref subst key #f))
+             (if mapped (refine-var name mapped) x)]
+            [(cons a d) (cons (loop a) (loop d))]
+            [_ x]))))
+
+  (define (clone-pattern pat subst)
+    (match pat
+      [(? binding? b)
+       (define b* (binding (binding-name b) (binding-source b)))
+       (values b* (hash-set subst b b*))]
+      [(wildcard-pattern s) (values (wildcard-pattern s) subst)]
+      [(lit-pattern v s) (values (lit-pattern v s) subst)]
+      [(variant-pattern tag sub s)
+       (define-values (sub* subst*) (clone-pattern sub subst))
+       (values (variant-pattern tag sub* s) subst*)]
+      [(list-pattern subs rest s)
+       (define-values (subs-rev subst1)
+         (for/fold ([acc '()] [st subst]) ([sp (in-list subs)])
+           (define-values (sp* st*) (clone-pattern sp st))
+           (values (cons sp* acc) st*)))
+       (define-values (rest* subst2)
+         (if rest (clone-pattern rest subst1) (values #f subst1)))
+       (values (list-pattern (reverse subs-rev) rest* s) subst2)]
+      [(struct-pattern ctor subs s)
+       (define-values (subs-rev subst1)
+         (for/fold ([acc '()] [st subst]) ([sp (in-list subs)])
+           (define-values (sp* st*) (clone-pattern sp st))
+           (values (cons sp* acc) st*)))
+       (values (struct-pattern ctor (reverse subs-rev) s) subst1)]))
+
+  ;; Clone a leaf expression with fresh AST nodes and fresh internal binders so
+  ;; path-derived proof facts (expr-vals, bool-facts, binder-bool-facts) never
+  ;; leak across decision-tree leaves that share a source arm body.
+  (define (clone-expr expr [subst (hasheq)])
+    (match-define (expression form src) expr)
+    (define (clone-insts insts)
+      (for/list ([inst (in-list insts)])
+        (match-define (list idx raw-type inst-src) inst)
+        (list idx (subst-type-bindings raw-type subst) inst-src)))
+    (define (clone-arms arms)
+      (for/list ([arm (in-list arms)])
+        (match-define (variant-arm tag pats body arm-src) arm)
+        (define-values (pats-rev subst*)
+          (for/fold ([acc '()] [st subst]) ([p (in-list pats)])
+            (define-values (p* st*) (clone-pattern p st))
+            (values (cons p* acc) st*)))
+        (variant-arm tag (reverse pats-rev) (clone-expr body subst*) arm-src)))
+    (define form*
+      (match form
+        [(or `(const ,_) `(bool ,_)) form]
+        [`(var ,b) `(var ,(hash-ref subst b b))]
+        [`(ann ,v ,t) `(ann ,(clone-expr v subst) ,(subst-type-bindings t subst))]
+        [`(view ,pairs ,b)
+         (define-values (pairs-rev subst*)
+           (for/fold ([acc '()] [st subst]) ([p (in-list pairs)])
+             (match-define (cons inner outer) p)
+             (define inner* (binding (binding-name inner) (binding-source inner)))
+             (values (cons (cons inner* (hash-ref subst outer outer)) acc)
+                     (hash-set st inner inner*))))
+         `(view ,(reverse pairs-rev) ,(clone-expr b subst*))]
+        [`(list->values ,a) `(list->values ,(clone-expr a subst))]
+        [`(variant ,k ,a) `(variant ,k ,(clone-expr a subst))]
+        [`(values ,as) `(values ,(map (λ (a) (clone-expr a subst)) as))]
+        [`(list ,as) `(list ,(map (λ (a) (clone-expr a subst)) as))]
+        [`(call ,c ,as) `(call ,c ,(map (λ (a) (clone-expr a subst)) as))]
+        [`(inst-call ,c ,is ,as) `(inst-call ,c ,(clone-insts is) ,(map (λ (a) (clone-expr a subst)) as))]
+        [`(apply ,c ,is ,ps ,l)
+         `(apply ,c ,(clone-insts is) ,(map (λ (p) (clone-expr p subst)) ps) ,(clone-expr l subst))]
+        [`(if ,t ,y ,n) `(if ,(clone-expr t subst) ,(clone-expr y subst) ,(clone-expr n subst))]
+        [`(let-values ,bs ,rb ,r ,b)
+         (define r* (clone-expr r subst))
+         (define-values (bs-rev subst1)
+           (for/fold ([acc '()] [st subst]) ([b0 (in-list bs)])
+             (define b* (binding (binding-name b0) (binding-source b0)))
+             (values (cons b* acc) (hash-set st b0 b*))))
+         (define-values (rb* subst2)
+           (if rb
+               (let ([rb-new (binding (binding-name rb) (binding-source rb))])
+                 (values rb-new (hash-set subst1 rb rb-new)))
+               (values #f subst1)))
+         `(let-values ,(reverse bs-rev) ,rb* ,r* ,(clone-expr b subst2))]
+        [`(match ,s ,arms) `(match ,(clone-expr s subst) ,(clone-arms arms))]
+        [`(match+ ,s ,arms) `(match+ ,(clone-expr s subst) ,(clone-arms arms))]))
+    (expression form* src))
+
   (define (compile-base-match expr scrutinee scrutinee-types arms env source expected reachable? gamma)
     (cond
-      [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
-       (hash-set! dead expr #t)
-       'dead]
+      [(eq? scrutinee-types 'dead)
+       (define kernel-absurd (expression `(match ,scrutinee ()) source))
+       (hash-set! rewritten expr kernel-absurd)
+       (infer kernel-absurd env expected reachable? gamma)]
       [(and (= (length scrutinee-types) 1) (unknown? (resolve (car scrutinee-types))))
        (raise-syntax-error 'pre-racket "match: cannot infer scrutinee type; add a type annotation" source)]
       [(not (= (length scrutinee-types) 1))
@@ -948,10 +1047,20 @@
        (infer kernel-absurd env expected reachable? gamma)]
       [else
        (define scr-type (resolve (car scrutinee-types)))
+       ;; Reuse a variable scrutinee directly unless it is linear (or unresolved)
+       ;; and the first row is a top-level `_` wildcard, which would otherwise drop
+       ;; the scrutinee before check-linearity can enforce use-after-consume and
+       ;; non-droppability.
+       (define top-wildcard?
+         (and (pair? arms)
+              (wildcard-pattern? (car (variant-arm-binders (car arms))))))
        (define existing-var
-         (match (expression-form scrutinee)
-           [`(var ,b) b]
-           [_ #f]))
+         (and (or (not top-wildcard?)
+                  (and (not (unresolved? scr-type))
+                       (unrestricted-type? scr-type)))
+              (match (expression-form scrutinee)
+                [`(var ,b) b]
+                [_ #f])))
        (define scr-var (or existing-var (binding (gensym 'm) source)))
        (define (var-expr b [s source]) (expression `(var ,b) s))
        (define (wrap-bind binder rhs-expr body-expr [s source])
@@ -970,10 +1079,12 @@
               [(not non-leaf-col)
                ;; Row 0 matches unconditionally!
                (match-define (list pats arm-body _arm-src) (car rows))
-               (for/fold ([body arm-body]) ([pat (in-list (reverse pats))] [col (in-list (reverse cols))])
-                 (if (binding? pat)
-                     (wrap-bind pat (var-expr col) body)
-                     body))]
+               (define leaf-expr
+                 (for/fold ([body arm-body]) ([pat (in-list (reverse pats))] [col (in-list (reverse cols))])
+                   (if (binding? pat)
+                       (wrap-bind pat (var-expr col) body)
+                       body)))
+               (clone-expr leaf-expr)]
               [else
                (define j non-leaf-col)
                (define x (list-ref cols j))
@@ -1486,6 +1597,8 @@
 
   (define (infer expr env [expected #f] [reachable? #t] [gamma '()])
     (match-define (expression form source) expr)
+    (hash-remove! expr-vals expr)
+    (hash-remove! bool-facts expr)
     (define (infer-single arg context [want #f] [arg-reachable? reachable?] [arg-gamma gamma])
       (match (infer arg env (and want (list want)) arg-reachable? arg-gamma)
         ['dead 'dead]
@@ -1548,8 +1661,9 @@
             (cond
               [(eq? last-got 'dead)
                ;; Unannotated dead tail: tail arity is unknown, but still validate callee,
-               ;; prefix arity bound, prefix argument types, and resolved kind constraints
-               ;; while preserving prefix type context and left-to-right evaluation order.
+               ;; flattened fixed + static rest prefix arity upper bound, prefix argument
+               ;; types, and resolved kind constraints while preserving prefix type context
+               ;; and left-to-right evaluation order.
                (define prefix-wants
                  (if (or (hash-has-key? schemes callee)
                          (hash-has-key? operations callee)
@@ -1560,15 +1674,21 @@
                        (define-values (inputs _outputs)
                          (signature-parts (call-signature expr callee source reachable? gamma insts)))
                        (define fixed-k (hash-ref rest-arities callee #f))
-                       (when (and (not fixed-k) (> (length prefix-args) (length inputs)))
+                       (define flat-inputs
+                         (if (and fixed-k (= (length inputs) (add1 fixed-k)))
+                             (match (walk-norm (list-ref inputs fixed-k))
+                               [`(List ,rest-elems ...) (append (take inputs fixed-k) rest-elems)]
+                               [_ inputs])
+                             inputs))
+                       (when (> (length prefix-args) (length flat-inputs))
                          (raise-syntax-error 'pre-racket
                                              (format "~a: expected ~a argument(s), got at least ~a"
-                                                     callee (length inputs) (length prefix-args))
+                                                     callee (length flat-inputs) (length prefix-args))
                                              source))
-                       (define check-count (if fixed-k (min (length prefix-args) fixed-k) (length prefix-args)))
+                       (define wants (take flat-inputs (length prefix-args)))
                        (for/fold ([dead? #f])
-                                 ([arg (in-list (take prefix-args check-count))]
-                                  [want (in-list (take inputs check-count))]
+                                 ([arg (in-list prefix-args)]
+                                  [want (in-list wants)]
                                   [index (in-naturals 1)])
                          (define context (format "~a argument ~a" callee index))
                          (define arg-live? (and reachable? (not dead?)))
@@ -1576,8 +1696,7 @@
                          (unless (eq? got 'dead)
                            (check-subtype! want got arg gamma arg-live? (expression-source arg) context))
                          (or dead? (dead-expr? arg)))
-                       (append (take inputs check-count)
-                               (make-list (- (length prefix-args) check-count) #f)))
+                       wants)
                      #f))
                (define prefix-tmps (for/list ([_ (in-list prefix-args)]) (binding (gensym 'ap) source)))
                (define tail-tmp (binding (gensym 'at) (expression-source last-arg)))
@@ -1964,7 +2083,7 @@
         [`(match+ ,scrutinee ,arms)
          (define scrutinee-types (infer scrutinee env #f reachable? gamma))
          (cond
-           [(or (eq? scrutinee-types 'dead) (dead-expr? scrutinee))
+           [(eq? scrutinee-types 'dead)
             (define kernel-absurd (expression `(match ,scrutinee ()) source))
             (hash-set! rewritten expr kernel-absurd)
             (infer kernel-absurd env expected reachable? gamma)]
