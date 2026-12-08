@@ -1623,27 +1623,39 @@
               (memq callee '(box-ref empty-vector drop-empty-vector vector-push vector-pop
                                      vector-swap vector-ref vector-split-at vector-append
                                      put take swap peek)))
+            (define callee-op (hash-ref operations callee #f))
+            (define unpack-op? (and callee-op (eq? (nominal-operation-action callee-op) 'unpack)))
             (define hint-inputs
               (and (pair? prefix-args)
+                   (not special-builtin?)
+                   (not unpack-op?)
                    (or (hash-has-key? schemes callee)
-                       (hash-has-key? operations callee))
+                       callee-op)
                    (let-values ([(inputs _outputs)
                                  (signature-parts (call-signature expr callee source reachable? gamma insts
                                                                   #:register-instances? #f))])
                      (flatten-call-inputs callee inputs))))
+            (when (and hint-inputs (> (length prefix-args) (length hint-inputs)))
+              (raise-syntax-error 'pre-racket
+                                  (format "~a: expected ~a argument(s), got at least ~a"
+                                          callee (length hint-inputs) (length prefix-args))
+                                  source))
             (define prefix-tmps
               (for/list ([a (in-list prefix-args)])
                 (binding (gensym 'ap) (expression-source a))))
             (define-values (prefix-res-rev prefix-dead?)
               (for/fold ([acc '()] [dead? #f])
                         ([a (in-list prefix-args)] [idx (in-naturals)])
-                (define want
-                  (and hint-inputs
-                       (< idx (length hint-inputs))
-                       (let ([w (resolve (list-ref hint-inputs idx))])
+                (define want (and hint-inputs (< idx (length hint-inputs)) (list-ref hint-inputs idx)))
+                (define concrete-want
+                  (and want
+                       (let ([w (resolve want)])
                          (and (not (unresolved? w)) w))))
                 (define a-live? (and reachable? (not dead?)))
-                (define r (infer-single-result a "apply prefix argument" want a-live? gamma))
+                (define r (infer-single-result a "apply prefix argument" concrete-want a-live? gamma))
+                (when (and want (result-has-shape? r))
+                  (check-subtype! want (car (check-result-types r)) a gamma a-live?
+                                  (expression-source a) (format "~a argument ~a" callee (add1 idx))))
                 (values (cons r acc) (or dead? (result-dead? r)))))
             (define prefix-results (reverse prefix-res-rev))
             (define last-live? (and reachable? (not prefix-dead?)))
@@ -1654,7 +1666,7 @@
                ;; fixed + static rest prefix arity, subtypes, and prefix-resolved kind
                ;; constraints without re-inferring any prefix argument.
                (when (or (hash-has-key? schemes callee)
-                         (hash-has-key? operations callee)
+                         callee-op
                          (not special-builtin?))
                  (define-values (inputs _outputs)
                    (signature-parts (call-signature expr callee source reachable? gamma insts)))
@@ -1733,9 +1745,17 @@
                (define call-live? (and last-live? (result-live? last-res)))
                (define call-res (infer inner-call call-env expected call-live? call-gamma))
                (define overall-res
-                 (if (or prefix-dead? (result-dead? last-res) (result-dead? call-res))
-                     (dead-result)
-                     call-res))
+                 (cond
+                   [(or prefix-dead? (result-dead? last-res) (result-dead? call-res))
+                    (dead-result)]
+                   [else
+                    ;; Discharge any expected result refinement inside `call-gamma`,
+                    ;; where synthesized prefix/tail binder facts are in scope.
+                    (define coerced
+                      (coerce-expected-results! expected (check-result-types call-res)
+                                                inner-call call-gamma call-live?
+                                                source "apply result"))
+                    (live-result coerced)]))
                (define l2v-expr
                  (record-synth-expr!
                   (expression `(list->values ,last-arg) (expression-source last-arg))
