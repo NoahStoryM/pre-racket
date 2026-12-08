@@ -274,7 +274,16 @@ as hygienic `syntax-rules` prelude macros.
   a static `(List Tk ... Tn)`, while `(apply f arg ... xs)` unpacks `xs : (List ...)`
   with zero runtime overhead. `define` in `base` also supports irrefutable
   parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
-- `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
+- **Sequential internal definitions** (`define`, `define-values`, and `match-define` in
+  `base`/`main`; `define` and `define-values` in `kernel`): any sequential expression
+  body (`define`, `let`/`let*`/`let*-values`, `match`/`match+`/`match*`/`match/values`
+  arms, `view`, `cond` clauses, `begin`) supports `let*`-style local definitions
+  `(define id rhs)`, `(define-values formals rhs)` (including `. rest`), and
+  `(match-define pat rhs)` (exhaustive over `rhs`'s type). Each `rhs` evaluates in the
+  prior scope, duplicate definition names within the same body block are statically
+  rejected, bodies cannot end with a definition, and local function definitions
+  `(define (f ...) ...)` are rejected.
+- `(let ([id rhs]) body ...+)` is single-value sugar for `(let-values ([(id) rhs]) (begin body ...+))`.
 - `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
   implicit `begin` body.
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching

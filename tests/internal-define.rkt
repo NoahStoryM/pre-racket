@@ -1,0 +1,421 @@
+#lang racket/base
+
+(require racket/file
+         racket/match
+         racket/port
+         racket/runtime-path
+         racket/string
+         racket/system
+         rackunit
+         "../main.rkt"
+         "../eval.rkt")
+
+(define-runtime-path repo-root "..")
+
+(define wat2wasm (find-executable-path "wat2wasm"))
+(define wasm-validate (find-executable-path "wasm-validate"))
+(define wasm-interp (find-executable-path "wasm-interp"))
+
+(define (compile-datums forms #:tier [tier 'main] #:opt? [opt? #t])
+  (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms) #:tier tier #:opt? opt?))
+
+(define (compile-datums-checked forms #:tier [tier 'main])
+  (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms) #:tier tier))
+
+(define (compile-source src)
+  (define in (open-input-string src))
+  (port-count-lines! in)
+  (define stx
+    (parameterize ([read-accept-reader #t])
+      (read-syntax 'internal-define-test in)))
+  (define ns (make-base-namespace))
+  (parameterize ([current-namespace ns]
+                 [current-load-relative-directory repo-root])
+    (eval stx)))
+
+(define (run-process exe args)
+  (define out (open-output-string))
+  (define err (open-output-string))
+  (define ok?
+    (parameterize ([current-output-port out]
+                   [current-error-port err]
+                   [current-input-port (open-input-string "")])
+      (apply system* exe args)))
+  (values ok? (get-output-string out) (get-output-string err)))
+
+(define (parse-wabt-output text)
+  (for/hash ([line (in-list (string-split text "\n"))]
+             #:when (regexp-match? #rx"^[^()]+\\(\\) =>" line))
+    (match-define (list _ name rhs) (regexp-match #rx"^([^()]+)\\(\\) =>(.*)$" line))
+    (define rhs* (string-trim rhs))
+    (cond
+      [(string=? rhs* "") (values name (eval-ok '()))]
+      [(regexp-match? #rx"^error:" rhs*) (values name 'trap)]
+      [else
+       (define vals
+         (for/list ([part (in-list (string-split rhs* ","))])
+           (define m (regexp-match #rx"i32:(-?[0-9]+)" (string-trim part)))
+           (string->number (cadr m))))
+       (values name (eval-ok vals))])))
+
+(define (check-path-a-and-c! forms expected-alist #:tier [tier 'main])
+  (define checked (compile-datums-checked forms #:tier tier))
+  (define actual-a (eval-pre-racket-exports checked))
+  (for ([entry (in-list expected-alist)])
+    (match-define (cons fn-name want) entry)
+    (check-equal? (cdr (assoc fn-name actual-a)) want
+                  (format "Path A mismatch for ~a" fn-name)))
+  (when (and wat2wasm wasm-validate wasm-interp)
+    (for ([opt? (in-list '(#f #t))])
+      (define wat (compile-datums forms #:tier tier #:opt? opt?))
+      (define tmp-dir (make-temporary-file "pre-racket-idef-~a" 'directory))
+      (dynamic-wind
+        void
+        (λ ()
+          (define wat-path (build-path tmp-dir "m.wat"))
+          (define wasm-path (build-path tmp-dir "m.wasm"))
+          (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+          (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+          (check-true ok1 (format "wat2wasm failed (opt?=~a): ~a" opt? e1))
+          (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+          (check-true ok2 (format "wasm-validate failed (opt?=~a): ~a" opt? e2))
+          (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+          (check-true ok3 (format "wasm-interp failed (opt?=~a): ~a" opt? e3))
+          (define table (parse-wabt-output o3))
+          (for ([entry (in-list expected-alist)])
+            (match-define (cons fn-name want) entry)
+            (check-equal? (hash-ref table fn-name) want
+                          (format "WABT mismatch (opt?=~a) for ~a" opt? fn-name))))
+        (λ () (delete-directory/files tmp-dir))))))
+
+(define (reject label rx forms #:tier [tier 'main])
+  (test-case label
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e) (regexp-match? rx (exn-message e))))
+     (λ () (compile-datums forms #:tier tier)))))
+
+(module+ test
+  ;; ------------------------------------------------------------------
+  ;; Positive differential tests (Path A <-> WABT opt?=#f/#t)
+  ;; ------------------------------------------------------------------
+  (test-case "sequential internal define, define-values (with . rest), and match-define across body forms"
+    (define prog
+      '((struct pair ([a : i32] [b : i32]) #:type-name Pair)
+        (struct owner ([b : (Box i32)] [k : i32]) #:type-name Owner)
+
+        (: pair-sum (→ i32 i32 i32))
+        (define (pair-sum x y)
+          (define a (i32+ x 1))
+          (define b (i32+ a y))
+          b)
+
+        (: split-channel (→ i32 (Values i32 i32 i32)))
+        (define (split-channel n)
+          (values n (i32+ n 1) (i32+ n 2)))
+
+        (: use-define-values (→ i32 i32))
+        (define (use-define-values n)
+          (define-values (h . tail) (split-channel n))
+          (match-define (list m t) tail)
+          (define-values packed (split-channel h))
+          (match-define (list _ _ last) packed)
+          (i32+ (i32+ h m) (i32+ t last)))
+
+        (: use-match-define-struct-and-variant (→ i32))
+        (define (use-match-define-struct-and-variant)
+          (define p (pair 10 20))
+          (match-define (pair x y) p)
+          (define wrapped (ann (variant 0 (i32+ x y)) (⊕ i32)))
+          (match-define (variant 0 z) wrapped)
+          z)
+
+        (: use-linear-and-view (→ i32))
+        (define (use-linear-and-view)
+          (define o (owner (put (ebox) 33) 9))
+          (define peeked
+            (view (o)
+              (match-define (owner vb vk) o)
+              (define v (box-ref vb))
+              (i32+ v vk)))
+          (match-define (owner b _k) o)
+          (define-values (eb val) (take b))
+          (debox eb)
+          (i32+ peeked val))
+
+        (: across-body-forms (→ Boolean i32))
+        (define (across-body-forms flag)
+          (let ([x 1])
+            (define y (i32+ x 2))
+            (define c
+              (cond
+                [flag
+                 (define t (i32+ y 10))
+                 t]
+                [else
+                 (define f (i32+ y 20))
+                 f]))
+            (match (list y c)
+              [(list a b)
+               (define s (i32+ a b))
+               s])))
+
+        (: nested-shadowing (→ i32 i32))
+        (define (nested-shadowing x)
+          (define x (i32+ x 10))
+          (let ([y 5])
+            (define x (i32+ x y))
+            x))
+
+        (: multiple-wildcards-and-outer-underscore (→ i32 i32))
+        (define (multiple-wildcards-and-outer-underscore _)
+          (match-define (list _ a) (list 1 2))
+          (match-define (list _ b) (list 3 4))
+          100
+          (i32+ (i32+ a b) _))
+
+        (: run (→ (Values i32 i32 i32 i32 i32 i32 i32 i32)))
+        (define (run)
+          (values (pair-sum 3 4)
+                  (use-define-values 5)
+                  (use-match-define-struct-and-variant)
+                  (use-linear-and-view)
+                  (across-body-forms #t)
+                  (across-body-forms #f)
+                  (nested-shadowing 1)
+                  (multiple-wildcards-and-outer-underscore 10)))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(8 25 30 75 16 26 16 16))))))
+
+  (test-case "kernel tier supports sequential internal define and define-values"
+    (define prog
+      '((: kfn (→ i32 i32))
+        (define (kfn x)
+          (define a (i32+ x 1))
+          (define-values (b c) (values a (i32+ a 2)))
+          (i32+ b c))
+        (: run (→ i32))
+        (define (run) (kfn 4))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(12)))) #:tier 'kernel))
+
+  ;; ------------------------------------------------------------------
+  ;; Negative tests
+  ;; ------------------------------------------------------------------
+  (reject "sequential visibility: (define x x) does not bind recursively"
+          #rx"unbound variable"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x x)
+              x)))
+
+  (reject "duplicate define in same body is rejected"
+          #rx"duplicate definition in body: x"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              (define x 2)
+              x)))
+
+  (reject "duplicate across define and intermediate expression is rejected"
+          #rx"duplicate definition in body: x"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              42
+              (define x 2)
+              x)))
+
+  (reject "duplicate across define and define-values fixed formal is rejected"
+          #rx"duplicate definition in body: x"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              (define-values (a x) (values 2 3))
+              (i32+ a x))))
+
+  (reject "duplicate across define and define-values . rest formal is rejected"
+          #rx"duplicate definition in body: x"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              (define-values (a . x) (values 2 3))
+              a)))
+
+  (reject "duplicate across define and nested match-define pattern leaf is rejected"
+          #rx"duplicate definition in body: x"
+          '((struct pair ([a : i32] [b : i32]) #:type-name Pair)
+            (: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              (match-define (pair _ x) (pair 2 3))
+              x)))
+
+  (reject "duplicate across define and match-define list . rest binder is rejected"
+          #rx"duplicate definition in body: xs"
+          '((: bad (→ i32))
+            (define (bad)
+              (define xs 1)
+              (match-define (list a . xs) (list 2 3))
+              a)))
+
+  (reject "duplicate across match-define followed by define is rejected"
+          #rx"duplicate definition in body: y"
+          '((: bad (→ i32))
+            (define (bad)
+              (match-define (list x y) (list 1 2))
+              (define y 3)
+              (i32+ x y))))
+
+  (reject "top-level define body cannot end with a definition"
+          #rx"body cannot end with a definition"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1))))
+
+  (reject "let body cannot end with a definition"
+          #rx"body cannot end with a definition"
+          '((: bad (→ i32))
+            (define (bad)
+              (let ([a 1])
+                (define b (i32+ a 1))))))
+
+  (reject "body cannot end with define-values"
+          #rx"body cannot end with a definition"
+          '((: bad (→ i32))
+            (define (bad)
+              (define-values (a b) (values 1 2)))))
+
+  (reject "body cannot end with match-define"
+          #rx"body cannot end with a definition"
+          '((: bad (→ i32))
+            (define (bad)
+              (match-define (list a b) (list 1 2)))))
+
+  (reject "local function definition (define (f x) ...) is rejected"
+          #rx"local function definitions are not supported"
+          '((: bad (→ i32))
+            (define (bad)
+              (define (g x) x)
+              1)))
+
+  (reject "define in non-body expression position is rejected"
+          #rx"define is only allowed as an internal definition"
+          '((: bad (→ i32))
+            (define (bad)
+              (i32+ (define x 1) 2))))
+
+  (reject "non-exhaustive match-define is rejected"
+          #rx"non-exhaustive match"
+          '((: bad (→ (⊕ i32 Boolean) i32))
+            (define (bad s)
+              (match-define (variant 0 n) s)
+              n)))
+
+  (reject "unconsumed linear binding from internal define is rejected"
+          #rx"unused linear binding"
+          '((: bad (→ i32))
+            (define (bad)
+              (define eb (ann (ebox) (EBox i32)))
+              1)))
+
+  (reject "unconsumed linear binding from match-define is rejected"
+          #rx"unused linear binding"
+          '((: bad (→ i32))
+            (define (bad)
+              (match-define (list eb n) (list (ann (ebox) (EBox i32)) 7))
+              n)))
+
+  (test-case "kernel tier rejects match-define"
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"match-define is not available in pre-racket/kernel" (exn-message e))))
+     (λ ()
+       (compile-source
+        (string-append
+         "#lang pre-racket/kernel\n"
+         "(: bad (→ i32))\n"
+         "(define (bad)\n"
+         "  (match-define (list a b) (list 1 2))\n"
+         "  (i32+ a b))\n")))))
+
+  (test-case "A3 hygiene still prevents unbound `_` from capturing intermediate linear expression alongside internal define"
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"unbound variable" (exn-message e))))
+     (λ ()
+       (compile-source
+        (string-append
+         "#lang pre-racket\n"
+         "(: bad (→ i32))\n"
+         "(define (bad)\n"
+         "  (define n 1)\n"
+         "  (ann (ebox) (EBox i32))\n"
+         "  (match _ [(list b) (debox b) n]))\n")))))
+
+  (reject "duplicate ordinary `_` binding across define and define-values is rejected"
+          #rx"duplicate definition in body: _"
+          '((: probe (→ i32))
+            (define (probe)
+              (define _ 3)
+              (define-values (_) 4)
+              _)))
+
+  (reject "duplicate ordinary `_` binding via define-values . rest is rejected"
+          #rx"duplicate definition in body: _"
+          '((: probe (→ i32))
+            (define (probe)
+              (define _ 3)
+              (define-values (a . _) (values 1 2))
+              a)))
+
+  (test-case "macro expanding to internal define or define-values works in body position"
+    (define prog-src
+      (string-append
+       "#lang pre-racket\n"
+       "(define-syntax-rule (bind id rhs) (define id rhs))\n"
+       "(define-syntax-rule (bind2 a b rhs) (define-values (a b) rhs))\n"
+       "(: probe (→ i32))\n"
+       "(define (probe)\n"
+       "  (bind x 3)\n"
+       "  (bind2 y z (values (i32+ x 4) 10))\n"
+       "  (i32+ y z))\n"))
+    (define ns (make-base-namespace))
+    (define in (open-input-string prog-src))
+    (port-count-lines! in)
+    (define stx
+      (parameterize ([read-accept-reader #t])
+        (read-syntax 'macro-internal-define-test in)))
+    (parameterize ([current-namespace ns]
+                   [current-load-relative-directory repo-root])
+      (eval stx)
+      (define mod-name (syntax-e (cadr (syntax->list stx))))
+      (define wat (dynamic-require `',mod-name 'wat))
+      (check-true (string? wat))
+      (when (and wat2wasm wasm-validate wasm-interp)
+        (define tmp-dir (make-temporary-file "pre-racket-midef-~a" 'directory))
+        (dynamic-wind
+          void
+          (λ ()
+            (define wat-path (build-path tmp-dir "m.wat"))
+            (define wasm-path (build-path tmp-dir "m.wasm"))
+            (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+            (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+            (check-true ok1 e1)
+            (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+            (check-true ok2 e2)
+            (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+            (check-true ok3 e3)
+            (check-equal? (hash-ref (parse-wabt-output o3) "probe") (eval-ok '(17))))
+          (λ () (delete-directory/files tmp-dir))))))
+
+  (test-case "duplicate across direct define and macro-produced define is rejected"
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"duplicate definition in body: x" (exn-message e))))
+     (λ ()
+       (compile-source
+        (string-append
+         "#lang pre-racket\n"
+         "(define-syntax-rule (bind id rhs) (define id rhs))\n"
+         "(: bad (→ i32))\n"
+         "(define (bad)\n"
+         "  (define x 1)\n"
+         "  (bind x 2)\n"
+         "  x)\n"))))))

@@ -44,7 +44,6 @@
     (for ([example (in-list
                     (list (list '(let ([x 1] [y 2]) (i32+ x y)) #rx"bad syntax")
                           (list '(let () 1) #rx"bad syntax")
-                          (list '(let ([x 1]) (values) x) #rx"bad syntax")
                           (list '(let ([x 1])) #rx"bad syntax")
                           (list '(let ([(⊗ a b) (values 1 2)]) a) #rx"expected binding identifiers")
                           (list '(let* ([(⊗ a b) (values 1 2)]) a) #rx"expected binding identifiers")
