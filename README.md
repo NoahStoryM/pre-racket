@@ -241,33 +241,42 @@ as hygienic `syntax-rules` prelude macros.
   Works on user `∀`/`All` functions, `ebox`/`debox` (any static-layout object type),
   `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
   and polymorphic `struct` operations (e.g. `((inst-at pair 0 i32))`).
-- `(variant k e ...)` constructs arm `k` (a static non-negative integer literal)
-  of an unboxed sum against a known expected type (from return signature, call
-  argument, `ann`, or sibling branch; unannotated `variant` is rejected rather
-  than degrading to `values`).
-- `(match expr [(k pat ...) body ...+] ...)` eliminates an unboxed sum
-  via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
-  additive zero `0`/`Nothing` with 0 branches (`unreachable`). Uninhabited arms (`0`,
-  `zero-factor?` products, or all-`0` sums) may be omitted and route directly
+- `(variant k expr)` constructs arm `k` (a static non-negative integer literal)
+  of an unboxed sum with a single `Value` payload `expr` against a known
+  expected type (from return signature, call argument, `ann`, or sibling branch;
+  unannotated `variant` is rejected rather than degrading to `values`).
+- `(match expr [(variant k id) body ...+] ...)` in `pre-racket/kernel` eliminates
+  an unboxed sum via Wasm `br_table` (`n ≥ 2`), a tagless 1-arm wrapper (`n = 1`),
+  or additive zero `0`/`Nothing` with 0 branches (`unreachable`). Clauses targeting
+  uninhabited `0` arms are rejected statically; omitted `0` arms route directly
   to `unreachable` in `br_table`, enabling sparse custom tag layouts such as
-  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
-  variable binder or an arbitrarily nested irrefutable `struct` pattern
-  `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
-- `(match/values expr [(pat ...) body ...+] ...)` (`pre-racket/base` and `pre-racket`) is
-  type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
-  total arms, supplying `K` branches automatically maps them in order to the `K`
-  inhabited tags (skipping all uninhabited `0` padding arms), while supplying
-  all `N` branches remains accepted for generic macros; `match`,
-  `match-let*`, and `match-let*-values` automatically inherit this behavior.
+  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings.
 
-**Prelude Macros** (`pre-racket/base` and `pre-racket`, expanded hygienically via `syntax-rules` before type checking):
-- `(begin e ...+)` evaluates one or more expressions in order and returns the
-  final expression's results; every earlier expression must return `1` / `Void`.
+**Prelude Forms & Macros** (`pre-racket/base` and `pre-racket`):
+- `(tag n)` constructs finite-arm unit `(variant n (list))`, and `[(tag n) body ...]`
+  matches `(variant n (list))` in `match`.
+- `(match expr [pat body ...+] ...)` compiles single-value nested patterns (`_`, `id`,
+  integer/boolean literals, `(variant k pat)`, `(tag k)`, `(list pat ... [. rest])`,
+  and `(ctor pat ...)`) down to kernel eliminators (`let-values`, `list->values`,
+  `<ctor>->values`, flat `match`, `if`).
+- `(match+ expr [pat body ...+] ...)` matches `expr`'s inhabited (non-`0`) `⊕` arms
+  in order (skipping `0` arms; 0 clauses on `0` = `absurd`), delegating to `match`.
+- `(match* (e ...) [(pat ...) body ...+] ...)` and
+  `(define/match (name arg ...) [(pat ...) body ...+] ...)` provide Racket-style
+  multi-scrutinee and definition-head pattern matching (with `define/match` header
+  parameters restricted to plain identifiers).
+- `(match/values expr [(pat ...) body ...+] ...)` packs the return channel via
+  `let-values` and forwards to `match` (supporting `. rest`).
+- `(begin e ...+)` desugars via `(let-values ([_ e1]) (begin e2 ...))`, allowing any
+  `Copy` value or channel to be discarded while rejecting dropped linear bindings.
+- `(let-values ([(id ... [. rest]) rhs] ...) body ...+)`, `let*-values`, and
+  `(define (f arg ... . rest) ...)` pack trailing channel values/arguments into
+  a static `(List Tk ... Tn)`, while `(apply f arg ... xs)` unpacks `xs : (List ...)`
+  with zero runtime overhead. `define` in `base` also supports irrefutable
+  parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
 - `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
 - `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
   implicit `begin` body.
-- `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
-  multi-value bindings in order with an implicit `begin` body.
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.
@@ -276,18 +285,15 @@ as hygienic `syntax-rules` prelude macros.
   `(and e)` / `(or e)` checks `(ann e Boolean)` with zero runtime overhead;
   short-circuiting respects branch linearity).
 - `(absurd e)` expands to `(match e)`, eliminating a value of type `0` / `Nothing`.
-- `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
-  matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
 - **Fused boxed-sum matching**: `(let-values ([(eb v) (take expr)]) (match v ...))`
   (and `(match (box-ref expr) ...)` on `View (Box (⊕ ...))`) automatically lower in
   `private/lower.rkt` to fused tag-first `br_table` dispatch that loads only the tag at
   offset `0` and the active arm's payload slots before the arm body runs. Users who prefer
   shorthand can define a 2-line hygienic `define-syntax-rule` expanding to `let-values` +
   `take` + `match` and receive the exact same fused lowering.
-- `(match-let* ([pat rhs] ...) body ...+)` sequentially binds single-value irrefutable
-  patterns (variables or nested `struct` patterns) via `match` with an implicit `begin` body.
-- `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
-  irrefutable patterns via `match/values` with an implicit `begin` body—for example,
+- `(match-let* ([pat rhs] ...) body ...+)` and `(match-let*-values ([(pat ...) rhs] ...) body ...+)`
+  sequentially bind irrefutable patterns via `match` / `match/values` with an implicit
+  `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic

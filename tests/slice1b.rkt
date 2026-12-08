@@ -266,7 +266,7 @@
             (define (bad) (tag 0))))
 
   (reject "[(tag k) ...] on non-(List) arm is rejected"
-          #rx"expected integer literal, _, or variable in i32 match"
+          #rx"expected [(]list ...[)] pattern for type i32"
           '((: bad (→ (⊕ i32 (List)) i32))
             (define (bad s)
               (match s
@@ -303,4 +303,81 @@
                       "#lang pre-racket/kernel\n(: f (→ (⊕ (List)) (⊕ (List))))\n(define (f x) (tag 0))"
                       "#lang pre-racket/kernel\n(: f (→ i32 i32))\n(define (f x) (apply i32+ (list x 1)))"
                       "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f (p x)) x)"))])
-      (check-exn exn:fail:syntax? (λ () (compile-source src))))))
+      (check-exn exn:fail:syntax? (λ () (compile-source src)))))
+
+  ;; Review regression tests (PR #63)
+  (test-case "dead apply tail and dead match+ scrutinee compile cleanly across both backends"
+    (define prog
+      '((: stop (→ 0))
+        (define (stop) (stop))
+        (: dead-apply (→ i32 i32))
+        (define (dead-apply _x)
+          (apply i32+ 1 (ann (absurd (stop)) (List i32))))
+        (: dead-apply-prefix-consume (→ (Box i32) i32))
+        (define (dead-apply-prefix-consume b)
+          (let-values ([(eb _v) (take b)])
+            (apply i32+ (debox eb) (ann (absurd (stop)) (List Void i32)))))
+        (: dead-match-plus (→ i32 i32))
+        (define (dead-match-plus _x)
+          (match+ (absurd (stop))))
+        (: live (→ i32))
+        (define (live) 42)))
+    (check-path-a-and-c! prog `(("live" . ,(eval-ok '(42))))))
+
+  (test-case "apply preserves argument type context and scalar refinement evidence"
+    (define prog
+      '((: pick (→ 2 i32))
+        (define (pick t) (match t [(tag 0) 10] [(tag 1) 20]))
+        (: positive (→ (Refine [n : i32] (> n 0)) i32))
+        (define (positive n) n)
+        (: run (→ (Values i32 i32 i32 i32)))
+        (define (run)
+          (let ([empty (ann (list) (List))])
+            (values (apply pick (list (tag 1)))
+                    (apply pick (tag 1) (list))
+                    (apply pick (tag 1) empty)
+                    (apply positive (list 1)))))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(20 20 20 1))))))
+
+  (reject "pattern targeting 0 arm after wildcard is rejected statically"
+          #rx"match clause targets uninhabited 0 arm"
+          '((: bad (→ (⊕ 0 i32) i32))
+            (define (bad s) (match s [_ 10] [(variant 0 z) (absurd z)]))))
+
+  (reject "out-of-range (tag 2) after wildcard is rejected statically"
+          #rx"match tag 2 out of range for 2-arm sum 2"
+          '((: bad (→ 2 i32))
+            (define (bad x) (match x [_ 10] [(tag 2) 20]))))
+
+  (test-case "fallback binder for borrowed struct preserves View type"
+    (define prog
+      '((struct owner ([b : (Box i32)] [flag : Boolean]) #:type-name Owner)
+        (: read-viewed (→ (View Owner) i32))
+        (define (read-viewed viewed)
+          (match viewed
+            [(owner b #t) (box-ref b)]
+            [other
+             (let-values ([(b _flag) (owner->values other)])
+               (box-ref b))]))
+        (: run (→ (Values i32 i32)))
+        (define (run)
+          (let* ([o1 (owner (put (ebox) 11) #t)]
+                 [o2 (owner (put (ebox) 22) #f)]
+                 [r1 (view (o1) (read-viewed o1))]
+                 [r2 (view (o2) (read-viewed o2))])
+            (let*-values ([(b1 _f1) (owner->values o1)]
+                          [(b2 _f2) (owner->values o2)])
+              (debox (let-values ([(eb _) (take b1)]) eb))
+              (debox (let-values ([(eb _) (take b2)]) eb))
+              (values r1 r2))))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(11 22))))))
+
+  (test-case "wildcard on large Fin n shares default branch without materializing every tag"
+    (define prog
+      '((: f (→ 3000 i32))
+        (define (f x) (match x [(tag 0) 0] [_ 1]))
+        (: run (→ (Values i32 i32)))
+        (define (run) (values (f (tag 0)) (f (tag 2999))))))
+    (define wat (compile-datums prog #:opt? #f))
+    (check-true (< (string-length wat) 20000))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(0 1)))))))

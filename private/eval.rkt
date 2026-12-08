@@ -645,11 +645,14 @@
            [(null? resolved-arms) (trap! 'unreachable)]
            [(and (= (length svals) 1) (sum-val? (car svals)))
             (match-define (sum-val tag payload-val) (car svals))
-            (define arm (findf (λ (a) (= (variant-arm-tag a) tag)) resolved-arms))
+            (define arm
+              (or (findf (λ (a) (equal? (variant-arm-tag a) tag)) resolved-arms)
+                  (findf (λ (a) (eq? (variant-arm-tag a) 'else)) resolved-arms)))
             (unless arm (trap! 'unreachable))
             (define pats (variant-arm-binders arm))
             (unless (= (length pats) 1) (trap! 'arity))
-            (define arm-env (bind-pattern-val (car pats) payload-val env))
+            (define bound-val (if (eq? (variant-arm-tag arm) 'else) (car svals) payload-val))
+            (define arm-env (bind-pattern-val (car pats) bound-val env))
             (eval-expr (variant-arm-body arm) arm-env)]
            [else
             (define arm (car resolved-arms))
