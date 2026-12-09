@@ -831,3 +831,328 @@
               (define v (take! b))
               (debox! b)
               (i32+ r v))))
+
+  ;; ── set!-values ────────────────────────────────────────────────────────────
+
+  (test-case "set!-values: multi-value update, Copy swap, 0-target, 1-target Refine, branches, named-let"
+    (check-path-a-and-c!
+     '((: swap-copy (→ (Values i32 i32)))
+       (define (swap-copy)
+         (define a 10)
+         (define b 20)
+         (set!-values (a b) (values b a))
+         (values a b))
+
+       (: swap-linear-boxes (→ (Values i32 i32)))
+       (define (swap-linear-boxes)
+         (define b1 : (Empty-Boxof i32) (ebox))
+         (put! b1 11)
+         (define b2 : (Empty-Boxof i32) (ebox))
+         (put! b2 22)
+         ;; Both b1 and b2 are consumed by RHS, so post-RHS set! rebinds both cleanly.
+         (set!-values (b1 b2) (values b2 b1))
+         (define x (take! b1))
+         (define y (take! b2))
+         (debox! b1)
+         (debox! b2)
+         (values x y))
+
+       (: zero-targets (→ i32))
+       (define (zero-targets)
+         (define x 7)
+         (set!-values () (values))
+         (set!-values (x) (i32+ x 5))
+         x)
+
+       (: set-values-in-loop (→ i32))
+       (define (set-values-in-loop)
+         (let loop : i32 ([n : i32 5] [a : i32 0] [b : i32 1])
+           (if (i32= n 0)
+               a
+               (begin
+                 (set!-values (a b) (values b (i32+ a b)))
+                 (loop (i32- n 1) a b)))))
+
+       (: set-values-in-branch (→ i32))
+       (define (set-values-in-branch)
+         (define x 1)
+         (define y 2)
+         (if #t
+             (set!-values (x y) (values 30 40))
+             (set!-values (x y) (values 50 60)))
+         (i32+ x y))
+
+       (: set-values-refine (→ i32))
+       (define (set-values-refine)
+         (define x 1)
+         (set!-values (x) (ann 42 (Refine [k : i32] (> k 0))))
+         (ann x (Refine [k : i32] (> k 0)))))
+     `(("swap-copy" . ,(eval-ok '(20 10)))
+       ("swap-linear-boxes" . ,(eval-ok '(22 11)))
+       ("zero-targets" . ,(eval-ok '(12)))
+       ("set-values-in-loop" . ,(eval-ok '(5)))
+       ("set-values-in-branch" . ,(eval-ok '(70)))
+       ("set-values-refine" . ,(eval-ok '(42))))))
+
+  (reject "set!-values is rejected in pre-racket/kernel"
+          #rx"set!-values is not available in pre-racket/kernel"
+          '((: bad (→ i32))
+            (define (bad)
+              (let-values ([(a) 1])
+                (let-values ([(b) 2])
+                  (let-values ([() (void->values (set!-values (a b) (values 3 4)))])
+                    (i32+ a b))))))
+          #:tier 'kernel)
+
+  (reject "set!-values rejects duplicate targets"
+          #rx"duplicate target in set!-values"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              (set!-values (x x) (values 2 3))
+              x)))
+
+  (reject "set!-values rejects _ wildcard target"
+          #rx"set!-values target must be a local variable identifier"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 1)
+              (set!-values (x _) (values 2 3))
+              x)))
+
+  (reject "set!-values rejects top-level function name"
+          #rx"set!-values target must be a local lexical variable"
+          '((: helper (→ i32))
+            (define (helper) 1)
+            (: bad (→ i32))
+            (define (bad)
+              (set!-values (helper) 2)
+              0)))
+
+  (reject "set!-values rejects named-let loop name"
+          #rx"cannot set!-values named-let loop name"
+          '((: bad (→ i32))
+            (define (bad)
+              (let loop : i32 ([n : i32 0])
+                (set!-values (loop) 1)
+                n))))
+
+  (reject "set!-values rejects arity mismatch"
+          #rx"expected 2 value"
+          '((: bad (→ i32))
+            (define (bad)
+              (define a 1)
+              (define b 2)
+              (set!-values (a b) 3)
+              (i32+ a b))))
+
+  (reject "set!-values rejects overwriting live non-Copy handle"
+          #rx"cannot overwrite live non-Copy binding"
+          '((: bad (→ i32))
+            (define (bad)
+              (define b : (Empty-Boxof i32) (ebox))
+              (define x 1)
+              (set!-values (b x) (values (ann (ebox) (Empty-Boxof i32)) 2))
+              (debox! b)
+              x)))
+
+  (reject "set!-values rejects mutating View binding inside view"
+          #rx"cannot overwrite live non-Copy binding|View"
+          '((: bad (→ i32))
+            (define (bad)
+              (define b : (Empty-Boxof i32) (ebox))
+              (put! b 5)
+              (define y 0)
+              (view (b)
+                (set!-values (b y) (values (put (ebox) 6) 1)))
+              (define v (take! b))
+              (debox! b)
+              (i32+ v y))))
+
+  (reject "set!-values rejects mutating outer binding across named-let boundary"
+          #rx"cannot mutate outer binding.*named-let"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x 0)
+              (define y 0)
+              (let loop : i32 ([i : i32 1])
+                (if (i32= i 0)
+                    (i32+ x y)
+                    (begin
+                      (set!-values (x y) (values 1 2))
+                      (loop (i32- i 1))))))))
+
+  ;; ── In-place struct ! operations ───────────────────────────────────────────
+
+  (test-case "struct ! ops: concrete multi-field, 1-field, 0-field ZST, multi-slot field, and polymorphic struct"
+    (check-path-a-and-c!
+     '((struct Point ([x : i32] [y : i32]))
+       (struct Wrapper ([val : i32]))
+       (struct Tag ())
+       (struct Rect ([tl : Point] [br : Point]))
+       (struct (a) Cell ([item : a]))
+
+       (: point-demo (→ (Values i32 i32 i32)))
+       (define (point-demo)
+         (define p : (Empty-Boxof Point) (ebox))
+         (Point-put! p 3 4)
+         (set-Point-x! p 30)
+         (define old-y (Point-swap-y! p 40))
+         (define-values (x y) (Point-take! p))
+         (debox! p)
+         (values old-y x y))
+
+       (: wrapper-demo (→ (Values i32 i32)))
+       (define (wrapper-demo)
+         (define w : (Empty-Boxof Wrapper) (ebox))
+         (Wrapper-put! w 10)
+         (set-Wrapper-val! w 25)
+         (define old (Wrapper-swap-val! w 99))
+         ;; 1-field take! returns single value, not (Values ...)
+         (define cur (Wrapper-take! w))
+         (debox! w)
+         (values old cur))
+
+       (: tag-demo (→ i32))
+       (define (tag-demo)
+         (define t : (Empty-Boxof Tag) (ebox))
+         (Tag-put! t)
+         ;; 0-field take! returns Void
+         (Tag-take! t)
+         (debox! t)
+         77)
+
+       (: rect-demo (→ (Values i32 i32 i32 i32)))
+       (define (rect-demo)
+         (define r : (Empty-Boxof Rect) (ebox))
+         (Rect-put! r (Point 1 2) (Point 3 4))
+         (set-Rect-tl! r (Point 10 20))
+         (define old-br (Rect-swap-br! r (Point 30 40)))
+         (define-values (tl br) (Rect-take! r))
+         (debox! r)
+         (define-values (ox oy) (Point->values old-br))
+         (define-values (tx ty) (Point->values tl))
+         (define-values (bx by) (Point->values br))
+         (values (i32+ ox oy) (i32+ tx ty) bx by))
+
+       (: poly-cell-demo (→ (Values i32 i32 i32)))
+       (define (poly-cell-demo)
+         ;; Copy instantiation: set-Cell-item! allowed
+         (define c1 : (Empty-Boxof (Cell i32)) (ebox))
+         (Cell-put! c1 5)
+         (set-Cell-item! c1 15)
+         (define v1 (Cell-take! c1))
+         (debox! c1)
+         ;; Linear instantiation: Cell-put!, Cell-swap-item!, Cell-take!
+         (define c2 : (Empty-Boxof (Cell (Box i32))) (ebox))
+         (Cell-put! c2 (put (ebox) 100))
+         (define old-b (Cell-swap-item! c2 (put (ebox) 200)))
+         (define cur-b (Cell-take! c2))
+         (debox! c2)
+         (define v2 (take! old-b))
+         (debox! old-b)
+         (define v3 (take! cur-b))
+         (debox! cur-b)
+         (values v1 v2 v3)))
+     `(("point-demo" . ,(eval-ok '(4 30 40)))
+       ("wrapper-demo" . ,(eval-ok '(25 99)))
+       ("tag-demo" . ,(eval-ok '(77)))
+       ("rect-demo" . ,(eval-ok '(7 30 30 40)))
+       ("poly-cell-demo" . ,(eval-ok '(15 100 200))))))
+
+  (test-case "set-<ctor>-<field>! lowers to direct field-offset store without dead load"
+    (for ([opt? (in-list '(#f #t))])
+      (define wat
+        (compile-datums
+         '((struct Point ([x : i32] [y : i32]))
+           (: bump-y (→ (Box Point) i32 (Box Point)))
+           (define (bump-y p ny)
+             (set-Point-y! p ny)
+             p))
+         #:opt? opt?))
+      (check-true (regexp-match? #rx"i32[.]store offset=4" wat)
+                  (format "expected direct offset=4 store in WAT (opt?=~a): ~a" opt? wat))
+      (check-false (regexp-match? #rx"i32[.]load" wat)
+                   (format "unexpected dead i32.load in set-Point-y! WAT (opt?=~a): ~a" opt? wat))))
+
+  (for ([bad-form
+         (in-list
+          (list
+           '((struct Point ([x : i32] [y : i32]))
+             (: bad (→ (EBox Point) (Box Point)))
+             (define (bad p) (let-values ([() (void->values (Point-put! p 1 2))]) p)))
+           '((struct Point ([x : i32] [y : i32]))
+             (: bad (→ (Box Point) (Values (EBox Point) i32 i32)))
+             (define (bad p) (let-values ([(x y) (Point-take! p)]) (values p x y))))
+           '((struct Point ([x : i32] [y : i32]))
+             (: bad (→ (Box Point) (Box Point)))
+             (define (bad p) (let-values ([() (void->values (set-Point-x! p 9))]) p)))
+           '((struct Point ([x : i32] [y : i32]))
+             (: bad (→ (Box Point) (Values (Box Point) i32)))
+             (define (bad p) (let-values ([(old) (Point-swap-x! p 9)]) (values p old))))))])
+    (reject "struct ! op is rejected in pre-racket/kernel"
+            #rx"not available in pre-racket/kernel"
+            bad-form
+            #:tier 'kernel))
+
+  (reject "set-<ctor>-<field>! rejects concrete non-Copy field"
+          #rx"unknown function: set-Holder-b!"
+          '((struct Holder ([b : (Box i32)]))
+            (: bad (→ (Box Holder) (Box i32) (Box Holder)))
+            (define (bad h nb)
+              (set-Holder-b! h nb)
+              h)))
+
+  (reject "set-<ctor>-<field>! rejects non-Copy instantiation of polymorphic field"
+          #rx"Copy"
+          '((struct (a) Cell ([item : a]))
+            (: bad (→ (Box (Cell (Box i32))) (Box i32) (Box (Cell (Box i32)))))
+            (define (bad c nb)
+              (set-Cell-item! c nb)
+              c)))
+
+  (reject "struct ! op acquires owner before evaluating remaining arguments"
+          #rx"acquired"
+          '((struct Point ([x : i32] [y : i32]))
+            (: bad (→ (Box Point) (Values (Box Point) i32)))
+            (define (bad p)
+              (define old (Point-swap-x! p (begin (set-Point-x! p 1) 2)))
+              (values p old))))
+
+  (reject "struct ! op rejects View binding inside view"
+          #rx"expected [(]Box|View"
+          '((struct Point ([x : i32] [y : i32]))
+            (: bad (→ (Box Point) (Box Point)))
+            (define (bad p)
+              (view (p)
+                (set-Point-x! p 9))
+              p)))
+
+  (reject "struct ! op rejects outer binding across named-let boundary"
+          #rx"cannot mutate outer binding.*named-let"
+          '((struct Point ([x : i32] [y : i32]))
+            (: bad (→ (Box Point) (Box Point)))
+            (define (bad p)
+              (define _r
+                (let loop : i32 ([i : i32 2])
+                  (if (i32= i 0)
+                      0
+                      (begin
+                        (set-Point-x! p i)
+                        (loop (i32- i 1))))))
+              p)))
+
+  (reject "struct ! op rejects non-local first argument"
+          #rx"first argument must be a local variable identifier"
+          '((struct Point ([x : i32] [y : i32]))
+            (: bad (→ Void))
+            (define (bad)
+              (set-Point-x! (Point-put (ebox) 1 2) 3))))
+
+  (reject "struct ! op rejects wrong box state (Point-put! on full Box)"
+          #rx"EBox|Box"
+          '((struct Point ([x : i32] [y : i32]))
+            (: bad (→ (Box Point) (Box Point)))
+            (define (bad p)
+              (Point-put! p 1 2)
+              p)))
