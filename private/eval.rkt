@@ -664,7 +664,56 @@
                (hash-set! venv new-ver new-handle)
                (list void-val)]
               [_ (trap! 'arity)])]
-           [else (trap! 'unreachable)])]
+           [else
+            (define nom-op (hash-ref operations op #f))
+            (unless nom-op (trap! 'unreachable))
+            (case (nominal-operation-action nom-op)
+              [(put!)
+               (match all-args
+                 [(cons eb field-vals)
+                  (define-values (id gen) (require-empty! eb))
+                  (define vname (nominal-operation-variant-name nom-op))
+                  (define next-gen (advance-cell! id gen (full (nominal-payload vname field-vals))))
+                  (hash-set! venv new-ver (box-val id next-gen))
+                  (list void-val)]
+                 [_ (trap! 'arity)])]
+              [(take!)
+               (match all-args
+                 [(list b)
+                  (define-values (id gen payload) (require-full! b))
+                  (unless (nominal-payload? payload) (trap! 'ownership))
+                  (define next-gen (advance-cell! id gen 'empty))
+                  (hash-set! venv new-ver (ebox-val id next-gen))
+                  (define fields (nominal-payload-fields payload))
+                  (if (null? fields) (list void-val) fields)]
+                 [_ (trap! 'arity)])]
+              [(set!)
+               (match all-args
+                 [(list b new-val)
+                  (define-values (id gen payload) (require-full! b))
+                  (unless (nominal-payload? payload) (trap! 'ownership))
+                  (define idx (nominal-operation-field-index nom-op))
+                  (define updated (list-set (nominal-payload-fields payload) idx new-val))
+                  (define next-gen
+                    (advance-cell! id gen (full (nominal-payload (nominal-payload-variant payload) updated))))
+                  (hash-set! venv new-ver (box-val id next-gen))
+                  (list void-val)]
+                 [_ (trap! 'arity)])]
+              [(swap!)
+               (match all-args
+                 [(list b new-val)
+                  (define-values (id gen payload) (require-full! b))
+                  (unless (nominal-payload? payload) (trap! 'ownership))
+                  (define idx (nominal-operation-field-index nom-op))
+                  (define fields (nominal-payload-fields payload))
+                  (define old-val (list-ref fields idx))
+                  (define updated (list-set fields idx new-val))
+                  (define next-gen
+                    (advance-cell! id gen (full (nominal-payload (nominal-payload-variant payload) updated))))
+                  (hash-set! venv new-ver (box-val id next-gen))
+                  (list old-val)]
+                 [_ (trap! 'arity)])]
+              [else (trap! 'unreachable)])])]
         [`(view ,frozen-pairs ,body)
          (define tok (alloc-token!))
          (define body-env
