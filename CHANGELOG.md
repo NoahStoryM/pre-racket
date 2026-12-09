@@ -1,0 +1,56 @@
+# Changelog
+
+## 0.3.0
+
+PreRacket remains an experimental, first-order linear language targeting WebAssembly.
+This release adds structured iteration and local typestate updates, separates
+stack values from multi-value return channels, and makes generated WAT easier to audit.
+
+### Upgrading from 0.2.0
+
+- Use `(List T ...)` and `(list e ...)` for a heterogeneous stack tuple.
+  `(Values T ...)` describes a function's outermost return channel, not a value
+  that can be passed as an argument or stored inside a container. Use
+  `list->values` to unpack a tuple into a channel.
+- `(Values)` is a zero-result channel; `Void` is one nominal zero-slot value,
+  constructed by `(void)`. `(List)` is a separate empty tuple. Match the
+  logical arity, not the number of Wasm slots.
+- One-arm sums `(⊕ T)` retain their source-level wrapper. Construct with
+  `(variant 0 value)` and eliminate with `match`; equal Wasm layouts do not make
+  the types interchangeable. Bare natural literals in type positions denote
+  finite sum types.
+- Local definitions are sequential. Use `set!` for supported local rebinding
+  and `!` operations when a local container's typestate should be updated
+  (for example, `put!` takes an empty box to a full box). An owned live linear
+  value cannot be silently overwritten. Generated struct `!` operations
+  require direct calls with a local target, not `apply` or `inst-at`.
+
+### Highlights
+
+- Local Nat-polymorphic tail loops and structured `for/fold`, `for/foldr`,
+  and `for/vector`, including read-only View traversal and consuming
+  right-to-left folds. Tail loops lower to Wasm structured branches without
+  relying on optional optimization.
+- Pattern matching over tuples, sums and boxed values, static heterogeneous
+  List operations, local type annotations, multi-target `set!-values`, and
+  targeted read-only field projection from struct Views.
+- Source-derived Wasm function names, straight-line copy propagation, and
+  omission of unused memory from stack-only modules. The
+  `raco pre-racket-examples --check` command verifies the versioned WAT snapshots.
+- The [post-merge audit fixes](https://github.com/NoahStoryM/pre-racket/pull/86)
+  cover SSA rebinding, one-time evaluation through loop and match lowering,
+  struct operation dispatch, and consistent WABT enforcement in the tests.
+
+### Verification
+
+From a checkout linked as the `pre-racket` package, with Racket/RackUnit and
+WABT's `wat2wasm`, `wasm-validate`, and `wasm-interp` on PATH:
+
+```sh
+PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 tests/
+raco pre-racket-examples --check
+```
+
+The evaluator and external Wasm execution checks are kept separate; the
+example snapshots are not a performance benchmark. See [issue #85](https://github.com/NoahStoryM/pre-racket/issues/85)
+for the cross-language benchmark plan.
