@@ -87,14 +87,14 @@
 
 (define list-defs
   '((struct nil () #:type-name Nil)
-    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil)
       (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons h t)
       (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
@@ -377,7 +377,7 @@
   (test-case "Rejects hiding a View via ∀ (Type/Word/Copy) or owned nominal struct constructor"
     ;; ∀ (Type)
     (check-rejected
-     '((: poly-id (∀ (t) (→ t t)))
+     '((: poly-id (∀ ([t : Word]) (→ t t)))
        (define (poly-id x) x)
        (: bad (→ (View (Box i32)) i32))
        (define (bad v) (let ([_ (poly-id v)]) 0)))
@@ -398,7 +398,7 @@
      #rx"requires a Copy")
     ;; Owned nominal struct constructor
     (check-rejected
-     '((struct (a) wrap ([x : a]) #:type-name Wrap)
+     '((struct ([a : Word]) wrap ([x : a]) #:type-name Wrap)
        (: bad (→ (View (Box i32)) i32))
        (define (bad v) (let ([_ (wrap v)]) 0)))
      #rx"requires a Word")
@@ -618,14 +618,14 @@
     ;; Positive regression: non-regular recursive struct with no View compiles and runs cleanly.
     (define checked
       (compile-datums-checked
-       '((struct (a) nest ([next : (Box (Nest (Box a)))]) #:type-name Nest)
+       '((struct ([a : Word]) nest ([next : (Box (Nest (Box a)))]) #:type-name Nest)
          (: probe (-> i32))
          (define (probe) 42))))
     (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(42)))
     (check-true (wasm-module? (lower-to-wasm checked)))
     ;; Negative: a View hidden inside a type argument to Nest (Word or Type kind) is rejected.
     (check-rejected
-     '((struct (a) nest ([next : (Box (Nest (Box a)))]) #:type-name Nest)
+     '((struct ([a : Word]) nest ([next : (Box (Nest (Box a)))]) #:type-name Nest)
        (: bad (-> (Box (Nest (View (Box i32)))) i32))
        (define (bad b)
          (let*-values ([(eb _) (take b)])
@@ -643,7 +643,7 @@
   (test-case "Unification normalizes (View a) after a is solved to a Copy type"
     (define checked-copy
       (compile-datums-checked
-       '((: pair-with-view (All (a) (-> a (View a) (Values a (View a)))))
+       '((: pair-with-view (All ([a : Word]) (-> a (View a) (Values a (View a)))))
          (define (pair-with-view x y) (values x y))
          (: probe (-> (Values i32 i32)))
          (define (probe) (pair-with-view 12 30)))))
@@ -652,7 +652,7 @@
     ;; Also works when a is solved to a non-Copy type (Box i32) inside view.
     (define checked-box
       (compile-datums-checked
-       '((: pair-with-view (All (a) (-> a (View a) (Values a (View a)))))
+       '((: pair-with-view (All ([a : Word]) (-> a (View a) (Values a (View a)))))
          (define (pair-with-view x y) (values x y))
          (: probe (-> i32))
          (define (probe)
@@ -753,7 +753,7 @@
 
   (test-case "Struct <ctor>-<field>-ref: linear fields, chained borrow, subview helper, polymorphism, and inst-at"
     (define forms
-      '((struct (a b) pair ([first : a] [second : b]) #:type-name Pair)
+      '((struct ([a : Word] [b : Word]) pair ([first : a] [second : b]) #:type-name Pair)
 
         (: get-second-view (→ (View (Box (Pair i32 (Box i32)))) (View (Box i32))))
         (define (get-second-view p)
@@ -835,7 +835,7 @@
      #rx"point-x-ref argument 1: expected")
     ;; 4. Rejects escaping a linear field's (View ...) out of (view (p) ...).
     (check-rejected
-     '((struct (a b) pair ([first : a] [second : b]) #:type-name Pair)
+     '((struct ([a : Word] [b : Word]) pair ([first : a] [second : b]) #:type-name Pair)
        (: bad (→ (Box (Pair i32 (Box i32))) (View (Box i32))))
        (define (bad p)
          (define leaked (view (p) (pair-second-ref p)))
