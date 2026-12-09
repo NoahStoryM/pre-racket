@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; v0.3 Showcase: Vector Slices, Sub-Ranges, and Refined Indices
+;; Showcase: Vector Slices, Sub-Ranges, and Refined Indices
 ;;
 ;; Highlights:
 ;;   - `vector-split-at` and `vector-append` for zero-copy slice partitioning
@@ -9,7 +9,7 @@
 ;;   - `(in-range start end)` refined indices with zero-assertion `vector-ref`
 ;;   - `for/foldr` with `[pat init]` / `[pat seq]` to drain and release the vector
 ;;
-;; Run: racket examples/v03-slices-and-ranges.rkt
+;; Run: racket examples/slices-and-ranges.rkt
 
 (struct Sample ([val : i32] [weight : i32]))
 

@@ -8,11 +8,12 @@
          racket/system
          rackunit
          "../main.rkt"
-         "../eval.rkt")
+         "../eval.rkt"
+         "../private/examples-wat.rkt")
 
-(define-runtime-path v03-linear-pipeline "../examples/v03-linear-pipeline.rkt")
-(define-runtime-path v03-pattern-and-defines "../examples/v03-pattern-and-defines.rkt")
-(define-runtime-path v03-slices-and-ranges "../examples/v03-slices-and-ranges.rkt")
+(define-runtime-path ex-linear-pipeline "../examples/linear-pipeline.rkt")
+(define-runtime-path ex-pattern-and-defines "../examples/pattern-and-defines.rkt")
+(define-runtime-path ex-slices-and-ranges "../examples/slices-and-ranges.rkt")
 
 (define-runtime-path ex-demo "../examples/demo.rkt")
 (define-runtime-path ex-finite-types "../examples/finite-types.rkt")
@@ -75,7 +76,7 @@
   (when (and wat2wasm wasm-validate wasm-interp)
     (for ([opt? (in-list '(#f #t))])
       (define wat (compile-pre-racket forms #:tier tier #:opt? opt?))
-      (define tmp-dir (make-temporary-file "pre-racket-v03-ex-~a" 'directory))
+      (define tmp-dir (make-temporary-file "pre-racket-ex-~a" 'directory))
       (dynamic-wind
         void
         (λ ()
@@ -99,22 +100,22 @@
         (λ () (delete-directory/files tmp-dir))))))
 
 (module+ test
-  (test-case "examples/v03-linear-pipeline.rkt (Path A ↔ WABT, opt?=#f/#t)"
+  (test-case "examples/linear-pipeline.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!
-     "examples/v03-linear-pipeline.rkt"
-     v03-linear-pipeline
+     "examples/linear-pipeline.rkt"
+     ex-linear-pipeline
      (list (cons "linear-pipeline-demo" (eval-ok '(150 50 1400))))))
 
-  (test-case "examples/v03-pattern-and-defines.rkt (Path A ↔ WABT, opt?=#f/#t)"
+  (test-case "examples/pattern-and-defines.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!
-     "examples/v03-pattern-and-defines.rkt"
-     v03-pattern-and-defines
+     "examples/pattern-and-defines.rkt"
+     ex-pattern-and-defines
      (list (cons "pattern-and-defines-demo" (eval-ok '(444 31 42))))))
 
-  (test-case "examples/v03-slices-and-ranges.rkt (Path A ↔ WABT, opt?=#f/#t)"
+  (test-case "examples/slices-and-ranges.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!
-     "examples/v03-slices-and-ranges.rkt"
-     v03-slices-and-ranges
+     "examples/slices-and-ranges.rkt"
+     ex-slices-and-ranges
      (list (cons "slices-and-ranges-demo" (eval-ok '(70 290 935))))))
 
   (test-case "examples/demo.rkt (Path A ↔ WABT, opt?=#f/#t)"
@@ -185,4 +186,15 @@
     (check-example-path-a-and-c!
      "examples/views-and-borrowing.rkt"
      ex-views-and-borrowing
-     (list (cons "views-demo" (eval-ok '(60 60 50 60 3 77 14)))))))
+     (list (cons "views-demo" (eval-ok '(60 60 50 60 3 77 14))))))
+
+  (test-case "examples/wat/*.wat snapshots stay in sync with all examples/*.rkt"
+    (define expected-names (list-example-basenames))
+    (define existing-wat-names (list-wat-basenames))
+    (check-true (>= (length expected-names) 14)
+                "expected at least 14 example files in examples/")
+    (check-equal? existing-wat-names expected-names
+                  "examples/wat/*.wat must match examples/*.rkt (no missing or stale .wat files); run `raco pre-racket-examples`")
+    (define-values (ok? issues) (check-examples-wat))
+    (check-true ok? (string-join (append issues '("Run `raco pre-racket-examples` to regenerate.")) "
+"))))

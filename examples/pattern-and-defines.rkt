@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; v0.3 Showcase: Pattern Matching, Sums, Internal Defines, and Variadics
+;; Showcase: Pattern Matching, Sums, Internal Defines, and Variadics
 ;;
 ;; Highlights:
 ;;   - `define-type` aliases and `struct` definitions
@@ -10,7 +10,7 @@
 ;;   - Multi-branch `cond`
 ;;   - Variadic `. rest` parameters and `apply`
 ;;
-;; Run: racket examples/v03-pattern-and-defines.rkt
+;; Run: racket examples/pattern-and-defines.rkt
 
 (struct Item ([unit-price : i32] [qty : i32]))
 

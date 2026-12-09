@@ -32,6 +32,13 @@ wat2wasm /tmp/pre-racket-demo.wat -o /tmp/pre-racket-demo.wasm
 wasm-interp /tmp/pre-racket-demo.wasm --run-all-exports
 ```
 
+Optimized (`#:opt? #t`) WAT snapshots for every example live in `examples/wat/*.wat` and are kept in sync by the `raco pre-racket-examples` subcommand (also verified by `raco test tests/`):
+
+```sh
+raco pre-racket-examples         # regenerate examples/wat/*.wat (and prune stale snapshots)
+raco pre-racket-examples --check # verify examples/wat/*.wat are up to date without writing
+```
+
 Requiring a `#lang pre-racket`, `#lang pre-racket/base`, or `#lang pre-racket/kernel` module from
 Racket provides `wat` as a string. All three tiers share a single compiler
 pipeline in `private/`: hygienic expansion (`private/expand.rkt`), core AST
@@ -70,9 +77,9 @@ Each file below can replace `examples/demo.rkt` in the commands above.
 | [Scalar refinements](examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
 | [Vectors and TLV](examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
 | [Vector slices](examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
-| [v0.3 linear pipeline](examples/v03-linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
-| [v0.3 patterns and defines](examples/v03-pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
-| [v0.3 slices and ranges](examples/v03-slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
+| [Linear pipeline](examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
+| [Patterns and defines](examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
+| [Slices and ranges](examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
 
 ## Core Model (v0.1.0)
 

@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; v0.3 Showcase: Linear Resource Pipeline
+;; Showcase: Linear Resource Pipeline
 ;;
 ;; Highlights:
 ;;   - `for/vector #:length` allocating and populating `(Vectorof (Box i32) N 0)`
@@ -8,7 +8,7 @@
 ;;   - `named-let` + `set!` / `box-set!` / `vector-set!` for in-place updates
 ;;   - `for/foldr` draining and consuming every linear `Box` before `drop-empty-vector!`
 ;;
-;; Run: racket examples/v03-linear-pipeline.rkt
+;; Run: racket examples/linear-pipeline.rkt
 
 ;; Read-only sum over a borrowed vector of linear `(Box i32)`.
 (: sum-boxed-view
