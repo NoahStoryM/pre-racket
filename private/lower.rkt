@@ -601,7 +601,10 @@
                   (flatten-slot-items (list inner-arg) env)
                   (make-list pad (cons 'const 0)))]
          [`(var ,binder)
-          (map (λ (loc) (cons 'var loc)) (hash-ref env binder))]
+          (define locs (hash-ref env binder #f))
+          (if locs
+              (map (λ (loc) (cons 'var loc)) locs)
+              (list (cons 'expr e)))]
          [(or `(call ,c ,inner-args) `(inst-call ,c ,_ ,inner-args))
           #:when (match (hash-ref operations c #f)
                    [(nominal-operation _ 'pack _ _ _ _ _) #t]
@@ -662,8 +665,8 @@
          (pair? args)
          (let ([eb-binder (unwrap-var-binder (car args))])
            (and eb-binder
-                (let* ([eb-locs (hash-ref env eb-binder)]
-                       [eb-local (and (= (length eb-locs) 1) (car eb-locs))]
+                (let* ([eb-locs (hash-ref env eb-binder #f)]
+                       [eb-local (and eb-locs (= (length eb-locs) 1) (car eb-locs))]
                        [orig-vec (and eb-local (hash-ref facts eb-local #f))])
                   (and orig-vec
                        (= (vector-length orig-vec) (length offsets))
