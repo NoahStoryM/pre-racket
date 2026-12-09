@@ -158,7 +158,7 @@ SOURCE
 #lang pre-racket
 
 (struct none () #:type-name None)
-(struct (a) some ([value : a]) #:type-name Some)
+(struct ([a : Word]) some ([value : a]) #:type-name Some)
 (define-type (Option a) (Box (⊕ None (Some a))))
 
 (: main-probe (→ i32))

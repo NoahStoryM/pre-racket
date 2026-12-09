@@ -74,7 +74,7 @@
   (test-case "Tagged match->put writeback elision (Issue #46): opt-on elides proven unchanged tag/fields, opt-off unchanged, conservative fallbacks"
     (define prog
       '((struct nil () #:type-name Nil)
-        (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+        (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
         (define-type (Listof a) (Box (⊕ Nil (Cons a))))
         (struct pair ([x : i32] [y : i32]) #:type-name Pair)
         (struct triple ([x : i32] [y : i32] [z : i32]) #:type-name Triple)
@@ -288,7 +288,7 @@
     (define checked
       (compile-datums-checked
        '((struct nil () #:type-name Nil)
-         (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          (struct box-a ([x : i32] [y : i32]) #:type-name BoxA)
          (struct box-b ([x : i32] [y : i32]) #:type-name BoxB)
