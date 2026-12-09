@@ -2,16 +2,17 @@
 //
 // Target: wasm32-freestanding
 //   zig build-exe main.zig -target wasm32-freestanding -O ReleaseFast \
-//     -fno-entry -rdynamic -femit-bin=linked-list-reverse-zig.wasm
+//     -fno-entry -rdynamic -fstrip -femit-bin=linked-list-reverse-zig.wasm
 //
 // Node layout & allocator:
 //   const Node = struct { head: i32, tail: ?*Node };
 //   - wasm32: 8 bytes per data node; `null` sentinel (0 bytes, 0 sentinel alloc/free).
 //   - Single unified allocator (`allocNode` / `freeNode`) shared by build, destroy,
 //     and any path reachable from `revInPlace`. Tracking is active ONLY during
-//     `verify_*` exports (`g_track_allocs = true`), so `revInPlace` has zero
-//     instrumentation overhead during timing while any allocation/free inside
-//     `revInPlace` is caught during verification.
+//     `verify_*` exports (`g_track_allocs = true`). Because this single-binary
+//     build shares the allocator, timed `bench_*` runs still execute the runtime
+//     `g_track_allocs` guard branch in `allocNode`/`freeNode` (whereas
+//     `revInPlace` itself never calls the allocator).
 
 const POOL_CAPACITY: usize = 4096;
 

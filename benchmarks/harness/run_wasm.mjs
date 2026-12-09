@@ -5,11 +5,19 @@
  *
  * Strict ordering:
  *   1. `wasm-validate` MUST exist and PASS (required before execution/timing).
- *   2. Full output order, checksums, and non-zero `bench_build_destroy` / `bench_e2e`
+ *   2. When `--pre-racket-wat` is supplied, reassemble it with `wat2wasm` and
+ *      verify exact byte-for-byte equality with `--wasm` so resource evidence
+ *      always certifies the exact binary being timed.
+ *   3. Full output order, checksums, and non-zero `bench_build_destroy` / `bench_e2e`
  *      digests (at iters=1,2,3 AND measured counts) MUST match `fixtures.json`.
- *   3. Real physical node identity, 0 data-node alloc/free during reversal, and
- *      complete disposal MUST PASS before `--bench` is allowed to run.
- *   4. Timing runs strictly on the UNINSTRUMENTED `.wasm` binary.
+ *   4. Real physical node identity, 0 data-node alloc/free during reversal
+ *      (checked at the pointer level for PreRacket and via unified alloc/free
+ *      observers for C/Zig/Rust), and complete disposal MUST PASS before
+ *      `--bench` is allowed to run.
+ *   5. Timing runs on the verified `.wasm` binary (PreRacket's timed binary is
+ *      uninstrumented; C/Zig/Rust single-binary builds disable tracking at
+ *      runtime during `bench_*` while retaining the runtime guard branch in
+ *      allocator paths — see SPEC.md).
  *
  * Usage:
  *   node benchmarks/harness/run_wasm.mjs \
@@ -134,14 +142,41 @@ function collectStaticMetrics(wasmPath, watPath) {
 }
 
 /**
+ * Reassemble `--pre-racket-wat` with `wat2wasm` and verify exact byte-for-byte
+ * identity against `--wasm`. Guarantees that isolated WAT resource evidence
+ * certifies the exact same binary that is executed and timed.
+ */
+function verifyWatMatchesWasm(watPath, wasmPath, name) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-arena-match-"));
+  try {
+    const reassembledPath = path.join(tmpDir, "reassembled.wasm");
+    const w2w = tryExec("wat2wasm", [watPath, "-o", reassembledPath]);
+    if (w2w === null) {
+      throw new Error("wat2wasm not found on PATH; required to verify --pre-racket-wat matches --wasm");
+    }
+    const expectedBytes = fs.readFileSync(reassembledPath);
+    const actualBytes = fs.readFileSync(wasmPath);
+    if (!expectedBytes.equals(actualBytes)) {
+      throw new Error(
+        `ASSERTION FAILED: ${name}: --wasm (${actualBytes.length} B) and --pre-racket-wat (reassembled ${expectedBytes.length} B) byte mismatch`
+      );
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Build a temporary instrumented verification-only copy of a PreRacket WAT module.
  * Never used for timing! Exports linear memory and wraps $alloc-12, $free-12,
  * and $rev_in_place so the host can verify:
  *   1. Real physical linear-memory pointer identity of every Cons node
  *   2. Exact reversed value sequence
- *   3. Zero data-node allocations and zero data-node frees during reversal
- *   4. Separated sentinel alloc/free count (1/1 for boxed Nil in PreRacket)
- *   5. Complete disposal (total_allocs === total_frees)
+ *   3. Exact pointer-level reversal alloc/free identity:
+ *      - sole reversal free == original list's terminal Nil pointer
+ *      - sole reversal alloc == result list's terminal Nil pointer
+ *      - zero original or resulting data-node addresses appear in reversal alloc/free events
+ *   4. Complete disposal (total_allocs === total_frees)
  */
 function instrumentPreRacketWat(watText) {
   let out = watText;
@@ -211,10 +246,10 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
     let totalAllocs = 0;
     let totalFrees = 0;
     let inRev = false;
-    let revAllocs = 0;
-    let revFrees = 0;
-    let beforeNodes = [];
-    let afterNodes = [];
+    let revAllocPtrs = [];
+    let revFreePtrs = [];
+    let beforeList = { nodes: [], nilPtr: -1 };
+    let afterList = { nodes: [], nilPtr: -1 };
 
     function walkList(headPtr) {
       const nodes = [];
@@ -224,35 +259,36 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
         if (seen.has(p)) throw new Error(`Cycle detected at ptr ${p}`);
         seen.add(p);
         const tag = memView.getInt32(p, true);
-        if (tag === 0) break;
+        if (tag === 0) {
+          return { nodes, nilPtr: p };
+        }
         if (tag !== 1) throw new Error(`Invalid node tag ${tag} at ptr ${p}`);
         const head = memView.getInt32(p + 4, true);
         const tail = memView.getInt32(p + 8, true);
         nodes.push({ ptr: p, val: head });
         p = tail >>> 0;
       }
-      return nodes;
     }
 
     const wasmBytes = fs.readFileSync(instWasmPath);
     const { instance } = await WebAssembly.instantiate(wasmBytes, {
       env: {
-        on_alloc(_ptr) {
+        on_alloc(ptr) {
           totalAllocs++;
-          if (inRev) revAllocs++;
+          if (inRev) revAllocPtrs.push(ptr >>> 0);
         },
-        on_free(_ptr) {
+        on_free(ptr) {
           totalFrees++;
-          if (inRev) revFrees++;
+          if (inRev) revFreePtrs.push(ptr >>> 0);
         },
         on_rev_enter(xsPtr) {
           inRev = true;
-          revAllocs = 0;
-          revFrees = 0;
-          beforeNodes = walkList(xsPtr);
+          revAllocPtrs = [];
+          revFreePtrs = [];
+          beforeList = walkList(xsPtr);
         },
         on_rev_exit(resPtr) {
-          afterNodes = walkList(resPtr);
+          afterList = walkList(resPtr);
           inRev = false;
         },
       },
@@ -264,18 +300,24 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
     function checkCase(label, expectedLen, expectedSeq, runFn) {
       totalAllocs = 0;
       totalFrees = 0;
-      revAllocs = 0;
-      revFrees = 0;
-      beforeNodes = [];
-      afterNodes = [];
+      revAllocPtrs = [];
+      revFreePtrs = [];
+      beforeList = { nodes: [], nilPtr: -1 };
+      afterList = { nodes: [], nilPtr: -1 };
       runFn();
+
+      const beforeNodes = beforeList.nodes;
+      const afterNodes = afterList.nodes;
 
       assertEq(beforeNodes.length, expectedLen, `${label}: pre-rev length`);
       assertEq(afterNodes.length, expectedLen, `${label}: post-rev length`);
 
+      const dataPtrs = new Set();
       for (let k = 0; k < expectedLen; k++) {
         const orig = beforeNodes[expectedLen - 1 - k];
         const post = afterNodes[k];
+        dataPtrs.add(orig.ptr);
+        dataPtrs.add(post.ptr);
         assertEq(post.ptr, orig.ptr, `${label}: physical node ptr identity at idx ${k}`);
         assertEq(post.val, orig.val, `${label}: node value order at idx ${k}`);
         if (expectedSeq) {
@@ -283,10 +325,30 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
         }
       }
 
-      // PreRacket sentinel separation:
-      //   rev_in_place allocates 1 Nil sentinel (mk_nil) and rev_onto frees 1 Nil sentinel.
-      assertEq(revAllocs, 1, `${label}: total allocs during rev (expected 0 data + 1 Nil sentinel)`);
-      assertEq(revFrees, 1, `${label}: total frees during rev (expected 0 data + 1 Nil sentinel)`);
+      // Pointer-level PreRacket sentinel separation:
+      //   - Exactly 1 alloc and 1 free during reversal.
+      //   - Sole reversal free MUST be the original list's terminal Nil pointer.
+      //   - Sole reversal alloc MUST be the result list's terminal Nil pointer.
+      //   - Neither event may touch any original or resulting Cons data-node address.
+      assertEq(revAllocPtrs.length, 1, `${label}: total allocs during rev (expected 0 data + 1 Nil sentinel)`);
+      assertEq(revFreePtrs.length, 1, `${label}: total frees during rev (expected 0 data + 1 Nil sentinel)`);
+      assertEq(
+        revFreePtrs[0],
+        beforeList.nilPtr,
+        `${label}: sole reversal free must match original terminal Nil ptr`
+      );
+      assertEq(
+        revAllocPtrs[0],
+        afterList.nilPtr,
+        `${label}: sole reversal alloc must match result terminal Nil ptr`
+      );
+      for (const p of revAllocPtrs) {
+        assertTrue(!dataPtrs.has(p), `${label}: reversal alloc ptr ${p} must not be a data node`);
+      }
+      for (const p of revFreePtrs) {
+        assertTrue(!dataPtrs.has(p), `${label}: reversal free ptr ${p} must not be a data node`);
+      }
+
       assertEq(totalAllocs, expectedLen + 2, `${label}: total allocs (data + 2 sentinels)`);
       assertEq(totalFrees, totalAllocs, `${label}: zero-leak disposal (total_frees === total_allocs)`);
 
@@ -300,6 +362,7 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
         total_allocs: totalAllocs,
         total_frees: totalFrees,
         physical_identity_verified: true,
+        pointer_level_sentinel_verified: true,
       });
     }
 
@@ -357,19 +420,24 @@ async function main() {
   const args = parseArgs(process.argv);
   const fixtures = JSON.parse(fs.readFileSync(args.fixtures, "utf8"));
 
-  // 1. Validate uninstrumented Wasm with wasm-validate (REQUIRED, not optional!)
+  // 1. Validate Wasm with wasm-validate (REQUIRED, not optional!)
   const valOut = tryExec("wasm-validate", [args.wasm]);
   if (valOut === null) {
     throw new Error(`wasm-validate not found on PATH; cannot validate ${args.wasm}`);
   }
   const wasmValidated = true;
 
-  // 2. Instantiate uninstrumented Wasm in Node.js V8 WebAssembly
+  // 2. If --pre-racket-wat is supplied, verify exact byte-for-byte match with --wasm
+  if (args.preRacketWat) {
+    verifyWatMatchesWasm(args.preRacketWat, args.wasm, args.name);
+  }
+
+  // 3. Instantiate Wasm in Node.js V8 WebAssembly
   const wasmBytes = fs.readFileSync(args.wasm);
   const { instance } = await WebAssembly.instantiate(wasmBytes, {});
   const ex = instance.exports;
 
-  // 3. Full-output correctness verification against independent fixtures.json
+  // 4. Full-output correctness verification against independent fixtures.json
   assertEq(ex.smoke_verify(), fixtures.smoke_verify_expected, `${args.name}: smoke_verify`);
 
   for (const fx of fixtures.canonical_fixtures) {
@@ -443,7 +511,7 @@ async function main() {
     }
   }
 
-  // 4. Real physical node identity, 0 data-node allocs during rev, full disposal (REQUIRED!)
+  // 5. Real physical node identity, 0 data-node allocs during rev, full disposal (REQUIRED!)
   let invariantReport = null;
   if (typeof ex.verify_invariants === "function") {
     for (const fx of fixtures.canonical_fixtures) {
@@ -468,6 +536,8 @@ async function main() {
     const dynCases = await verifyPreRacketDynamicInvariants(args.preRacketWat, fixtures);
     invariantReport = {
       method: "isolated_wat_instrumentation",
+      wat_wasm_byte_match_verified: true,
+      pointer_level_sentinel_verified: true,
       sentinel_representation: "boxed_nil (12 bytes, 1 alloc / 1 free per reversal)",
       physical_identity_verified: true,
       zero_data_alloc_during_rev: true,
@@ -500,7 +570,7 @@ async function main() {
     timings: null,
   };
 
-  // 5. Optional timing (strictly on uninstrumented Wasm, with non-zero digest assertions!)
+  // 6. Optional timing (with non-zero digest assertions on every warmup & trial)
   if (args.bench) {
     const case512 = fixtures.parametric_lcg_cases.find((c) => c.length === 512);
     const case2048 = fixtures.parametric_lcg_cases.find((c) => c.length === 2048);

@@ -24,9 +24,10 @@
  *   - wasm32: 8 bytes per data node; NULL sentinel (0 bytes, 0 sentinel alloc/free).
  *   - Single unified allocator (`alloc_node` / `free_node`) shared by build,
  *     destroy, and any path reachable from `rev_in_place`. Tracking is enabled
- *     only inside `verify_*` exports (`g_track_allocs = 1`), so `rev_in_place`
- *     has zero instrumentation overhead during timing while any allocation or
- *     free performed inside `rev_in_place` is observed during verification.
+ *     only inside `verify_*` exports (`g_track_allocs = 1`). Because this
+ *     single-binary build shares the allocator, timed `bench_*` runs still
+ *     execute the runtime `g_track_allocs` guard branch in `alloc_node`/`free_node`
+ *     (whereas `rev_in_place` itself never calls the allocator).
  */
 
 #include <stdint.h>

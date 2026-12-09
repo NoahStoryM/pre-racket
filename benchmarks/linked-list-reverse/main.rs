@@ -16,8 +16,11 @@
 //!          under `unsafe_code`).
 //!       2. `CountingAlloc` (`#[global_allocator]` wrapping `std::alloc::System`),
 //!          which observes EVERY real heap allocation/deallocation made by the
-//!          EXACT SAME `algo::rev_in_place` during `verify_*` exports (inactive
-//!          during timed `bench_*` calls).
+//!          EXACT SAME `algo::rev_in_place` during `verify_*` exports. During
+//!          timed `bench_*` calls `TRACKING` is false, but this single-binary
+//!          build still retains the runtime `TRACKING.load` guard branch in
+//!          allocator/deallocator paths (while `algo::rev_in_place` performs
+//!          zero heap allocations/deallocations).
 //!
 //! Negative control `--cfg` flags (must be rejected by verifier/harness):
 //!   --cfg neg_alloc_in_rev  (allocates+drops an extra Box<Node> in algo::rev_in_place)

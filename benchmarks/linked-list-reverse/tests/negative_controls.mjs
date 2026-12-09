@@ -5,8 +5,11 @@
  * Proves that our verification harness ACTUALLY REJECTS:
  *   1. Extra allocation+free performed inside the reversal kernel
  *   2. Node copying (allocating fresh nodes instead of reusing existing ones)
- *   3. No-op `bench_build_destroy` / `bench_e2e` exports returning 0
- *   4. Attempting `--bench` without invariant verification
+ *   3. Matched WAT/Wasm Cons-replacement attack (free+realloc first Cons at same
+ *      free-list address while preserving old Nil so total rev allocs/frees == 1/1)
+ *   4. Mismatched `--wasm` / `--pre-racket-wat` pairing (certifying wrong binary)
+ *   5. No-op `bench_build_destroy` / `bench_e2e` exports returning 0
+ *   6. Attempting `--bench` without invariant verification
  *
  * Usage:
  *   node benchmarks/linked-list-reverse/tests/negative_controls.mjs \
@@ -53,6 +56,66 @@ function hasTool(cmd) {
   return res.status === 0;
 }
 
+/**
+ * Construct Sol's matched WAT/Wasm Cons-replacement attack:
+ *   - For empty list (tag == 0): calls original $rev_in_place_orig (1 Nil alloc, 1 Nil free).
+ *   - For nonempty list (tag == 1): frees the first Cons cell, immediately reallocates it
+ *     at the exact same free-list address, restores its payload, keeps the old terminal Nil,
+ *     and reverses in place with 0 further alloc/free.
+ *   Result: exact same reversed values, exact same physical Cons pointers, total revAllocs=1,
+ *   total revFrees=1, totalAllocs=n+2, totalFrees=n+2 — MUST be rejected by pointer-level
+ *   terminal Nil verification!
+ */
+function buildConsReplaceAttackWat(baseWat) {
+  const renamed = baseWat.replace(/\(func\s+\$rev_in_place\b/, "(func $rev_in_place_orig");
+  if (renamed === baseWat) {
+    throw new Error("Failed to locate $rev_in_place in PreRacket WAT");
+  }
+  const attackFunc = `
+  (func $rev_in_place (param $xs i32) (result i32)
+    (local $h i32)
+    (local $t i32)
+    (local $p i32)
+    (local $cur i32)
+    (local $old_nil i32)
+    (local $acc i32)
+    (local $next i32)
+    (if (result i32) (i32.eqz (i32.load (local.get $xs)))
+      (then
+        (call $rev_in_place_orig (local.get $xs)))
+      (else
+        ;; Replace first Cons node at the exact same free-list address (1 free + 1 alloc of data node)
+        (local.set $h (i32.load offset=4 (local.get $xs)))
+        (local.set $t (i32.load offset=8 (local.get $xs)))
+        (call $free-12 (local.get $xs))
+        (local.set $p (call $alloc-12))
+        (i32.store offset=0 (local.get $p) (i32.const 1))
+        (i32.store offset=4 (local.get $p) (local.get $h))
+        (i32.store offset=8 (local.get $p) (local.get $t))
+        ;; Find existing terminal Nil sentinel so we keep it with 0 additional allocs/frees
+        (local.set $cur (local.get $p))
+        (block $found_nil
+          (loop $find_nil
+            (br_if $found_nil (i32.eqz (i32.load (local.get $cur))))
+            (local.set $cur (i32.load offset=8 (local.get $cur)))
+            (br $find_nil)))
+        (local.set $old_nil (local.get $cur))
+        ;; Reverse in place reusing old_nil as terminal sentinel
+        (local.set $cur (local.get $p))
+        (local.set $acc (local.get $old_nil))
+        (block $done_rev
+          (loop $rev_loop
+            (br_if $done_rev (i32.eq (local.get $cur) (local.get $old_nil)))
+            (local.set $next (i32.load offset=8 (local.get $cur)))
+            (i32.store offset=8 (local.get $cur) (local.get $acc))
+            (local.set $acc (local.get $cur))
+            (local.set $cur (local.get $next))
+            (br $rev_loop)))
+        (local.get $acc))))`;
+  const lastParen = renamed.lastIndexOf(")");
+  return `${renamed.slice(0, lastParen)}\n${attackFunc}\n)\n`;
+}
+
 function main() {
   const { preRacketWat } = parseArgs(process.argv);
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-arena-neg-"));
@@ -77,7 +140,26 @@ function main() {
       "total allocs during rev"
     );
 
-    // 2. PreRacket WAT negative control: no-op bench_build_destroy returning 0
+    // 2. PreRacket negative control: mismatched --wasm / --pre-racket-wat pairing
+    runHarnessExpectFail(
+      "PreRacket mismatched --wasm and --pre-racket-wat pairing",
+      ["--name", "neg-pr-mismatch", "--wasm", negAllocWasmPath, "--pre-racket-wat", preRacketWat, "--fixtures", FIXTURES],
+      "byte mismatch"
+    );
+
+    // 3. PreRacket matched WAT/Wasm negative control: Cons free+realloc at same address keeping old Nil
+    const consReplaceWat = buildConsReplaceAttackWat(baseWat);
+    const consReplaceWatPath = path.join(tmpDir, "pr_neg_cons_replace.wat");
+    const consReplaceWasmPath = path.join(tmpDir, "pr_neg_cons_replace.wasm");
+    fs.writeFileSync(consReplaceWatPath, consReplaceWat, "utf8");
+    execFileSync("wat2wasm", [consReplaceWatPath, "-o", consReplaceWasmPath]);
+    runHarnessExpectFail(
+      "PreRacket matched WAT/Wasm Cons-replacement attack (same free-list addr, old Nil kept)",
+      ["--name", "neg-pr-cons-replace", "--wasm", consReplaceWasmPath, "--pre-racket-wat", consReplaceWatPath, "--fixtures", FIXTURES],
+      "terminal Nil ptr"
+    );
+
+    // 4. PreRacket WAT negative control: no-op bench_build_destroy returning 0
     const negNoopWat = baseWat.replace(
       /\(func\s+\$bench_build_destroy\b[\s\S]*?\(call \$bench_build_destroy_loop\)\)/,
       "(func $bench_build_destroy (param $v0 i32) (param $v1 i32) (param $v2 i32) (result i32) (i32.const 0))"
@@ -95,7 +177,7 @@ function main() {
       "bench_build_destroy"
     );
 
-    // 3. PreRacket negative control: --bench without invariant verification must fail
+    // 5. PreRacket negative control: --bench without invariant verification must fail
     const baseWasmPath = path.join(tmpDir, "pr_base.wasm");
     execFileSync("wat2wasm", [preRacketWat, "-o", baseWasmPath]);
     runHarnessExpectFail(
@@ -104,7 +186,7 @@ function main() {
       "invariant verification missing"
     );
 
-    // 4. C wasm32 negative controls (when clang + wasm-ld available)
+    // 6. C wasm32 negative controls (when clang + wasm-ld available)
     if (hasTool("clang") && hasTool("wasm-ld")) {
       const cCommonFlags = [
         "--target=wasm32",
@@ -136,7 +218,7 @@ function main() {
       console.log("SKIPPED: C wasm32 negative controls (clang/wasm-ld not installed)");
     }
 
-    // 5. Safe Rust wasm32 negative controls (when rustc + wasm32 std available)
+    // 7. Safe Rust wasm32 negative controls (when rustc + wasm32 std available)
     if (hasTool("rustc")) {
       const probeRs = path.join(tmpDir, "probe.rs");
       const probeWasm = path.join(tmpDir, "probe.wasm");

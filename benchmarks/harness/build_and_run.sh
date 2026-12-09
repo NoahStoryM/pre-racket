@@ -9,6 +9,7 @@
 #   - Verification and resource invariants ALWAYS run before timing.
 #   - Missing tools or missing wasm32 targets are reported as BLOCKED.
 #   - Source compilation/link errors when a tool+target IS installed FAIL (non-zero exit).
+#   - PreRacket optional Binaryen post-opt row is explicitly SKIPPED (no WAT anchor fallback).
 #   - Native C sanity checks (if enabled) are strictly separated from Wasm results.
 
 set -euo pipefail
@@ -80,7 +81,9 @@ node "$HARNESS" \
   --json-out "$BUILD_DIR/pre-racket-opt-on.json" \
   $BENCH_FLAG
 
-BUILT_WASMS=("pre-racket-opt-on:$BUILD_DIR/pre-racket-opt-on.wasm:$BUILD_DIR/pre-racket-opt-on.wat")
+# Optional Binaryen post-opt list: only targets with self-contained verify_invariants exports.
+# PreRacket post-opt is explicitly skipped (no fallback to pre-opt WAT).
+BUILT_WASMS=()
 
 echo ""
 echo "=== 4. C (wasm32-unknown-unknown) ==="
@@ -107,7 +110,7 @@ else
       --fixtures "$FIXTURES" \
       --json-out "$BUILD_DIR/c.json" \
       $BENCH_FLAG
-    BUILT_WASMS+=("c-wasm32:$BUILD_DIR/c.wasm:")
+    BUILT_WASMS+=("c-wasm32:$BUILD_DIR/c.wasm")
   fi
 fi
 
@@ -116,9 +119,9 @@ echo "=== 5. Zig (wasm32-freestanding) ==="
 if ! command -v zig >/dev/null 2>&1; then
   echo "BLOCKED: zig not installed (cannot build Zig wasm32 target)."
 else
-  # Zig bundles wasm32-freestanding; any failure compiling main.zig is a real FAIL!
+  # Zig bundles wasm32-freestanding; -fstrip strips DWARF for Binaryen compatibility.
   zig build-exe "$WORKLOAD_DIR/main.zig" \
-    -target wasm32-freestanding -O ReleaseFast -fno-entry -rdynamic \
+    -target wasm32-freestanding -O ReleaseFast -fno-entry -rdynamic -fstrip \
     -femit-bin="$BUILD_DIR/zig.wasm"
   node "$HARNESS" \
     --name zig-wasm32 \
@@ -126,7 +129,7 @@ else
     --fixtures "$FIXTURES" \
     --json-out "$BUILD_DIR/zig.json" \
     $BENCH_FLAG
-  BUILT_WASMS+=("zig-wasm32:$BUILD_DIR/zig.wasm:")
+  BUILT_WASMS+=("zig-wasm32:$BUILD_DIR/zig.wasm")
 fi
 
 echo ""
@@ -149,7 +152,7 @@ else
       --fixtures "$FIXTURES" \
       --json-out "$BUILD_DIR/rust.json" \
       $BENCH_FLAG
-    BUILT_WASMS+=("rust-wasm32:$BUILD_DIR/rust.wasm:")
+    BUILT_WASMS+=("rust-wasm32:$BUILD_DIR/rust.wasm")
   fi
 fi
 
@@ -159,41 +162,20 @@ node "$NEG_CONTROLS" --pre-racket-wat "$BUILD_DIR/pre-racket-opt-on.wat"
 
 echo ""
 echo "=== 8. Binaryen Common Post-Optimization Track (wasm-opt -O3) ==="
+echo "SKIPPED: pre-racket-opt-on+wasm-opt (post-opt Wasm lacks WAT function-name anchors required for exact-binary isolated invariant verification; default opt-off/opt-on tracks remain verified and timed)."
 if ! command -v wasm-opt >/dev/null 2>&1; then
   echo "SKIPPED: wasm-opt not installed."
 else
   for entry in "${BUILT_WASMS[@]}"; do
-    IFS=':' read -r label src_wasm src_wat <<< "$entry"
+    IFS=':' read -r label src_wasm <<< "$entry"
     opt_wasm="$BUILD_DIR/${label}.wasm-opt.wasm"
     wasm-opt -O3 "$src_wasm" -o "$opt_wasm"
-    if [ -n "$src_wat" ]; then
-      # PreRacket post-opt: invariants verified on source WAT; verify full outputs & timing on post-opt Wasm
-      # Preserve debug names for invariant check on a separate -g copy so run_wasm.mjs runs full invariants!
-      opt_g_wasm="$BUILD_DIR/${label}.wasm-opt-g.wasm"
-      opt_g_wat="$BUILD_DIR/${label}.wasm-opt-g.wat"
-      wasm-opt -O3 -g "$src_wasm" -o "$opt_g_wasm"
-      wasm2wat "$opt_g_wasm" -o "$opt_g_wat"
-      # Check if debug-named copy retains $rev_in_place/$alloc-12/$free-12; otherwise use source WAT for invariant gate
-      if grep -q '\$rev_in_place' "$opt_g_wat" && grep -q '\$alloc-12' "$opt_g_wat" && grep -q '\$free-12' "$opt_g_wat"; then
-        wat_arg="$opt_g_wat"
-      else
-        wat_arg="$src_wat"
-      fi
-      node "$HARNESS" \
-        --name "${label}+wasm-opt" \
-        --wasm "$opt_wasm" \
-        --pre-racket-wat "$wat_arg" \
-        --fixtures "$FIXTURES" \
-        --json-out "$BUILD_DIR/${label}.wasm-opt.json" \
-        $BENCH_FLAG
-    else
-      node "$HARNESS" \
-        --name "${label}+wasm-opt" \
-        --wasm "$opt_wasm" \
-        --fixtures "$FIXTURES" \
-        --json-out "$BUILD_DIR/${label}.wasm-opt.json" \
-        $BENCH_FLAG
-    fi
+    node "$HARNESS" \
+      --name "${label}+wasm-opt" \
+      --wasm "$opt_wasm" \
+      --fixtures "$FIXTURES" \
+      --json-out "$BUILD_DIR/${label}.wasm-opt.json" \
+      $BENCH_FLAG
   done
 fi
 
