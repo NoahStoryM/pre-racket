@@ -2003,10 +2003,7 @@
                                  (expression-source end-e)))
               (define ec (and eval (lin-constant? eval)))
               (define clen (and (exact-nonnegative-integer? ec) ec))
-              (define eterm (cond
-                              [(exact-integer? ec) ec]
-                              [(match (expression-form end-e) [`(var ,ob) ob] [_ #f]) => rvar]
-                              [else (rvar eb)]))
+              (define eterm (if (exact-integer? ec) ec (rvar eb)))
               (list 'range seq-pat #f eb 1 (lin-const 0) (lin-var eb) clen (lin-var eb) (var-e eb ssrc) 0 eterm ssrc)]
              [else
               ;; (in-range start end) or (in-range start end step)
@@ -2047,17 +2044,19 @@
               (define s-lin (lin-var sb))
               (define e-lin (lin-var eb))
               (define live? (and reachable? (not any-outer-dead?)))
-              ;; Overflow-freedom proof for |step| > 1
+              ;; Overflow-freedom proof for |step| > 1 (vacuously satisfied when range is statically empty)
               (when (and live? (> step-k 1))
-                (prove-in-probe! (pred-cmp '<= e-lin (lin-const (- S32-MAX (sub1 step-k))))
+                (prove-in-probe! (pred-or (pred-cmp '>= s-lin e-lin)
+                                          (pred-cmp '<= e-lin (lin-const (- S32-MAX (sub1 step-k)))))
                                  (format "in-range: cannot prove step ~a increment is overflow-free (need end <= ~a)"
                                          step-k (- S32-MAX (sub1 step-k)))
                                  ssrc))
               (when (and live? (< step-k -1))
-                (define d (- step-k))
-                (prove-in-probe! (pred-cmp '>= e-lin (lin-const (+ S32-MIN (sub1 d))))
+                (define min-end (- S32-MIN step-k 1))
+                (prove-in-probe! (pred-or (pred-cmp '<= s-lin e-lin)
+                                          (pred-cmp '>= e-lin (lin-const min-end)))
                                  (format "in-range: cannot prove step ~a decrement is overflow-free (need end >= ~a)"
-                                         step-k (+ S32-MIN (sub1 d)))
+                                         step-k min-end)
                                  ssrc))
               (define sc (and sval (lin-constant? sval)))
               (define ec (and eval (lin-constant? eval)))
@@ -2108,14 +2107,8 @@
                                       (if (> sc ec) (+ 1 (quotient (- sc 1 ec) (- step-k))) 0))])
                          (values cnt (lin-const cnt) (and (<= cnt S32-MAX) (const-e cnt ssrc))))
                        (values #f #f #f))]))
-              (define sterm (cond
-                              [(exact-integer? sc) sc]
-                              [(match (expression-form start-e) [`(var ,ob) ob] [_ #f]) => rvar]
-                              [else (rvar sb)]))
-              (define eterm (cond
-                              [(exact-integer? ec) ec]
-                              [(match (expression-form end-e) [`(var ,ob) ob] [_ #f]) => rvar]
-                              [else (rvar eb)]))
+              (define sterm (if (exact-integer? sc) sc (rvar sb)))
+              (define eterm (if (exact-integer? ec) ec (rvar eb)))
               (list 'range seq-pat sb eb step-k s-lin e-lin clen dlen rlen sterm eterm ssrc)])]
           [(seq-in-vector vec-e start-e stop-e ssrc)
            (define-values (vb vty _vval vdead?)
@@ -2296,8 +2289,7 @@
                          (ann-e (var-e idx-b ssrc) ety ssrc)
                          (call-e 'i32+ (list (var-e idx-b ssrc) (const-e step-k ssrc)) ssrc))]
                 [(and (eq? dir 'fold) (< step-k 0))
-                 (define d (- step-k))
-                 (define lo-term (if (= d 1) end-term `(- ,end-term ,(sub1 d))))
+                 (define lo-term (if (= step-k -1) end-term `(+ ,end-term ,(add1 step-k))))
                  (define ity `(Refine k (and (<= ,(refine-self) ,start-term)
                                              (or (>= ,(refine-self) ,lo-term) (= ,(refine-self) ,start-term)))))
                  (define ety `(Refine k (and (> ,(refine-self) ,end-term) (<= ,(refine-self) ,start-term))))
@@ -2305,7 +2297,7 @@
                          ity
                          (call-e 's32> (list (var-e idx-b ssrc) end-expr) ssrc)
                          (ann-e (var-e idx-b ssrc) ety ssrc)
-                         (call-e 'i32- (list (var-e idx-b ssrc) (const-e d ssrc)) ssrc))]
+                         (call-e 'i32+ (list (var-e idx-b ssrc) (const-e step-k ssrc)) ssrc))]
                 [(and (eq? dir 'foldr) (= step-k 1))
                  (define ity `(Refine k (and (<= ,(refine-self) ,end-term)
                                              (or (>= ,(refine-self) ,start-term) (= ,(refine-self) ,end-term)))))
@@ -2461,7 +2453,7 @@
                            `(Refine k (and (>= ,(refine-self) ,sterm) (< ,(refine-self) ,eterm)))
                            ssrc)]
                    [else ;; step-k < -1
-                    (ann-e (call-e 'i32- (list (var-e sb ssrc) (call-e 'i32* (list (const-e (- step-k) ssrc) idx-e) ssrc)) ssrc)
+                    (ann-e (call-e 'i32+ (list (var-e sb ssrc) (call-e 'i32* (list (const-e step-k ssrc) idx-e) ssrc)) ssrc)
                            `(Refine k (and (> ,(refine-self) ,eterm) (<= ,(refine-self) ,sterm)))
                            ssrc)])]
                 [(list 'view-whole _ vb _ _ _ _ ssrc)
@@ -2634,12 +2626,22 @@
                              source))
                (wrap-outer-lets nlet)])]))
 
-       (define (contains-outer-let-binder? ty)
-         (define outer-bs (for/seteq ([pr (in-list outer-lets)]) (car pr)))
+       ;; Allowed refinement term references in the loop's result type: only
+       ;; bindings/value-versions already in scope before entering the for/* form.
+       (define allowed-outer-vers
+         (for/fold ([s (for/seteq ([b (in-hash-keys env)]) b)])
+                   ([(b bs) (in-hash pre-state)])
+           (match bs
+             [(bstate-live v _) (set-add (set-add s b) v)]
+             [(bstate-consumed v _) (set-add (set-add s b) v)]
+             [_ (set-add s b)])))
+       (define (has-escaping-refine? ty)
          (let loop ([t (resolve ty)])
            (match t
              [`(Refine ,_ ,pred)
-              (ormap (λ (b) (set-member? outer-bs b)) (refine-pred-bindings pred))]
+              (ormap (λ (b) (not (set-member? allowed-outer-vers b)))
+                     (refine-pred-bindings pred))]
+             [`(Slice ,_ ,a ,_ ,_) (loop a)]
              [`(,_ ,elems ...) (ormap loop elems)]
              [_ #f])))
        (set-box! state-cell pre-state)
@@ -2651,17 +2653,32 @@
                (result-live? final-res)
                (match (check-result-types final-res)
                  [(list (app resolve `(Slice ,_ ,et ,f-out ,e-out)))
-                  (and (refine-type? (walk-norm et))
-                       (contains-outer-let-binder? et)
-                       (cons f-out e-out))]
+                  (and (has-escaping-refine? et) (list et f-out e-out))]
                  [_ #f]))
-          => (λ (fe)
-               ;; Local for-* bound leaked into inferred vector element Refine type; widen to i32.
-               (set-box! state-cell pre-state)
-               (set-box! extra-gamma-cell pre-extra)
-               (elaborate-for-loop expr kind dir acc-clauses len-expr seq-clauses body env source
-                                   (list `(Slice ,(prov-root) i32 ,(car fe) ,(cdr fe)))
-                                   reachable? gamma))]
+          => (λ (info)
+               (match-define (list et f-out e-out) info)
+               (cond
+                 [(and (refine-type? (walk-norm et))
+                       (not (and expected
+                                 (match expected
+                                   [(list (app resolve `(Slice ,_ i32 ,_ ,_))) #t]
+                                   [_ #f]))))
+                  ;; Top-level Refine element type is a subtype of i32: widen to i32 and re-check.
+                  (set-box! state-cell pre-state)
+                  (set-box! extra-gamma-cell pre-extra)
+                  (elaborate-for-loop expr kind dir acc-clauses len-expr seq-clauses body env source
+                                      (list `(Slice ,(prov-root) i32 ,f-out ,e-out))
+                                      reachable? gamma)]
+                 [else
+                  (raise-syntax-error 'pre-racket
+                                      "for/vector: inferred element type cannot reference iteration-local or loop-internal bindings"
+                                      source)]))]
+         [(and (result-live? final-res)
+               (ormap has-escaping-refine? (check-result-types final-res)))
+          (raise-syntax-error 'pre-racket
+                              (format "~a: inferred result type cannot reference iteration-local or loop-internal bindings"
+                                      form-name)
+                              source)]
          [else final-res])]))
 
   (define (split-at-expr? e)
