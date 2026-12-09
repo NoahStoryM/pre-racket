@@ -68,6 +68,7 @@ Re-exports all of `pre-racket/base` together with the Racket host programmatic c
 | Category | Public Forms / Operators | Implementation Basis | Role |
 | :--- | :--- | :--- | :--- |
 | **Programmatic API** | `compile-pre-racket`, `compile-pre-racket-wasm`, `compile-pre-racket-checked` (`main.rkt`); `pre-racket/wasm-ir`, `pre-racket/eval`, `pre-racket/wat` | Racket host entry points (re-exporting `private/` IR, evaluator, and WAT serializer) | Compile syntax forms to WAT text, structured `wasm-module` IR, or `checked-module` (accepts optional `#:tier 'kernel \| 'base \| 'main` and `#:opt?`), inspect IR, and run Path A |
+| **CLI (`raco`)** | `raco pre-racket-examples` (`--check`) | `info.rkt` → `private/examples-wat.rkt` | Compile all `examples/*.rkt` (respecting each file's `#lang` tier) with `#:opt? #t` into `examples/wat/*.wat`, prune stale snapshots, and verify byte-for-byte sync in `--check` mode and `tests/v03-examples.rkt` |
 
 ---
 

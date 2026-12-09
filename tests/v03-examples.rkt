@@ -8,7 +8,8 @@
          racket/system
          rackunit
          "../main.rkt"
-         "../eval.rkt")
+         "../eval.rkt"
+         "../private/examples-wat.rkt")
 
 (define-runtime-path v03-linear-pipeline "../examples/v03-linear-pipeline.rkt")
 (define-runtime-path v03-pattern-and-defines "../examples/v03-pattern-and-defines.rkt")
@@ -185,4 +186,14 @@
     (check-example-path-a-and-c!
      "examples/views-and-borrowing.rkt"
      ex-views-and-borrowing
-     (list (cons "views-demo" (eval-ok '(60 60 50 60 3 77 14)))))))
+     (list (cons "views-demo" (eval-ok '(60 60 50 60 3 77 14))))))
+
+  (test-case "examples/wat/*.wat snapshots stay in sync with all examples/*.rkt"
+    (define expected-names (list-example-basenames))
+    (define existing-wat-names (list-wat-basenames))
+    (check-true (>= (length expected-names) 14)
+                "expected at least 14 example files in examples/")
+    (check-equal? existing-wat-names expected-names
+                  "examples/wat/*.wat must match examples/*.rkt (no missing or stale .wat files); run `raco pre-racket-examples`")
+    (define-values (ok? issues) (check-examples-wat))
+    (check-true ok? (string-join (append issues '("Run `raco pre-racket-examples` to regenerate.")) "\n"))))
