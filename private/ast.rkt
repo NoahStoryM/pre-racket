@@ -376,6 +376,42 @@
        [_ (raise-syntax-error 'pre-racket
                               "expected (named-let name ([n : Nat] ...) ([x : Type init] ...) : ReturnType body ...+)"
                               source)])]
+    [`(,head ,parts ...) #:when (eq? (syntax-e head) 'set!)
+     (match parts
+       [(list (? identifier? target) rhs)
+        (define binder
+          (hash-ref scope (syntax-e target)
+                    (λ () (raise-syntax-error 'pre-racket
+                                              (format "set! target must be a local lexical variable: ~a" (syntax-e target))
+                                              target))))
+        (when (loop-binding? binder)
+          (raise-syntax-error 'pre-racket
+                              (format "cannot set! named-let loop name ~a" (loop-binding-name binder))
+                              target))
+        (expression `(set! ,binder ,(subexpression rhs)) source)]
+       [_ (raise-syntax-error 'pre-racket "expected (set! id expr)" source)])]
+    [`(,head ,parts ...)
+     #:when (memq (syntax-e head)
+                  '(put! take! swap! box-set! debox! drop-empty-vector!
+                    vector-push! vector-pop! vector-swap! vector-set!))
+     (define op-sym (syntax-e head))
+     (match parts
+       [(cons (? identifier? target) rest-args)
+        (define binder
+          (hash-ref scope (syntax-e target)
+                    (λ () (raise-syntax-error 'pre-racket
+                                              (format "~a: first argument must be a local lexical variable: ~a"
+                                                      op-sym (syntax-e target))
+                                              target))))
+        (when (loop-binding? binder)
+          (raise-syntax-error 'pre-racket
+                              (format "~a: cannot mutate named-let loop name ~a"
+                                      op-sym (loop-binding-name binder))
+                              target))
+        (expression `(bang-op ,op-sym ,binder ,(map subexpression rest-args)) source)]
+       [_ (raise-syntax-error 'pre-racket
+                              (format "~a: first argument must be a local variable identifier" op-sym)
+                              source)])]
     [`(,(? identifier? head) ,args ...)
      #:when (loop-binding? (hash-ref scope (syntax-e head) #f))
      (define lb (hash-ref scope (syntax-e head)))

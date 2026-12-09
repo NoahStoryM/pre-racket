@@ -40,6 +40,14 @@
 ;; Active named-let descriptor for strict tail-position back-edge checking.
 (struct loop-info (binder nat-names param-types-template body-ret-types ret-types-template) #:transparent)
 
+;; Flow-sensitive lexical binder state inside check-types:
+;; - (bstate-live version type): live value version (binding?) with current type
+;; - (bstate-consumed):          consumed linear binder (unreadable, rebindable via set!)
+;; - (bstate-acquired):          temporarily acquired by an in-place ! op while checking remaining args
+(struct bstate-live (version type) #:transparent)
+(struct bstate-consumed (last-ver last-ty) #:transparent)
+(struct bstate-acquired () #:transparent)
+
 (define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
@@ -122,9 +130,9 @@
   (define vector-sizes (make-hasheq))
   (define checked-defs
     (for/list ([def (in-list definitions)])
-      (define-values (inputs def* loop-param-types)
+      (define-values (inputs def* loop-param-types version-owners)
         (check-types def schemes rest-arities operations results dead resolved-matches vector-sizes))
-      (check-linearity def* inputs results resolved-matches loop-param-types)
+      (check-linearity def* inputs results resolved-matches loop-param-types version-owners)
       def*))
   (checked-module checked-defs operations results dead resolved-matches vector-sizes)))
 
@@ -179,6 +187,40 @@
   (define current-tail-loop (make-parameter #f))
   (define current-loop-inaccessible (make-parameter (seteq)))
   (define current-deferred-refines (make-parameter #f))
+  (define current-loop-immutable (make-parameter (seteq)))
+  (define state-cell (box (hasheq)))
+  (define extra-gamma-cell (box '()))
+  (define set-writability-checks '())
+  (define copy-checks '())
+
+  (define (current-gamma gamma)
+    (define extra (unbox extra-gamma-cell))
+    (if (null? extra)
+        gamma
+        (for/fold ([g gamma]) ([p (in-list extra)])
+          (if (memq p g) g (cons p g)))))
+
+  (define (state-ref b) (hash-ref (unbox state-cell) b #f))
+  (define (state-set! b bs) (set-box! state-cell (hash-set (unbox state-cell) b bs)))
+  (define (state-remove! b) (set-box! state-cell (hash-remove (unbox state-cell) b)))
+  (define version-owners (make-hasheq))
+  (define (fresh-version b src)
+    (define v (binding (binding-name b) src))
+    (hash-set! version-owners v (hash-ref version-owners b b))
+    v)
+
+  (define (definitely-linear-type? type [seen '()])
+    (match (walk-norm type)
+      [(or `(Box ,_) `(EBox ,_) `(Slice ,_ ,_ ,_ ,_) (rigid _ 'Type) (rigid _ 'Word)) #t]
+      [`(View ,_) #f]
+      [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy) (? unknown?)) #f]
+      [`(List ,parts ...) (ormap (λ (p) (definitely-linear-type? p seen)) parts)]
+      [`(⊕ ,arms ...) (ormap (λ (a) (definitely-linear-type? a seen)) arms)]
+      [`(,(? nominal-struct-head? head) ,args ...)
+       (and (not (member type seen))
+            (ormap (λ (f) (definitely-linear-type? f (cons type seen)))
+                   (nominal-instantiated-fields head args)))]
+      [_ #f]))
   (define loop-param-types (make-hasheq))
   (define expr-vals (make-hasheq))
   (define bool-facts (make-hasheq))
@@ -359,23 +401,43 @@
     (for/fold ([g gamma]) ([b (in-list binders)] [t (in-list types)])
       (gamma-add-binder g b t)))
 
+  (define (subst-refine-pred-bindings pred subs)
+    (let walk ([p pred])
+      (match p
+        [(refine-var name key) (refine-var name (hash-ref subs key key))]
+        [(cons a d) (cons (walk a) (walk d))]
+        [_ p])))
+
   (define (validate-refine-type! type env source)
     (let loop ([t type])
       (match t
-        [`(Refine ,_ ,pred)
-         (for ([b (in-list (refine-pred-bindings pred))])
-           (when (set-member? (current-frozen) b)
-             (raise-syntax-error 'pre-racket
-                                 (format "cannot access frozen binding inside view: ~a" (binding-name b))
-                                 source))
-           (define bt (resolve (hash-ref env b)))
-           (unless (or (eq? bt 'i32) (refine-type? bt))
-             (raise-syntax-error 'pre-racket
-                                 (format "Refine predicate variable ~a must have type i32 or Refine, got ~s"
-                                         (binding-name b) (type-datum bt))
-                                 source)))]
-        [`(,_ ,elems ...) (for-each loop elems)]
-        [_ (void)])))
+        [`(Refine ,v ,pred)
+         (define subs
+           (for/hasheq ([b (in-list (refine-pred-bindings pred))])
+             (when (set-member? (current-frozen) b)
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot access frozen binding inside view: ~a" (binding-name b))
+                                   source))
+             (define-values (ver raw-bt)
+               (match (state-ref b)
+                 [(bstate-acquired)
+                  (raise-syntax-error 'pre-racket
+                                      (format "cannot access binding ~a while it is acquired by an in-place ! operation"
+                                              (binding-name b))
+                                      source)]
+                 [(bstate-live cur-ver cur-ty) (values cur-ver cur-ty)]
+                 [(bstate-consumed last-ver last-ty) (values last-ver last-ty)]
+                 [#f (values b (hash-ref env b))]))
+             (define bt (resolve raw-bt))
+             (unless (or (eq? bt 'i32) (refine-type? bt))
+               (raise-syntax-error 'pre-racket
+                                   (format "Refine predicate variable ~a must have type i32 or Refine, got ~s"
+                                           (binding-name b) (type-datum bt))
+                                   source))
+             (values b ver)))
+         `(Refine ,v ,(subst-refine-pred-bindings pred subs))]
+        [`(,ctor ,elems ...) `(,ctor ,@(map loop elems))]
+        [_ t])))
 
   (define (walk type)
     (define next (hash-ref links type #f))
@@ -912,6 +974,142 @@
           [_ inputs])
         inputs))
 
+  (define (flatten-and-conjuncts p)
+    (match p
+      [`(and ,ps ...) (append-map flatten-and-conjuncts ps)]
+      [_ (list p)]))
+
+  (define (join-scalar-types a t cur-gamma)
+    (cond
+      [(and (refine-type? a) (refine-type? t))
+       (match-define `(Refine ,v1 ,p1) a)
+       (match-define `(Refine ,_v2 ,p2) t)
+       (cond
+         [(refine-alpha-equal? a t) a]
+         [else
+          (define cs1 (flatten-and-conjuncts p1))
+          (define cs2 (flatten-and-conjuncts p2))
+          (define dummy (binding (gensym 'rjoin) #f))
+          (define g1 (cons (ast-pred->solver-pred p1 #f (lin-var dummy) resolve-nat) cur-gamma))
+          (define g2 (cons (ast-pred->solver-pred p2 #f (lin-var dummy) resolve-nat) cur-gamma))
+          (define keep1
+            (for/list ([c (in-list cs1)]
+                       #:when (or (member c cs2)
+                                  (eq? (refine-prove g2 (ast-pred->solver-pred c #f (lin-var dummy) resolve-nat)) 'proved)))
+              c))
+          (define keep2
+            (for/list ([c (in-list cs2)]
+                       #:when (and (not (member c keep1))
+                                   (eq? (refine-prove g1 (ast-pred->solver-pred c #f (lin-var dummy) resolve-nat)) 'proved)))
+              c))
+          (define common (remove-duplicates (append keep1 keep2)))
+          (cond
+            [(null? common) 'i32]
+            [(= (length common) 1) `(Refine ,v1 ,(car common))]
+            [else `(Refine ,v1 (and ,@common))])])]
+      [else 'i32]))
+
+  ;; Join flow-sensitive post-states across control-flow branches.
+  ;; Each entry in `branch-entries` is (list branch-expr dead? post-state post-extra arm-source).
+  ;; Returns (values joined-state joined-extra join-decls per-branch-moves-hash).
+  (define (join-branch-states! pre-state pre-extra branch-entries source context reachable? gamma)
+    (define live-entries (filter (λ (e) (not (cadr e))) branch-entries))
+    (cond
+      [(null? live-entries)
+       (values pre-state pre-extra '() (hasheq))]
+      [else
+       (define cur-gamma (current-gamma gamma))
+       (define moves-by-expr (make-hasheq))
+       (define join-decls '())
+       (define joined-extra pre-extra)
+       (define joined-state
+         (for/fold ([st (hasheq)]) ([(b pre-bs) (in-hash pre-state)])
+           (define b-states (for/list ([e (in-list live-entries)]) (hash-ref (caddr e) b)))
+           (define all-consumed? (andmap bstate-consumed? b-states))
+           (define all-acquired? (andmap bstate-acquired? b-states))
+           (define all-live? (andmap bstate-live? b-states))
+           (cond
+             [all-consumed?
+              (hash-set st b (car b-states))]
+             [all-acquired?
+              (hash-set st b (bstate-acquired))]
+             [(not all-live?)
+              (cond
+                [(and (equal? context "if") (= (length live-entries) 2))
+                 (define then-st (caddr (car live-entries)))
+                 (define else-st (caddr (cadr live-entries)))
+                 (define then-only
+                   (sort (for/list ([(k _) (in-hash pre-state)]
+                                    #:when (and (bstate-consumed? (hash-ref then-st k))
+                                                (bstate-live? (hash-ref else-st k))))
+                           (binding-name k))
+                         symbol<?))
+                 (define else-only
+                   (sort (for/list ([(k _) (in-hash pre-state)]
+                                    #:when (and (bstate-live? (hash-ref then-st k))
+                                                (bstate-consumed? (hash-ref else-st k))))
+                           (binding-name k))
+                         symbol<?))
+                 (define (fmt xs)
+                   (if (null? xs) "(none)" (string-join (map symbol->string xs) ", ")))
+                 (raise-syntax-error 'pre-racket
+                                     (format "if branches consume different linear bindings; then only: ~a; else only: ~a"
+                                             (fmt then-only) (fmt else-only))
+                                     source)]
+                [else
+                 (raise-syntax-error 'pre-racket
+                                     (format "~a: branches disagree on liveness of ~a (live in one branch, consumed in another)"
+                                             context (binding-name b))
+                                     source)])]
+             [else
+              (define first-v (bstate-live-version (car b-states)))
+              (define same-version? (andmap (λ (bs) (eq? (bstate-live-version bs) first-v)) (cdr b-states)))
+              (define unchanged?
+                (and same-version?
+                     (bstate-live? pre-bs)
+                     (eq? (bstate-live-version pre-bs) first-v)))
+              (cond
+                [unchanged?
+                 (hash-set st b (car b-states))]
+                [else
+                 (define joined-ty
+                   (for/fold ([acc (bstate-live-type (car b-states))])
+                             ([bs (in-list (cdr b-states))])
+                     (define ty (bstate-live-type bs))
+                     (define a (walk-norm acc))
+                     (define t (walk-norm ty))
+                     (cond
+                       [(and (or (eq? a 'i32) (refine-type? a))
+                             (or (eq? t 'i32) (refine-type? t)))
+                        (join-scalar-types a t cur-gamma)]
+                       [else
+                        (unify! acc ty source
+                                (format "~a: incompatible types for ~a across branches" context (binding-name b))
+                                cur-gamma reachable?)
+                        acc])))
+                 (define v-join (fresh-version b source))
+                 (set! join-decls (cons (cons v-join joined-ty) join-decls))
+                 (for ([e (in-list live-entries)] [bs (in-list b-states)])
+                   (define bexpr (car e))
+                   (hash-set! moves-by-expr bexpr
+                              (cons (cons v-join (bstate-live-version bs))
+                                    (hash-ref moves-by-expr bexpr '()))))
+                 (set! joined-extra (gamma-add-binder joined-extra v-join joined-ty))
+                 (hash-set st b (bstate-live v-join joined-ty))])])))
+       (values joined-state joined-extra (reverse join-decls) moves-by-expr)]))
+
+  (define (wrap-branch-moves! branch-expr moves)
+    (unless (null? moves)
+      (define existing (hash-ref rewritten branch-expr #f))
+      (define inner (or existing branch-expr))
+      (hash-set! rewritten branch-expr (expression `(branch-moves ,(reverse moves) ,inner) (expression-source branch-expr)))))
+
+  (define (wrap-with-locals! target-expr join-decls)
+    (unless (null? join-decls)
+      (define existing (hash-ref rewritten target-expr #f))
+      (define inner (or existing target-expr))
+      (hash-set! rewritten target-expr (expression `(with-locals ,join-decls ,inner) (expression-source target-expr)))))
+
   (define (infer-kernel-match expr scrutinee scrutinee-res arms env source expected reachable? gamma)
     (define scrutinee-dead? (result-dead? scrutinee-res))
     (define scrutinee-types (check-result-types scrutinee-res))
@@ -993,8 +1191,10 @@
           (dead-result)]
          [else
           (hash-set! resolved-matches expr resolved-arms)
-          (define merged
-            (for/fold ([branch-expected #f]) ([arm (in-list resolved-arms)])
+          (define pre-state (unbox state-cell))
+          (define pre-extra (unbox extra-gamma-cell))
+          (define-values (merged branch-entries-rev)
+            (for/fold ([branch-expected #f] [entries '()]) ([arm (in-list resolved-arms)])
               (define arm-tag (variant-arm-tag arm))
               (define arm-type (if (eq? arm-tag 'else) sum-type (sum-arm-type sum-type arm-tag)))
               (define binder (car (variant-arm-binders arm)))
@@ -1002,13 +1202,29 @@
               (define branch-gamma (gamma-add-binder gamma binder arm-type))
               (define arm-body (variant-arm-body arm))
               (define target (combine-expected expected (widen-sibling-hint branch-expected)))
+              (set-box! state-cell (hash-set pre-state binder (bstate-live binder arm-type)))
+              (set-box! extra-gamma-cell pre-extra)
               (define actual-res (infer arm-body branch-env target reachable? branch-gamma))
+              (define post-arm-state (hash-remove (unbox state-cell) binder))
+              (define post-arm-extra (unbox extra-gamma-cell))
               (define actual-live
                 (if (result-dead? actual-res)
                     'dead
-                    (coerce-expected-results! expected (check-result-types actual-res) arm-body branch-gamma reachable?
+                    (coerce-expected-results! expected (check-result-types actual-res) arm-body
+                                              (current-gamma branch-gamma) reachable?
                                               (variant-arm-source arm) "match branch result")))
-              (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match branch result")))
+              (define next-merged
+                (merge-branch-types branch-expected actual-live (variant-arm-source arm) "match branch result"))
+              (values next-merged
+                      (cons (list arm-body (result-dead? actual-res) post-arm-state post-arm-extra (variant-arm-source arm))
+                            entries))))
+          (define-values (joined-state joined-extra join-decls moves-by-expr)
+            (join-branch-states! pre-state pre-extra (reverse branch-entries-rev) source "match" reachable? gamma))
+          (set-box! state-cell joined-state)
+          (set-box! extra-gamma-cell joined-extra)
+          (for ([(bexpr moves) (in-hash moves-by-expr)])
+            (wrap-branch-moves! bexpr moves))
+          (wrap-with-locals! expr join-decls)
           (if (or (not merged) (eq? merged 'dead))
               (dead-result)
               (live-result merged))])]
@@ -1122,11 +1338,15 @@
          `(named-let ,lb* ,nat-names ,(reverse params-rev) ,ptypes* ,inits* ,rtype* ,(clone-expr b subst1))]
         [`(loop-call ,lb ,args)
          `(loop-call ,(hash-ref subst lb lb) ,(map (λ (a) (clone-expr a subst)) args))]
+        [`(set! ,b ,rhs)
+         `(set! ,(hash-ref subst b b) ,(clone-expr rhs subst))]
+        [`(bang-op ,op ,b ,args)
+         `(bang-op ,op ,(hash-ref subst b b) ,(map (λ (a) (clone-expr a subst)) args))]
         [`(match ,s ,arms) `(match ,(clone-expr s subst) ,(clone-arms arms))]
         [`(match+ ,s ,arms) `(match+ ,(clone-expr s subst) ,(clone-arms arms))]))
     (expression form* src))
 
-  (define (compile-base-match expr scrutinee scrutinee-res arms env source expected reachable? gamma)
+  (define (compile-base-match expr scrutinee scrutinee-res arms env source expected reachable? gamma pre-scrut-state pre-scrut-extra)
     (define scrutinee-types (check-result-types scrutinee-res))
     (cond
       [(not (result-has-shape? scrutinee-res))
@@ -1590,6 +1810,8 @@
           (rewrite-dead-match! expr scrutinee source expected)]
          [else
           (define full-expr (if existing-var tree (wrap-bind scr-var scrutinee tree source)))
+          (set-box! state-cell pre-scrut-state)
+          (set-box! extra-gamma-cell pre-scrut-extra)
           (hash-set! rewritten expr full-expr)
           (infer full-expr env expected reachable? gamma)])]))
 
@@ -1599,7 +1821,8 @@
       [(or `(call vector-split-at ,_) `(inst-call vector-split-at ,_ ,_)) #t]
       [_ #f]))
 
-  (define (infer expr env [expected #f] [reachable? #t] [gamma '()])
+  (define (infer expr env [expected #f] [reachable? #t] [gamma-in '()])
+    (define gamma (current-gamma gamma-in))
     (match-define (expression form source) expr)
     (hash-remove! expr-vals expr)
     (hash-remove! bool-facts expr)
@@ -1632,13 +1855,30 @@
                                (format "cannot capture outer owned linear binding ~a inside named-let; pass it as an explicit loop state variable"
                                        (binding-name binder))
                                source))
-         (define bt (hash-ref env binder))
+         (define bs (state-ref binder))
+         (define-values (ver bt)
+           (match bs
+             [(bstate-acquired)
+              (raise-syntax-error 'pre-racket
+                                  (format "cannot access binding ~a while it is acquired by an in-place ! operation"
+                                          (binding-name binder))
+                                  source)]
+             [(bstate-consumed last-ver last-ty)
+              (values last-ver last-ty)]
+             [(bstate-live v ty)
+              (values v ty)]
+             [#f
+              (values binder (hash-ref env binder))]))
+         (unless (eq? ver binder)
+           (hash-set! rewritten expr (expression `(var ,ver) source)))
          (define rbt (walk-norm bt))
          (when (or (eq? rbt 'i32) (refine-type? rbt))
-           (hash-set! expr-vals expr (lin-var binder)))
-         (define bf (hash-ref binder-bool-facts binder 'none))
+           (hash-set! expr-vals expr (lin-var ver)))
+         (define bf (hash-ref binder-bool-facts ver 'none))
          (unless (eq? bf 'none)
            (hash-set! bool-facts expr bf))
+         (when (and reachable? bs (bstate-live? bs) (definitely-linear-type? bt))
+           (state-set! binder (bstate-consumed ver bt)))
          (live-result (list bt))]
         [`(call box-ref ,args)
          (types->check-result (infer-box-ref expr args env source expected reachable? '() gamma))]
@@ -2044,8 +2284,7 @@
                                             tag (length target-types))
                                     source))])]
         [`(ann ,value ,type)
-         (define annotated (substitute-type type (current-rigid-types)))
-         (validate-refine-type! annotated env source)
+         (define annotated (validate-refine-type! (substitute-type type (current-rigid-types)) env source))
          (define want-types (unpack-channel-type annotated))
          (define got-res (parameterize ([current-tail-loop #f]) (infer value env want-types reachable? gamma)))
          (unless (result-dead? got-res)
@@ -2055,17 +2294,69 @@
          (define val-bf (hash-ref bool-facts value 'none))
          (unless (eq? val-bf 'none) (hash-set! bool-facts expr val-bf))
          (check-result (result-dead? got-res) want-types)]
+        [`(set! ,binder ,rhs)
+         (when (set-member? (current-frozen) binder)
+           (raise-syntax-error 'pre-racket
+                               (format "cannot mutate frozen binding inside view: ~a" (binding-name binder))
+                               source))
+         (when (set-member? (current-loop-immutable) binder)
+           (raise-syntax-error 'pre-racket
+                               (format "cannot mutate outer binding ~a across a named-let boundary; pass it as an explicit loop state variable"
+                                       (binding-name binder))
+                               source))
+         (define rhs-res (infer-single-result rhs "set! rhs" #f reachable? gamma))
+         (cond
+           [(result-dead? rhs-res)
+            (hash-set! rewritten expr (expression `(set-version! #f #f ,rhs) source))
+            (dead-result)]
+           [else
+            (define rhs-ty (car (check-result-types rhs-res)))
+            (match (state-ref binder)
+              [(bstate-acquired)
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot mutate binding ~a while it is acquired by an in-place ! operation"
+                                           (binding-name binder))
+                                   source)]
+              [(bstate-consumed _ _) (void)]
+              [(bstate-live _ old-ty)
+               (define rt (resolve old-ty))
+               (cond
+                 [(copyable-type? rt) (void)]
+                 [(or (definitely-linear-type? rt) (contains-view? rt))
+                  (raise-syntax-error 'pre-racket
+                                      (format "cannot overwrite live non-Copy binding ~a via set!; only Copy or consumed bindings may be assigned"
+                                              (binding-name binder))
+                                      source)]
+                 [else
+                  (set! set-writability-checks
+                        (cons (list expr binder old-ty source reachable?) set-writability-checks))])]
+              [#f
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot set! out-of-scope binding: ~a" (binding-name binder))
+                                   source)])
+            (define new-ver (fresh-version binder source))
+            (state-set! binder (bstate-live new-ver rhs-ty))
+            (define rv (hash-ref expr-vals rhs #f))
+            (define bf (hash-ref bool-facts rhs 'none))
+            (unless (eq? bf 'none) (hash-set! binder-bool-facts new-ver bf))
+            (define extra0 (unbox extra-gamma-cell))
+            (define extra1 (gamma-add-binder extra0 new-ver rhs-ty))
+            (define extra2 (if rv (cons (pred-eq (lin-var new-ver) rv) extra1) extra1))
+            (set-box! extra-gamma-cell extra2)
+            (hash-set! rewritten expr (expression `(set-version! ,new-ver ,rhs-ty ,rhs) source))
+            (live-result (list void-type))])]
+        [`(bang-op ,op ,binder ,args)
+         (infer-bang-op expr op binder args env source expected reachable? gamma)]
         [`(named-let ,lb ,nat-names ,param-binders ,raw-param-types ,inits ,raw-ret-type ,body)
          (define outer-rigid (current-rigid-types))
          (define template-subs
            (for/fold ([s outer-rigid]) ([n (in-list nat-names)])
              (hash-set s n (lin-var n))))
-         (define param-types-template (map (λ (t) (substitute-type t template-subs)) raw-param-types))
-         (define ret-types-template (unpack-channel-type (substitute-type raw-ret-type template-subs)))
-         (for ([pt (in-list param-types-template)])
-           (validate-refine-type! pt env source))
-         (for ([rt (in-list ret-types-template)])
-           (validate-refine-type! rt env source))
+         (define param-types-template
+           (map (λ (t) (validate-refine-type! (substitute-type t template-subs) env source)) raw-param-types))
+         (define ret-types-template
+           (map (λ (t) (validate-refine-type! t env source))
+                (unpack-channel-type (substitute-type raw-ret-type template-subs))))
          ;; Entry check: instantiate fresh Nat unknowns and check inits left-to-right in outer env.
          (define init-nat-pairs
            (for/list ([n (in-list nat-names)])
@@ -2099,14 +2390,25 @@
          (define body-param-types (map (λ (t) (substitute-type t body-rigid-subs)) param-types-template))
          (define body-ret-types (map (λ (t) (substitute-type t body-rigid-subs)) ret-types-template))
          (hash-set! loop-param-types expr body-param-types)
+         (define pre-body-state (unbox state-cell))
+         (define pre-body-extra (unbox extra-gamma-cell))
          (define next-inaccessible
-           (for/fold ([inacc (current-loop-inaccessible)]) ([(b ty) (in-hash env)])
-             (if (unrestricted-type? (resolve ty)) inacc (set-add inacc b))))
+           (for/fold ([inacc (current-loop-inaccessible)]) ([(b bs) (in-hash pre-body-state)])
+             (match bs
+               [(bstate-live _ ty)
+                (if (unrestricted-type? (resolve ty)) inacc (set-add inacc b))]
+               [_ (set-add inacc b)])))
+         (define next-immutable
+           (for/fold ([imm (current-loop-immutable)]) ([b (in-hash-keys pre-body-state)])
+             (set-add imm b)))
          (define body-env
            (for/fold ([e env]) ([p (in-list param-binders)] [pt (in-list body-param-types)])
              (hash-set e p pt)))
+         (define body-state
+           (for/fold ([st pre-body-state]) ([p (in-list param-binders)] [pt (in-list body-param-types)])
+             (hash-set st p (bstate-live p pt))))
          (define nat-gamma
-           (for/fold ([g gamma]) ([n (in-list nat-names)])
+           (for/fold ([g (current-gamma gamma)]) ([n (in-list nat-names)])
              (cons (pred-cmp '>= (lin-var (rigid n 'Nat)) (lin-const 0)) g)))
          (define body-gamma (gamma-add-binders nat-gamma param-binders body-param-types))
          (define info (loop-info lb nat-names param-types-template body-ret-types ret-types-template))
@@ -2114,13 +2416,19 @@
          (define body-rigid-types
            (for/fold ([s outer-rigid]) ([n (in-list nat-names)])
              (hash-set s n (hash-ref body-rigid-subs n))))
+         (set-box! state-cell body-state)
+         (set-box! extra-gamma-cell '())
          (define body-res
            (parameterize ([current-tail-loop info]
                           [current-loop-inaccessible next-inaccessible]
+                          [current-loop-immutable next-immutable]
                           [current-rigid-types body-rigid-types])
              (infer body body-env body-ret-types body-reachable? body-gamma)))
+         (define post-body-gamma (current-gamma body-gamma))
+         (set-box! state-cell pre-body-state)
+         (set-box! extra-gamma-cell pre-body-extra)
          (unless (result-dead? body-res)
-           (check-subtype-results! body-ret-types (check-result-types body-res) body body-gamma body-reachable?
+           (check-subtype-results! body-ret-types (check-result-types body-res) body post-body-gamma body-reachable?
                                    (expression-source body) (format "named-let ~a body" (loop-binding-name lb))))
          (if (or any-init-dead? (result-dead? body-res))
              (dead-result)
@@ -2185,24 +2493,75 @@
                                    source))))
          (dead-result)]
         [`(view ,frozen-pairs ,body)
-         (define-values (body-env next-frozen)
-           (for/fold ([e env] [f (current-frozen)]) ([pair (in-list frozen-pairs)])
+         (define pre-view-state (unbox state-cell))
+         (define-values (body-env body-state next-frozen rewritten-pairs)
+           (for/fold ([e env] [st pre-view-state] [f (current-frozen)] [rp '()])
+                     ([pair (in-list frozen-pairs)])
              (match-define (cons inner outer) pair)
              (when (set-member? f outer)
                (raise-syntax-error 'pre-racket
                                    (format "cannot access frozen binding inside view: ~a" (binding-name outer))
                                    (binding-source outer)))
-             (define outer-ty (resolve (hash-ref env outer)))
-             (values (hash-set (hash-remove e outer) inner (view-project outer-ty))
-                     (set-add f outer))))
+             (define-values (outer-ver outer-ty-raw)
+               (match (hash-ref pre-view-state outer #f)
+                 [(bstate-acquired)
+                  (raise-syntax-error 'pre-racket
+                                      (format "cannot view binding ~a while it is acquired by an in-place ! operation"
+                                              (binding-name outer))
+                                      (binding-source outer))]
+                 [(bstate-consumed _ _)
+                  (raise-syntax-error 'pre-racket
+                                      (format "linear binding already consumed: ~a" (binding-name outer))
+                                      (binding-source outer))]
+                 [(bstate-live v ty) (values v ty)]
+                 [#f (values outer (hash-ref env outer))]))
+             (define outer-ty (resolve outer-ty-raw))
+             (define proj-ty (view-project outer-ty))
+             (values (hash-set (hash-remove e outer) inner proj-ty)
+                     (hash-set (hash-remove st outer) inner (bstate-live inner proj-ty))
+                     (set-add f outer)
+                     (cons (cons inner outer-ver) rp))))
+         (define frozen-pairs* (reverse rewritten-pairs))
+         (when (ormap (λ (p1 p2) (not (eq? (cdr p1) (cdr p2)))) frozen-pairs frozen-pairs*)
+           (hash-set! rewritten expr (expression `(view ,frozen-pairs* ,body) source)))
+         (set-box! state-cell body-state)
          (define body-res
            (parameterize ([current-frozen next-frozen] [current-tail-loop #f])
              (infer body body-env expected reachable? gamma)))
+         (define post-view-state (unbox state-cell))
+         ;; Restore frozen outer entries and drop inner view binders, keeping legal outer updates.
+         (define restored-state
+           (let* ([st1 (for/fold ([st post-view-state]) ([pair (in-list frozen-pairs)])
+                         (hash-remove st (car pair)))]
+                  [st2 (for/fold ([st st1]) ([pair (in-list frozen-pairs)])
+                         (define outer (cdr pair))
+                         (if (hash-has-key? pre-view-state outer)
+                             (hash-set st outer (hash-ref pre-view-state outer))
+                             st))])
+             st2))
+         (set-box! state-cell restored-state)
          (cond
            [(result-dead? body-res) (dead-result)]
            [else
             (define body-types (check-result-types body-res))
-            (set! view-exits (cons (list expr body-types source reachable?) view-exits))
+            ;; Scan both result types and any outer binder mutated inside view for escaping Views.
+            (define mutated-outer-types
+              (for/list ([(b pre-bs) (in-hash pre-view-state)]
+                         #:unless (set-member? next-frozen b)
+                         #:when (let ([post-bs (hash-ref post-view-state b #f)])
+                                  (and (bstate-live? post-bs)
+                                       (or (not (bstate-live? pre-bs))
+                                           (not (eq? (bstate-live-version pre-bs)
+                                                     (bstate-live-version post-bs)))))))
+                (define post-ty (bstate-live-type (hash-ref post-view-state b)))
+                (define rt (resolve post-ty))
+                (when (contains-view? rt)
+                  (raise-syntax-error 'pre-racket
+                                      (format "view: cannot escape View through set! on outer binding ~a, got ~s"
+                                              (binding-name b) (type-datum rt))
+                                      source))
+                post-ty))
+            (set! view-exits (cons (list expr (append body-types mutated-outer-types) source reachable?) view-exits))
             (for ([t (in-list body-types)])
               (define rt (resolve t))
               (when (contains-view? rt)
@@ -2217,24 +2576,49 @@
          (define branch-reachable? (and reachable? (result-live? cond-res)))
          (define test-fact (hash-ref bool-facts test 'none))
          (define has-test-fact? (not (eq? test-fact 'none)))
+         (define post-cond-state (unbox state-cell))
+         (define post-cond-extra (unbox extra-gamma-cell))
          (define yes-gamma (if has-test-fact? (cons test-fact gamma) gamma))
          (define no-gamma (if has-test-fact? (cons (pred-not test-fact) gamma) gamma))
+         (set-box! state-cell post-cond-state)
+         (set-box! extra-gamma-cell post-cond-extra)
          (define yes-res (infer yes env expected branch-reachable? yes-gamma))
+         (define yes-post-state (unbox state-cell))
+         (define yes-post-extra (unbox extra-gamma-cell))
          (define yes-live
            (if (result-dead? yes-res)
                'dead
-               (coerce-expected-results! expected (check-result-types yes-res) yes yes-gamma branch-reachable?
+               (coerce-expected-results! expected (check-result-types yes-res) yes
+                                         (current-gamma yes-gamma) branch-reachable?
                                          (expression-source yes) "if branch result")))
          (define no-hint (combine-expected expected (widen-sibling-hint yes-live)))
+         (set-box! state-cell post-cond-state)
+         (set-box! extra-gamma-cell post-cond-extra)
          (define no-res (infer no env no-hint branch-reachable? no-gamma))
+         (define no-post-state (unbox state-cell))
+         (define no-post-extra (unbox extra-gamma-cell))
          (define no-live
            (if (result-dead? no-res)
                'dead
-               (coerce-expected-results! expected (check-result-types no-res) no no-gamma branch-reachable?
+               (coerce-expected-results! expected (check-result-types no-res) no
+                                         (current-gamma no-gamma) branch-reachable?
                                          (expression-source no) "if branch result")))
          (cond
-           [(result-dead? cond-res) (dead-result)]
+           [(result-dead? cond-res)
+            (set-box! state-cell post-cond-state)
+            (set-box! extra-gamma-cell post-cond-extra)
+            (dead-result)]
            [else
+            (define-values (joined-state joined-extra join-decls moves-by-expr)
+              (join-branch-states! post-cond-state post-cond-extra
+                                   (list (list yes (result-dead? yes-res) yes-post-state yes-post-extra (expression-source yes))
+                                         (list no (result-dead? no-res) no-post-state no-post-extra (expression-source no)))
+                                   source "if" branch-reachable? gamma))
+            (set-box! state-cell joined-state)
+            (set-box! extra-gamma-cell joined-extra)
+            (for ([(bexpr moves) (in-hash moves-by-expr)])
+              (wrap-branch-moves! bexpr moves))
+            (wrap-with-locals! expr join-decls)
             (define merged (merge-branch-types yes-live no-live source "if branch result"))
             (when (and (list? merged) (= (length merged) 1) (eq? (walk-norm (car merged)) 'Boolean) has-test-fact?)
               (define py (hash-ref bool-facts yes 'none))
@@ -2248,12 +2632,16 @@
                 (dead-result)
                 (live-result merged))])]
         [`(match ,scrutinee ,arms)
+         (define pre-scrut-state (unbox state-cell))
+         (define pre-scrut-extra (unbox extra-gamma-cell))
          (define scrutinee-res (parameterize ([current-tail-loop #f]) (infer scrutinee env #f reachable? gamma)))
          (if (or (eq? (current-pre-racket-tier) 'kernel)
                  (or (null? arms) (variant-arm-tag (car arms))))
              (infer-kernel-match expr scrutinee scrutinee-res arms env source expected reachable? gamma)
-             (compile-base-match expr scrutinee scrutinee-res arms env source expected reachable? gamma))]
+             (compile-base-match expr scrutinee scrutinee-res arms env source expected reachable? gamma pre-scrut-state pre-scrut-extra))]
         [`(match+ ,scrutinee ,arms)
+         (define pre-scrut-state (unbox state-cell))
+         (define pre-scrut-extra (unbox extra-gamma-cell))
          (define scrutinee-res (parameterize ([current-tail-loop #f]) (infer scrutinee env #f reachable? gamma)))
          (define scrutinee-types (check-result-types scrutinee-res))
          (cond
@@ -2285,7 +2673,7 @@
               (for/list ([arm (in-list arms)] [tag (in-list active-tags)])
                 (match-define (variant-arm _ pats arm-body arm-src) arm)
                 (variant-arm #f (list (variant-pattern tag (car pats) arm-src)) arm-body arm-src)))
-            (compile-base-match expr scrutinee scrutinee-res wrapped-arms env source expected reachable? gamma)]
+            (compile-base-match expr scrutinee scrutinee-res wrapped-arms env source expected reachable? gamma pre-scrut-state pre-scrut-extra)]
            [else
             (raise-syntax-error 'pre-racket
                                 (format "match+ requires a sum or finite type scrutinee, got ~s"
@@ -2313,7 +2701,14 @@
                         env1))
                   (for/fold ([env env]) ([binder (in-list all-binders)])
                     (hash-set env binder (fresh-unknown!)))))
+            (define pre-dead-st (unbox state-cell))
+            (define pre-dead-ex (unbox extra-gamma-cell))
+            (set-box! state-cell
+                      (for/fold ([st pre-dead-st]) ([b (in-list all-binders)])
+                        (hash-set st b (bstate-live b (hash-ref dead-env b)))))
             (infer body dead-env expected #f gamma)
+            (set-box! state-cell pre-dead-st)
+            (set-box! extra-gamma-cell pre-dead-ex)
             (dead-result)]
            [else
             (define rhs-values (check-result-types rhs-res))
@@ -2337,7 +2732,10 @@
             (define body-env
               (for/fold ([env env]) ([binder (in-list all-binders)] [type (in-list all-types)])
                 (hash-set env binder type)))
-            (define body-gamma0 (gamma-add-binders gamma all-binders all-types))
+            (set-box! state-cell
+                      (for/fold ([st (unbox state-cell)]) ([binder (in-list all-binders)] [type (in-list all-types)])
+                        (hash-set st binder (bstate-live binder type))))
+            (define body-gamma0 (gamma-add-binders (current-gamma gamma) all-binders all-types))
             (define body-gamma
               (if (and (not rest-binder) (= k 1))
                   (let ([b (car bindings)]
@@ -2349,6 +2747,10 @@
                         body-gamma0))
                   body-gamma0))
             (define body-res (infer body body-env expected reachable? body-gamma))
+            (define post-let-gamma (current-gamma body-gamma))
+            (set-box! state-cell
+                      (for/fold ([st (unbox state-cell)]) ([binder (in-list all-binders)])
+                        (hash-remove st binder)))
             (cond
               [(result-dead? body-res)
                (when kappa
@@ -2356,10 +2758,13 @@
                (dead-result)]
               [else
                (define coerced
-                 (coerce-expected-results! expected (check-result-types body-res) body body-gamma reachable?
+                 (coerce-expected-results! expected (check-result-types body-res) body post-let-gamma reachable?
                                            (expression-source body) "let-values body"))
                (when kappa
-                 (check-no-split-escape! kappa entry-seq coerced expected source))
+                 (define outer-live-types
+                   (for/list ([bs (in-hash-values (unbox state-cell))] #:when (bstate-live? bs))
+                     (bstate-live-type bs)))
+                 (check-no-split-escape! kappa entry-seq (append coerced outer-live-types) expected source))
                (define bval (hash-ref expr-vals body #f))
                (when bval (hash-set! expr-vals expr bval))
                (define bbf (hash-ref bool-facts body 'none))
@@ -3089,9 +3494,240 @@
           (define out-handle (if (eq? name 'take) `(EBox ,elem-var) `(Box ,elem-var)))
           (list out-handle resolved-elem)])]))
 
+  (define (infer-bang-op expr op binder args env source expected reachable? gamma)
+    (when (set-member? (current-frozen) binder)
+      (raise-syntax-error 'pre-racket
+                          (format "cannot mutate frozen binding inside view: ~a" (binding-name binder))
+                          source))
+    (when (set-member? (current-loop-immutable) binder)
+      (raise-syntax-error 'pre-racket
+                          (format "cannot mutate outer binding ~a across a named-let boundary; pass it as an explicit loop state variable"
+                                  (binding-name binder))
+                          source))
+    (define-values (old-ver old-ty)
+      (match (state-ref binder)
+        [(bstate-acquired)
+         (raise-syntax-error 'pre-racket
+                             (format "cannot use binding ~a while it is already acquired by an in-place ! operation"
+                                     (binding-name binder))
+                             source)]
+        [(bstate-consumed _ _)
+         (raise-syntax-error 'pre-racket
+                             (format "linear binding already consumed: ~a" (binding-name binder))
+                             source)]
+        [(bstate-live v ty) (values v ty)]
+        [#f
+         (raise-syntax-error 'pre-racket
+                             (format "cannot mutate out-of-scope binding: ~a" (binding-name binder))
+                             source)]))
+    ;; Acquire the owner BEFORE evaluating remaining arguments so the owner
+    ;; cannot be read or mutated during argument evaluation.
+    (state-set! binder (bstate-acquired))
+    (define (infer-single arg context [want #f] [arg-reachable? reachable?])
+      (define res (parameterize ([current-tail-loop #f]) (infer arg env (and want (list want)) arg-reachable? gamma)))
+      (cond
+        [(not (result-has-shape? res)) 'dead]
+        [(= (length (check-result-types res)) 1) (car (check-result-types res))]
+        [else (raise-syntax-error 'pre-racket
+                                  (format "~a: expected 1 value, got ~a" context (length (check-result-types res)))
+                                  (expression-source arg))]))
+    (define elem-var (fresh-unknown!))
+    (define cur-gamma (current-gamma gamma))
+    (case op
+      [(put! swap! box-set!)
+       (define handle-ctor (if (eq? op 'put!) 'EBox 'Box))
+       (unless (= (length args) 1)
+         (raise-syntax-error 'pre-racket (format "~a: expected 2 argument(s), got ~a" op (add1 (length args))) source))
+       (unify! `(,handle-ctor ,elem-var) old-ty source (format "~a argument 1" op) cur-gamma reachable?)
+       (define resolved-elem (resolve elem-var))
+       (when (not (unknown? resolved-elem))
+         (check-stack-payload! op resolved-elem source))
+       (define val-arg (car args))
+       (define val-context (format "~a argument 2" op))
+       (define val-hint (and (not (unknown? resolved-elem)) resolved-elem))
+       (define val-got (infer-single val-arg val-context val-hint reachable?))
+       (define post-gamma (current-gamma gamma))
+       (unless (eq? val-got 'dead)
+         (define re (resolve elem-var))
+         (cond
+           [(not (unknown? re))
+            (check-subtype! re val-got val-arg post-gamma reachable? (expression-source val-arg) val-context)]
+           [else
+            (unify! elem-var val-got (expression-source val-arg) val-context post-gamma reachable?)]))
+       (set! instances (cons (list expr op source elem-var 'Stack reachable?) instances))
+       (when (eq? op 'box-set!)
+         (set! copy-checks (cons (list expr op elem-var source reachable?) copy-checks)))
+       (cond
+         [(dead-expr? val-arg)
+          (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver #f ,old-ty #f (,val-arg)) source))
+          (dead-result)]
+         [else
+          (define new-ver (fresh-version binder source))
+          (define new-ty `(Box ,elem-var))
+          (state-set! binder (bstate-live new-ver new-ty))
+          (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver ,new-ver ,old-ty ,new-ty (,val-arg)) source))
+          (live-result (if (eq? op 'swap!) (list (resolve elem-var)) (list void-type)))])]
+      [(take!)
+       (unless (null? args)
+         (raise-syntax-error 'pre-racket (format "take!: expected 1 argument(s), got ~a" (add1 (length args))) source))
+       (unify! `(Box ,elem-var) old-ty source "take! argument 1" cur-gamma reachable?)
+       (define resolved-elem (resolve elem-var))
+       (when (not (unknown? resolved-elem))
+         (check-stack-payload! 'take! resolved-elem source))
+       (set! instances (cons (list expr 'take! source elem-var 'Stack reachable?) instances))
+       (define new-ver (fresh-version binder source))
+       (define new-ty `(EBox ,elem-var))
+       (state-set! binder (bstate-live new-ver new-ty))
+       (hash-set! rewritten expr (expression `(bang-op take! ,old-ver ,new-ver ,old-ty ,new-ty ()) source))
+       (live-result (list (resolve elem-var)))]
+      [(debox!)
+       (unless (null? args)
+         (raise-syntax-error 'pre-racket (format "debox!: expected 1 argument(s), got ~a" (add1 (length args))) source))
+       (unify! `(EBox ,elem-var) old-ty source "debox! argument 1" cur-gamma reachable?)
+       (set! instances (cons (list expr 'debox! source elem-var 'Debox reachable?) instances))
+       (state-set! binder (bstate-consumed old-ver old-ty))
+       (hash-set! rewritten expr (expression `(bang-op debox! ,old-ver #f ,old-ty #f ()) source))
+       (live-result (list void-type))]
+      [(drop-empty-vector!)
+       (unless (null? args)
+         (raise-syntax-error 'pre-racket (format "drop-empty-vector!: expected 1 argument(s), got ~a" (add1 (length args))) source))
+       (define cap-lin (lin-var (fresh-nat-unknown! cur-gamma reachable?)))
+       (match (walk-norm old-ty)
+         [`(Slice ,p-got ,a-got ,f-got ,e-got)
+          (unify-prov! (prov-root) p-got source
+                       "drop-empty-vector! (cannot free a slice; only Root vectors can be freed)" reachable?)
+          (unify! elem-var a-got source "drop-empty-vector! argument 1" cur-gamma reachable?)
+          (unify-nat! (lin-const 0) f-got source
+                      "drop-empty-vector! (vector must be empty, filled = 0)" cur-gamma reachable?)
+          (unify-nat! cap-lin e-got source "drop-empty-vector! argument 1" cur-gamma reachable?)]
+         [other
+          (raise-syntax-error 'pre-racket
+                              (format "drop-empty-vector! argument 1: expected (Vectorof ~s 0 ~s), got ~s"
+                                      (type-datum (resolve elem-var)) (lin-expr->datum (resolve-nat cap-lin))
+                                      (type-datum (resolve other)))
+                              source)])
+       (set! instances (cons (list expr 'drop-empty-vector! source elem-var 'VectorElem reachable?) instances))
+       (set! vector-caps (cons (list expr 'drop-empty-vector! source elem-var cap-lin reachable?) vector-caps))
+       (state-set! binder (bstate-consumed old-ver old-ty))
+       (hash-set! rewritten expr (expression `(bang-op drop-empty-vector! ,old-ver #f ,old-ty #f ()) source))
+       (live-result (list void-type))]
+      [(vector-push! vector-swap! vector-set!)
+       (unless (= (length args) 2)
+         (raise-syntax-error 'pre-racket (format "~a: expected 3 argument(s), got ~a" op (add1 (length args))) source))
+       (define idx-arg (car args))
+       (define val-arg (cadr args))
+       (define-values (p-actual f-actual e-actual e-next)
+         (match (walk-norm old-ty)
+           [`(Slice ,p-got ,a-got ,f-got ,e-got)
+            (unify! elem-var a-got source (format "~a argument 1" op) cur-gamma reachable?)
+            (define e-got* (resolve-nat e-got))
+            (cond
+              [(eq? op 'vector-push!)
+               (when reachable?
+                 (unless (eq? (refine-prove cur-gamma (pred-cmp '>= e-got* (lin-const 1))) 'proved)
+                   (raise-syntax-error 'pre-racket
+                                       (format "vector-push!: cannot prove remaining capacity (empty >= 1) for ~s"
+                                               (type-datum (resolve old-ty)))
+                                       source)))
+               (define e-dec (lin-sub e-got* (lin-const 1)))
+               (values (resolve-prov p-got) (resolve-nat f-got) e-got* e-dec)]
+              [else
+               (values (resolve-prov p-got) (resolve-nat f-got) e-got* e-got*)])]
+           [other
+            (raise-syntax-error 'pre-racket
+                                (format "~a argument 1: expected a Vectorof or Slice, got ~s"
+                                        op (type-datum (resolve other)))
+                                source)]))
+       (define resolved-elem (resolve elem-var))
+       (when (not (unknown? resolved-elem))
+         (check-vector-payload! op resolved-elem source))
+       (define idx-want
+         (if (eq? op 'vector-push!)
+             `(Refine k (= ,(refine-self) ,(refine-idx f-actual)))
+             `(Refine i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual))))))
+       (define idx-type (infer-single idx-arg (format "~a argument 2" op) idx-want reachable?))
+       (define gamma-after-idx (current-gamma gamma))
+       (unless (eq? idx-type 'dead)
+         (check-subtype! idx-want idx-type idx-arg gamma-after-idx reachable?
+                         (expression-source idx-arg) (format "~a argument 2" op)))
+       (define idx-dead? (dead-expr? idx-arg))
+       (define val-live? (and reachable? (not idx-dead?)))
+       (define val-context (format "~a argument 3" op))
+       (define val-hint (and (not (unknown? (resolve elem-var))) (resolve elem-var)))
+       (define val-got (infer-single val-arg val-context val-hint val-live?))
+       (define gamma-after-val (current-gamma gamma))
+       (unless (eq? val-got 'dead)
+         (define re (resolve elem-var))
+         (cond
+           [(not (unknown? re))
+            (check-subtype! re val-got val-arg gamma-after-val val-live? (expression-source val-arg) val-context)]
+           [else
+            (unify! elem-var val-got (expression-source val-arg) val-context gamma-after-val val-live?)]))
+       (set! instances (cons (list expr op source elem-var 'VectorElem reachable?) instances))
+       (when (eq? op 'vector-set!)
+         (set! copy-checks (cons (list expr op elem-var source reachable?) copy-checks)))
+       (cond
+         [(or idx-dead? (dead-expr? val-arg))
+          (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver #f ,old-ty #f (,idx-arg ,val-arg)) source))
+          (dead-result)]
+         [else
+          (define new-ver (fresh-version binder source))
+          (define new-ty
+            (if (eq? op 'vector-push!)
+                `(Slice ,(resolve-prov p-actual) ,elem-var ,(lin-add (resolve-nat f-actual) (lin-const 1)) ,(resolve-nat e-next))
+                `(Slice ,(resolve-prov p-actual) ,elem-var ,(resolve-nat f-actual) ,(resolve-nat e-actual))))
+          (state-set! binder (bstate-live new-ver new-ty))
+          (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver ,new-ver ,old-ty ,new-ty (,idx-arg ,val-arg)) source))
+          (live-result (if (eq? op 'vector-swap!) (list (resolve elem-var)) (list void-type)))])]
+      [(vector-pop!)
+       (unless (= (length args) 1)
+         (raise-syntax-error 'pre-racket (format "vector-pop!: expected 2 argument(s), got ~a" (add1 (length args))) source))
+       (define idx-arg (car args))
+       (define-values (p-actual f-actual f-next e-actual)
+         (match (walk-norm old-ty)
+           [`(Slice ,p-got ,a-got ,f-got ,e-got)
+            (unify! elem-var a-got source "vector-pop! argument 1" cur-gamma reachable?)
+            (define f-got* (resolve-nat f-got))
+            (when reachable?
+              (unless (eq? (refine-prove cur-gamma (pred-cmp '>= f-got* (lin-const 1))) 'proved)
+                (raise-syntax-error 'pre-racket
+                                    (format "vector-pop!: cannot prove vector is non-empty (filled >= 1) for ~s"
+                                            (type-datum (resolve old-ty)))
+                                    source)))
+            (define f-dec (lin-sub f-got* (lin-const 1)))
+            (values (resolve-prov p-got) f-got* f-dec (resolve-nat e-got))]
+           [other
+            (raise-syntax-error 'pre-racket
+                                (format "vector-pop! argument 1: expected a Vectorof or Slice, got ~s"
+                                        (type-datum (resolve other)))
+                                source)]))
+       (define resolved-elem (resolve elem-var))
+       (when (not (unknown? resolved-elem))
+         (check-vector-payload! 'vector-pop! resolved-elem source))
+       (define idx-want `(Refine k (= ,(refine-self) ,(refine-idx f-actual))))
+       (define idx-type (infer-single idx-arg "vector-pop! argument 2" idx-want reachable?))
+       (define gamma-after-idx (current-gamma gamma))
+       (unless (eq? idx-type 'dead)
+         (check-subtype! idx-want idx-type idx-arg gamma-after-idx reachable?
+                         (expression-source idx-arg) "vector-pop! argument 2"))
+       (set! instances (cons (list expr 'vector-pop! source elem-var 'VectorElem reachable?) instances))
+       (cond
+         [(dead-expr? idx-arg)
+          (hash-set! rewritten expr (expression `(bang-op vector-pop! ,old-ver #f ,old-ty #f (,idx-arg)) source))
+          (dead-result)]
+         [else
+          (define new-ver (fresh-version binder source))
+          (define new-ty `(Slice ,(resolve-prov p-actual) ,elem-var ,(resolve-nat f-next) ,(lin-add (resolve-nat e-actual) (lin-const 1))))
+          (state-set! binder (bstate-live new-ver new-ty))
+          (hash-set! rewritten expr (expression `(bang-op vector-pop! ,old-ver ,new-ver ,old-ty ,new-ty (,idx-arg)) source))
+          (live-result (list (resolve elem-var)))])]))
+
   (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
   (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
                 (values param type)))
+  (set-box! state-cell
+            (for/hasheq ([param (in-list params)] [type (in-list inputs)])
+              (values param (bstate-live param type))))
   (define nat-gamma
     (for/fold ([g '()]) ([binding (in-list type-bindings)])
       (match-define `(,bname : ,kind) binding)
@@ -3180,7 +3816,7 @@
            [(eq? kind 'BoxRef) (check-box-ref-payload! type source)]
            [(eq? kind 'Peek) (check-peek-payload! type source)]
         ;; Allocation and release quantify over objects with a static layout.
-        [(memq callee '(ebox debox))
+        [(memq callee '(ebox debox debox!))
          (unless (type-layout type)
            (raise-syntax-error 'pre-racket (format "~a: expected an object with a static layout, got ~s"
                                             callee (type-datum type)) source))]
@@ -3190,6 +3826,25 @@
               (raise-syntax-error 'pre-racket
                                   (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
                                   source))]))]))
+  ;; Verify deferred set! writability checks after full unification.
+  (for ([wc (in-list (reverse set-writability-checks))])
+    (match-define (list set-expr binder old-ty set-source set-reachable?) wc)
+    (when (and set-reachable? (not (dead-expr? set-expr)))
+      (define rt (resolve old-ty))
+      (unless (copyable-type? rt)
+        (raise-syntax-error 'pre-racket
+                            (format "cannot overwrite live non-Copy binding ~a via set!; only Copy or consumed bindings may be assigned"
+                                    (binding-name binder))
+                            set-source))))
+  ;; Verify Copy-element requirement for box-set! and vector-set! after full unification.
+  (for ([cc (in-list (reverse copy-checks))])
+    (match-define (list call-expr op elem-var cc-source cc-reachable?) cc)
+    (when (and cc-reachable? (not (dead-expr? call-expr)))
+      (define rt (resolve elem-var))
+      (unless (copyable-type? rt)
+        (raise-syntax-error 'pre-racket
+                            (format "~a: element type must be Copy, got ~s" op (type-datum rt))
+                            cc-source))))
   (define (copy-expr-metadata! from to)
     (when (hash-has-key? results from)
       (hash-set! results to (hash-ref results from)))
@@ -3201,36 +3856,46 @@
       (hash-set! vector-sizes to (hash-ref vector-sizes from)))
     (when (hash-has-key? loop-param-types from)
       (hash-set! loop-param-types to (hash-ref loop-param-types from))))
-  (define (apply-rewrites e)
-    (define e* (hash-ref rewritten e #f))
+  (define (apply-rewrites e [seen (seteq)])
+    (define e* (and (not (set-member? seen e)) (hash-ref rewritten e #f)))
     (if e*
-        (apply-rewrites e*)
+        (let ([res (apply-rewrites e* (set-add seen e))])
+          (copy-expr-metadata! e res)
+          res)
         (let ()
+          (define (rw x) (apply-rewrites x seen))
           (match-define (expression form source) e)
           (define form*
             (match form
               [(or `(const ,_) `(bool ,_) `(var ,_)) form]
-              [`(ann ,v ,t) `(ann ,(apply-rewrites v) ,t)]
-              [`(view ,pairs ,b) `(view ,pairs ,(apply-rewrites b))]
-              [`(list->values ,a) `(list->values ,(apply-rewrites a))]
-              [`(variant ,k ,a) `(variant ,k ,(apply-rewrites a))]
-              [`(values ,as) `(values ,(map apply-rewrites as))]
-              [`(list ,as) `(list ,(map apply-rewrites as))]
-              [`(call ,c ,as) `(call ,c ,(map apply-rewrites as))]
-              [`(inst-call ,c ,is ,as) `(inst-call ,c ,is ,(map apply-rewrites as))]
-              [`(if ,t ,y ,n) `(if ,(apply-rewrites t) ,(apply-rewrites y) ,(apply-rewrites n))]
+              [`(ann ,v ,t) `(ann ,(rw v) ,t)]
+              [`(view ,pairs ,b) `(view ,pairs ,(rw b))]
+              [`(set-version! ,nv ,vt ,r) `(set-version! ,nv ,(and vt (resolve vt)) ,(rw r))]
+              [`(bang-op ,op ,ov ,nv ,ot ,nt ,as)
+               `(bang-op ,op ,ov ,nv ,(resolve ot) ,(and nt (resolve nt)) ,(map rw as))]
+              [`(with-locals ,decls ,inner)
+               `(with-locals ,(for/list ([d (in-list decls)]) (cons (car d) (resolve (cdr d)))) ,(rw inner))]
+              [`(branch-moves ,moves ,b)
+               `(branch-moves ,moves ,(rw b))]
+              [`(list->values ,a) `(list->values ,(rw a))]
+              [`(variant ,k ,a) `(variant ,k ,(rw a))]
+              [`(values ,as) `(values ,(map rw as))]
+              [`(list ,as) `(list ,(map rw as))]
+              [`(call ,c ,as) `(call ,c ,(map rw as))]
+              [`(inst-call ,c ,is ,as) `(inst-call ,c ,is ,(map rw as))]
+              [`(if ,t ,y ,n) `(if ,(rw t) ,(rw y) ,(rw n))]
               [`(named-let ,lb ,ns ,ps ,pts ,inits ,rt ,b)
-               `(named-let ,lb ,ns ,ps ,pts ,(map apply-rewrites inits) ,rt ,(apply-rewrites b))]
-              [`(loop-call ,lb ,as) `(loop-call ,lb ,(map apply-rewrites as))]
-              [`(let-values ,bs ,rb ,r ,b) `(let-values ,bs ,rb ,(apply-rewrites r) ,(apply-rewrites b))]
+               `(named-let ,lb ,ns ,ps ,pts ,(map rw inits) ,rt ,(rw b))]
+              [`(loop-call ,lb ,as) `(loop-call ,lb ,(map rw as))]
+              [`(let-values ,bs ,rb ,r ,b) `(let-values ,bs ,rb ,(rw r) ,(rw b))]
               [`(match ,s ,arms)
                (define resolved-arms (hash-ref resolved-matches e arms))
                (define arms*
                  (for/list ([arm (in-list resolved-arms)])
-                   (struct-copy variant-arm arm [body (apply-rewrites (variant-arm-body arm))])))
+                   (struct-copy variant-arm arm [body (rw (variant-arm-body arm))])))
                (when (hash-has-key? resolved-matches e)
                  (hash-set! resolved-matches e arms*))
-               `(match ,(apply-rewrites s) ,arms*)]
+               `(match ,(rw s) ,arms*)]
               [_ form]))
           (if (equal? form form*)
               e
@@ -3240,11 +3905,12 @@
   (define body* (apply-rewrites body))
   (for ([(k v) (in-hash loop-param-types)])
     (hash-set! loop-param-types k (map resolve v)))
-  (values inputs (struct-copy definition def [body body*]) loop-param-types))
+  (values inputs (struct-copy definition def [body body*]) loop-param-types version-owners))
 
-(define (check-linearity def inputs results resolved-matches loop-param-types)
+(define (check-linearity def inputs results resolved-matches loop-param-types version-owners)
   (define (dead? state) (eq? state 'dead))
   (define linear-binders (mutable-seteq))
+  (define (owner-of v) (hash-ref version-owners v v))
 
   (define (available-add available binders types)
     (for/fold ([available available])
@@ -3257,10 +3923,11 @@
     (if (null? names) "(none)" (string-join (map symbol->string names) ", ")))
 
   (define (check-exit available binders)
-    (for ([binder (in-list binders)] #:when (set-member? available binder))
+    (define binder-set (for/seteq ([b (in-list binders)]) b))
+    (for ([v (in-set available)] #:when (set-member? binder-set (owner-of v)))
       (raise-syntax-error 'pre-racket
-                          (format "unused linear binding: ~a" (binding-name binder))
-                          (binding-source binder))))
+                          (format "unused linear binding: ~a" (binding-name v))
+                          (binding-source v))))
 
   (define (merge-arms states error-message)
     (for/fold ([expected 'dead]) ([entry (in-list states)])
@@ -3287,6 +3954,41 @@
                                     (format "linear binding already consumed: ~a" (binding-name binder))
                                     source)])]
             [`(ann ,value ,_) (use value state)]
+            [`(set-version! ,new-ver ,val-ty ,rhs)
+             (define after-rhs (use rhs state))
+             (cond
+               [(dead? after-rhs) 'dead]
+               [new-ver (available-add after-rhs (list new-ver) (list val-ty))]
+               [else after-rhs])]
+            [`(bang-op ,_op ,old-ver ,new-ver ,old-ty ,new-ty ,args)
+             (define after-acquire
+               (cond
+                 [(unrestricted-type? old-ty) state]
+                 [(set-member? state old-ver) (set-remove state old-ver)]
+                 [else
+                  (raise-syntax-error 'pre-racket
+                                      (format "linear binding already consumed: ~a" (binding-name old-ver))
+                                      source)]))
+             (define after-args
+               (for/fold ([st after-acquire]) ([arg (in-list args)])
+                 (use arg st)))
+             (cond
+               [(dead? after-args) 'dead]
+               [new-ver (available-add after-args (list new-ver) (list new-ty))]
+               [else after-args])]
+            [`(with-locals ,_decls ,inner)
+             (use inner state)]
+            [`(branch-moves ,moves ,body)
+             (define after-body (use body state))
+             (if (dead? after-body)
+                 'dead
+                 (for/fold ([st after-body]) ([mv (in-list moves)])
+                   (match-define (cons v-join v-src) mv)
+                   (if (set-member? st v-src)
+                       (begin
+                         (set-add! linear-binders v-join)
+                         (set-add (set-remove st v-src) v-join))
+                       st)))]
             [`(view ,frozen-pairs ,body)
              (define-values (inner-state frozen-linear)
                (for/fold ([st state] [fl (seteq)]) ([pair (in-list frozen-pairs)])
@@ -3419,4 +4121,9 @@
   (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
   (define final-state (use body (available-add (seteq) params inputs)))
   (unless (dead? final-state)
-    (check-exit final-state params)))
+    (check-exit final-state params)
+    (unless (set-empty? final-state)
+      (define leaked (car (set->list final-state)))
+      (raise-syntax-error 'pre-racket
+                          (format "unused linear binding: ~a" (binding-name leaked))
+                          (binding-source leaked)))))

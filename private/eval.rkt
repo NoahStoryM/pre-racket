@@ -565,6 +565,13 @@
             (list (box-val id next-gen) old-val)]
            [_ (trap! 'arity)])]))
 
+    (define current-version-env (make-parameter #f))
+    (define (lookup-val binder env)
+      (hash-ref env binder
+                (λ ()
+                  (define venv (current-version-env))
+                  (if venv (hash-ref venv binder) (trap! 'ownership)))))
+
     (define (call-definition def arg-vals)
       (define fixed-params (definition-params def))
       (define rest-param (definition-rest-param def))
@@ -573,21 +580,97 @@
       (define env
         (for/hasheq ([param (in-list params)] [val (in-list arg-vals)])
           (values param val)))
-      (eval-expr (definition-body def) env))
+      (parameterize ([current-version-env (make-hasheq)])
+        (eval-expr (definition-body def) env)))
 
     (define (eval-expr expr env)
       (consume-fuel!)
       (match (expression-form expr)
         [`(const ,n) (list (i32-signed n))]
         [`(bool ,b) (list b)]
-        [`(var ,binder) (list (hash-ref env binder))]
+        [`(var ,binder) (list (lookup-val binder env))]
         [`(ann ,value ,_) (eval-expr value env)]
+        [`(set-version! ,new-ver ,_val-ty ,rhs)
+         (match (eval-expr rhs env)
+           [(list v)
+            (when new-ver
+              (hash-set! (current-version-env) new-ver v))
+            (list void-val)]
+           [_ (trap! 'arity)])]
+        [`(with-locals ,_decls ,inner)
+         (eval-expr inner env)]
+        [`(branch-moves ,moves ,body)
+         (define res (eval-expr body env))
+         (define venv (current-version-env))
+         (for ([mv (in-list moves)])
+           (match-define (cons v-join v-src) mv)
+           (hash-set! venv v-join (lookup-val v-src env)))
+         res]
+        [`(bang-op ,op ,old-ver ,new-ver ,_old-ty ,_new-ty ,args)
+         (define old-val (lookup-val old-ver env))
+         (define arg-vals (eval-operands args env))
+         (define all-args (cons old-val arg-vals))
+         (define venv (current-version-env))
+         (case op
+           [(put!)
+            (match (apply-primitive 'put all-args expr)
+              [(list new-handle)
+               (hash-set! venv new-ver new-handle)
+               (list void-val)]
+              [_ (trap! 'arity)])]
+           [(take!)
+            (match (apply-primitive 'take all-args expr)
+              [(list new-handle v)
+               (hash-set! venv new-ver new-handle)
+               (list v)]
+              [_ (trap! 'arity)])]
+           [(swap!)
+            (match (apply-primitive 'swap all-args expr)
+              [(list new-handle v)
+               (hash-set! venv new-ver new-handle)
+               (list v)]
+              [_ (trap! 'arity)])]
+           [(box-set!)
+            (match (apply-primitive 'swap all-args expr)
+              [(list new-handle _old)
+               (hash-set! venv new-ver new-handle)
+               (list void-val)]
+              [_ (trap! 'arity)])]
+           [(debox!)
+            (apply-primitive 'debox all-args expr)]
+           [(drop-empty-vector!)
+            (apply-primitive 'drop-empty-vector all-args expr)]
+           [(vector-push!)
+            (match (apply-primitive 'vector-push all-args expr)
+              [(list new-handle)
+               (hash-set! venv new-ver new-handle)
+               (list void-val)]
+              [_ (trap! 'arity)])]
+           [(vector-pop!)
+            (match (apply-primitive 'vector-pop all-args expr)
+              [(list new-handle v)
+               (hash-set! venv new-ver new-handle)
+               (list v)]
+              [_ (trap! 'arity)])]
+           [(vector-swap!)
+            (match (apply-primitive 'vector-swap all-args expr)
+              [(list new-handle v)
+               (hash-set! venv new-ver new-handle)
+               (list v)]
+              [_ (trap! 'arity)])]
+           [(vector-set!)
+            (match (apply-primitive 'vector-swap all-args expr)
+              [(list new-handle _old)
+               (hash-set! venv new-ver new-handle)
+               (list void-val)]
+              [_ (trap! 'arity)])]
+           [else (trap! 'unreachable)])]
         [`(view ,frozen-pairs ,body)
          (define tok (alloc-token!))
          (define body-env
            (for/fold ([e env]) ([pair (in-list frozen-pairs)])
              (match-define (cons inner outer) pair)
-             (hash-set e inner (project-view-val (hash-ref env outer) tok))))
+             (hash-set e inner (project-view-val (lookup-val outer env) tok))))
          (define res (eval-expr body body-env))
          (revoke-token! tok)
          res]
