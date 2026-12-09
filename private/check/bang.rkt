@@ -4,6 +4,7 @@
          racket/set
          "../ast.rkt"
          "../refine.rkt"
+         "../structs.rkt"
          "../types.rkt"
          "context.rkt"
          "unify.rkt"
@@ -307,4 +308,52 @@
         (define new-ty `(Slice ,(resolve-prov ctx p-actual) ,elem-var ,(resolve-nat ctx f-next) ,(lin-add (resolve-nat ctx e-actual) (lin-const 1))))
         (state-set! ctx binder (bstate-live new-ver new-ty))
         (hash-set! rewritten expr (expression `(bang-op vector-pop! ,old-ver ,new-ver ,old-ty ,new-ty (,idx-arg)) source))
-        (live-result (list (resolve ctx elem-var)))])]))
+        (live-result (list (resolve ctx elem-var)))])]
+    [else
+     (define nom-op (hash-ref (check-ctx-operations ctx) op #f))
+     (unless (and nom-op (memq (nominal-operation-action nom-op) '(put! take! swap! set!)))
+       (raise-syntax-error 'pre-racket (format "unknown ! operation: ~a" op) source))
+     (define action (nominal-operation-action nom-op))
+     (define arrow (call-signature ctx expr op source reachable? cur-gamma))
+     (define-values (inst-inputs inst-outputs) (signature-parts arrow))
+     (define expected-extra (sub1 (length inst-inputs)))
+     (unless (= (length args) expected-extra)
+       (raise-syntax-error 'pre-racket
+                           (format "~a: expected ~a argument(s), got ~a"
+                                   op (length inst-inputs) (add1 (length args)))
+                           source))
+     (define target-expected (car inst-inputs))
+     (unify! ctx target-expected old-ty source (format "~a argument 1" op) cur-gamma reachable?)
+     (define any-dead? #f)
+     (for ([arg (in-list args)]
+           [want-raw (in-list (cdr inst-inputs))]
+           [idx (in-naturals 2)])
+       (define arg-live? (and reachable? (not any-dead?)))
+       (define arg-ctx (format "~a argument ~a" op idx))
+       (define want (resolve ctx want-raw))
+       (define want-hint (and (not (unknown? want)) want))
+       (define got (infer-single arg arg-ctx want-hint arg-live?))
+       (define post-gamma (current-gamma ctx gamma))
+       (unless (eq? got 'dead)
+         (define w (resolve ctx want-raw))
+         (cond
+           [(not (unknown? w))
+            (check-subtype! ctx w got arg post-gamma arg-live? (expression-source arg) arg-ctx)]
+           [else
+            (unify! ctx want-raw got (expression-source arg) arg-ctx post-gamma arg-live?)]))
+       (when (dead-expr? ctx arg)
+         (set! any-dead? #t)))
+     (cond
+       [any-dead?
+        (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver #f ,old-ty #f ,args) source))
+        (dead-result)]
+       [else
+        (define new-ver (fresh-version ctx binder source))
+        (define struct-ty (cadr target-expected))
+        (define new-ty
+          (case action
+            [(put! set! swap!) `(Box ,struct-ty)]
+            [(take!) `(EBox ,struct-ty)]))
+        (state-set! ctx binder (bstate-live new-ver new-ty))
+        (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver ,new-ver ,old-ty ,new-ty ,args) source))
+        (live-result (map (λ (t) (resolve ctx t)) inst-outputs))])]))
