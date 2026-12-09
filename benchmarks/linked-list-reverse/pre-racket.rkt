@@ -19,7 +19,7 @@
 ;;     returns (independently checked by Path A leak detection and Wasm harness).
 
 (struct nil () #:type-name Nil)
-(struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
 ;; Hygienic user macro: internal `val` never captures caller's bindings.

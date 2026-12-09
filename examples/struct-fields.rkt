@@ -9,7 +9,7 @@
 ;; WAT snapshot: examples/wat/struct-fields.wat
 ;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
-(struct (a b) pair ([first : a] [second : b]) #:type-name Pair)
+(struct ([a : Word] [b : Word]) pair ([first : a] [second : b]) #:type-name Pair)
 
 (: unbox-i32 (→ (Box i32) i32))
 (define (unbox-i32 b)

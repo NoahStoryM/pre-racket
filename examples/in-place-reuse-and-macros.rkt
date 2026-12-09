@@ -14,7 +14,7 @@
 ;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct nil () #:type-name Nil)
-(struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
 (struct empty () #:type-name Empty)
