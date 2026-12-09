@@ -27,7 +27,8 @@
 (define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
-  (let ([bin-i32  (normalize-scheme #'(→ i32 i32 i32))]
+  (let ([un-i32   (normalize-scheme #'(→ i32 i32))]
+        [bin-i32  (normalize-scheme #'(→ i32 i32 i32))]
         [cmp-i32  (normalize-scheme #'(→ i32 i32 Boolean))])
     (hasheq 'ebox   (normalize-scheme #'(∀ (t) (→ (EBox t))))
             'debox  (normalize-scheme #'(∀ (t) (→ (EBox t) Void)))
@@ -71,8 +72,13 @@
             'i32and bin-i32
             'i32or  bin-i32
             'i32xor bin-i32
-            'i32shl bin-i32
-            'i32=   cmp-i32
+            'i32shl    bin-i32
+            'i32rotl   bin-i32
+            'i32rotr   bin-i32
+            'i32clz    un-i32
+            'i32ctz    un-i32
+            'i32popcnt un-i32
+            'i32=      cmp-i32
             'i32!=  cmp-i32
             's32shr bin-i32
             's32<   cmp-i32
