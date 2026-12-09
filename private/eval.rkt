@@ -243,6 +243,10 @@
           [_ (trap! 'arity)])))
 
     (define (apply-primitive callee arg-vals expr)
+      (define (un1 f)
+        (match arg-vals
+          [(list a) (list (f a))]
+          [_ (trap! 'arity)]))
       (define (bin2 f)
         (match arg-vals
           [(list a b) (list (f a b))]
@@ -261,6 +265,37 @@
         [(i32or)  (bin2 (λ (a b) (i32-signed (bitwise-ior (i32-bits a) (i32-bits b)))))]
         [(i32xor) (bin2 (λ (a b) (i32-signed (bitwise-xor (i32-bits a) (i32-bits b)))))]
         [(i32shl) (bin2 (λ (a b) (i32-signed (arithmetic-shift (i32-bits a) (bitwise-and b 31)))))]
+        [(i32rotl)
+         (bin2 (λ (a b)
+                 (define u (i32-bits a))
+                 (define k (bitwise-and b 31))
+                 (i32-signed
+                  (if (zero? k)
+                      u
+                      (bitwise-ior (bitwise-and (arithmetic-shift u k) #xffffffff)
+                                   (arithmetic-shift u (- k 32)))))))]
+        [(i32rotr)
+         (bin2 (λ (a b)
+                 (define u (i32-bits a))
+                 (define k (bitwise-and b 31))
+                 (i32-signed
+                  (if (zero? k)
+                      u
+                      (bitwise-ior (arithmetic-shift u (- k))
+                                   (bitwise-and (arithmetic-shift u (- 32 k)) #xffffffff))))))]
+        [(i32clz) (un1 (λ (a) (- 32 (integer-length (i32-bits a)))))]
+        [(i32ctz)
+         (un1 (λ (a)
+                (define u (i32-bits a))
+                (if (zero? u)
+                    32
+                    (sub1 (integer-length (bitwise-and u (- u)))))))]
+        [(i32popcnt)
+         (un1 (λ (a)
+                (let loop ([x (i32-bits a)] [c 0])
+                  (if (zero? x)
+                      c
+                      (loop (bitwise-and x (sub1 x)) (add1 c))))))]
         [(i32=)   (bin2 (λ (a b) (= (i32-bits a) (i32-bits b))))]
         [(i32!=)  (bin2 (λ (a b) (not (= (i32-bits a) (i32-bits b)))))]
         [(s32shr) (bin2 (λ (a b) (i32-signed (arithmetic-shift (i32-signed a) (- (bitwise-and b 31))))))]
