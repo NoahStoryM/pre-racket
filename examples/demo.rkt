@@ -1,18 +1,22 @@
 #lang pre-racket
 
+;; Boxes, linear ownership, polymorphic helpers, and in-place `!` typestate rebinding.
+;; Run: racket examples/demo.rkt
+
 (: box (∀ (t) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
 (: unbox (∀ (t) (→ (Box t) t)))
 (define (unbox b)
-  (let*-values ([(eb v) (take b)])
-    (debox eb)
-    v))
+  (define v (take! b))
+  (debox! b)
+  v)
 
 (: inc-box (→ (Box i32) (Box i32)))
 (define (inc-box b)
-  (let-values ([(eb v) (take b)])
-    (put eb (i32+ v 1))))
+  (define v (take! b))
+  (put! b (i32+ v 1))
+  b)
 
 (: put-abs (→ (EBox i32) i32 (Box i32)))
 (define (put-abs eb x)
@@ -22,27 +26,30 @@
 
 (: replace-inner (→ (Box (Box i32)) (Box i32) (Box (Box i32))))
 (define (replace-inner outer new-inner)
-  (let*-values ([(outer2 old-inner) (swap outer new-inner)]
-                [(eb _v) (take old-inner)])
-    (debox eb)
-    outer2))
+  (define old-inner (swap! outer new-inner))
+  (define _v (take! old-inner))
+  (debox! old-inner)
+  outer)
 
+;; Expected output: (42 42 7)
 (: lifecycle (→ (Values i32 i32 i32)))
 (define (lifecycle)
-  (let*-values ([(eb) (ebox)]
-                [(b) (put eb 41)]
-                [(b) (inc-box b)]
-                [(b before) (peek b)]
-                [(b replaced) (swap b 7)]
-                [(eb final) (take b)])
-    (debox eb)
-    (values before replaced final)))
+  (define b (ann (ebox) (EBox i32)))
+  (put! b 41)
+  (set! b (inc-box b))
+  (define before (view (b) (box-ref b)))
+  (define replaced (swap! b 7))
+  (define final (take! b))
+  (debox! b)
+  (values before replaced final))
 
+;; Expected output: (7 5)
 (: abs-demo (→ (Values i32 i32)))
 (define (abs-demo)
   (values (unbox (put-abs (ebox) -7))
           (unbox (put-abs (ebox) 5))))
 
+;; Expected output: (23)
 (: nested-demo (→ i32))
 (define (nested-demo)
   (unbox (unbox (replace-inner (box (box 11)) (box 23)))))

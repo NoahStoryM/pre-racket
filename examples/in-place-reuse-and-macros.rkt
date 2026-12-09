@@ -1,7 +1,7 @@
 #lang pre-racket
 
 ;; Destination-passing style (DPS) in-place reuse, writeback elision,
-;; asymmetric-sum fusion, and hygienic syntax-rules macros (PRs #40, #43, #44).
+;; asymmetric-sum fusion, and hygienic syntax-rules macros.
 ;;
 ;; Highlights:
 ;;   - Straight-line take -> unchanged put elides redundant load/store (0 load / 0 store)
@@ -56,29 +56,29 @@
 ;; Asymmetric sum: immediate in-place field reversal on the same 20-byte shell.
 (: reverse-quad-in-place (→ Asym i32))
 (define (reverse-quad-in-place q)
-  (let ([val 10000])
-    (unbox-match [eb q]
-      [(empty) (debox eb) val]
-      [(quad a b c d)
-       (let ([reused (put eb (variant 1 (quad d c b a)))])
-         (unbox-match [eb2 reused]
-           [(empty) (debox eb2) 0]
-           [(quad x0 x1 x2 x3)
-            (debox eb2)
-            (i32+ val
-                  (i32+ (i32* x0 1000)
-                        (i32+ (i32* x1 100)
-                              (i32+ (i32* x2 10) x3))))]))])))
+  (define val 10000)
+  (unbox-match [eb q]
+    [(empty) (debox eb) val]
+    [(quad a b c d)
+     (define reused (put eb (variant 1 (quad d c b a))))
+     (unbox-match [eb2 reused]
+       [(empty) (debox eb2) 0]
+       [(quad x0 x1 x2 x3)
+        (debox eb2)
+        (i32+ val
+              (i32+ (i32* x0 1000)
+                    (i32+ (i32* x1 100)
+                          (i32+ (i32* x2 10) x3))))])]))
 
 ;; Expected output: (73 321 18765)
 (: reuse-demo (→ (Values i32 i32 i32)))
 (define (reuse-demo)
-  (let*-values ([(b) (roundtrip (put (ann (ebox) (Empty-Boxof i32)) 73))]
-                [(eb v) (take b)]
-                [(_) (debox eb)]
-                [(xs) (mk-cons 1 (mk-cons 2 (mk-cons 3 (mk-nil))))]
-                [(rev-digits) (fold-digits (rev-onto xs (mk-nil)) 0)]
-                [(q) (put (ann (ebox) (Empty-Boxof (⊕ Empty Quad)))
-                          (variant 1 (quad 5 6 7 8)))]
-                [(q-res) (reverse-quad-in-place q)])
-    (values v rev-digits q-res)))
+  (define b (roundtrip (put (ann (ebox) (Empty-Boxof i32)) 73)))
+  (define v (take! b))
+  (debox! b)
+  (define xs (mk-cons 1 (mk-cons 2 (mk-cons 3 (mk-nil)))))
+  (define rev-digits (fold-digits (rev-onto xs (mk-nil)) 0))
+  (define q (put (ann (ebox) (Empty-Boxof (⊕ Empty Quad)))
+                 (variant 1 (quad 5 6 7 8))))
+  (define q-res (reverse-quad-in-place q))
+  (values v rev-digits q-res))
