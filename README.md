@@ -213,7 +213,8 @@ counts wrap `mod 32` and all comparisons return `Boolean`:
 | Category | Primitives | Type | Wasm Lowering |
 | :--- | :--- | :--- | :--- |
 | **Sign-agnostic arithmetic** | `i32+`, `i32-`, `i32*` | `(→ i32 i32 i32)` | `i32.add`, `i32.sub`, `i32.mul` (32-bit wrapping) |
-| **Sign-agnostic bitwise** | `i32and`, `i32or`, `i32xor`, `i32shl` | `(→ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl` (`mod 32`) |
+| **Sign-agnostic bitwise & rotate** | `i32and`, `i32or`, `i32xor`, `i32shl`, `i32rotl`, `i32rotr` | `(→ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl`, `i32.rotl`, `i32.rotr` (`mod 32`) |
+| **Sign-agnostic bit counts** | `i32clz`, `i32ctz`, `i32popcnt` | `(→ i32 i32)` | `i32.clz`, `i32.ctz`, `i32.popcnt` |
 | **Sign-agnostic equality** | `i32=`, `i32!=` | `(→ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
 | **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
 | **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
