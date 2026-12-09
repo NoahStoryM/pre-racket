@@ -171,7 +171,7 @@
             [(list r1 r2) (i32+ (i32+ px py) (i32+ (i32+ a b) (i32+ r1 r2)))]))
 
         ;; apply with prefix args and polymorphic inst-at
-        (: poly-pair (∀ (a b) (→ a b (List a b))))
+        (: poly-pair (∀ ([a : Word] [b : Word]) (→ a b (List a b))))
         (define (poly-pair x y) (list x y))
 
         (: probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))

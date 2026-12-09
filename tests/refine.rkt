@@ -380,7 +380,7 @@
      #rx"unbound variable")
     ;; Astra review: inst-at Refine must not capture caller's local variable by spelling:
     (check-rejected
-     '((: ident (All (a) (→ a a)))
+     '((: ident (All ([a : Word]) (→ a a)))
        (define (ident v) v)
        (define-syntax-rule (same rhs outer)
          ((inst-at ident 0 (Refine [x : i32] (= x outer))) rhs))
@@ -391,7 +391,7 @@
      #rx"unbound variable")
     ;; Alpha-renamed binder in inst-at rejects identically as unbound:
     (check-rejected
-     '((: ident (All (a) (→ a a)))
+     '((: ident (All ([a : Word]) (→ a a)))
        (define (ident v) v)
        (define-syntax-rule (same rhs outer)
          ((inst-at ident 0 (Refine [q : i32] (= q outer))) rhs))
@@ -403,7 +403,7 @@
     ;; Closed Refine in inst-at continues to compile and evaluate cleanly:
     (define closed-inst
       (compile-datums-checked
-       '((: ident (All (a) (→ a a)))
+       '((: ident (All ([a : Word]) (→ a a)))
          (define (ident v) v)
          (: probe (→ i32))
          (define (probe)
