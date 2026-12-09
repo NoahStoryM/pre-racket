@@ -475,9 +475,25 @@
                         want)
                       got)]))
              (values (cons final-got acc) (or dead? (result-dead? arg-res)))))
-         (if any-dead? (dead-result) (live-result (list `(List ,@(reverse got-rev)))))]
+         (if any-dead?
+             (dead-result)
+             (let ()
+               (define-values (_in-types out-types)
+                 (signature-parts
+                  (instantiate-builtin-sequence-scheme
+                   (hash-ref builtin-sequence-types 'list)
+                   (reverse got-rev))))
+               (live-result out-types)))]
         [`(list->values ,arg)
-         (define list-hint (and (list? expected) `(List ,@expected)))
+         (define list-hint
+           (and (list? expected)
+                (andmap value-type? expected)
+                (let-values ([(in-types _out-types)
+                              (signature-parts
+                               (instantiate-builtin-sequence-scheme
+                                (hash-ref builtin-sequence-types 'list->values)
+                                expected))])
+                  (car in-types))))
          (define arg-res (infer-single-result arg "list->values argument 1" list-hint reachable? gamma))
          (cond
            [(not (result-has-shape? arg-res)) (dead-result)]
@@ -491,7 +507,12 @@
                                      (format "list->values: expected a List type, got ~s"
                                              (type-datum (resolve ctx other)))
                                      (expression-source arg))]))
-            (check-result (result-dead? arg-res) elems)])]
+            (define-values (_in-types out-types)
+              (signature-parts
+               (instantiate-builtin-sequence-scheme
+                (hash-ref builtin-sequence-types 'list->values)
+                elems)))
+            (check-result (result-dead? arg-res) out-types)])]
         [`(list-cons ,x ,xs)
          (check-list-cons ctx infer expr x xs source env expected reachable? gamma)]
         [`(list-split-at ,xs ,k)

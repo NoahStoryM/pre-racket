@@ -6,6 +6,8 @@
          normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
          scheme-parts signature-parts substitute-type substitute-nat-expr substitute-prov instantiate-signature
+         (struct-out seq-splice) (struct-out builtin-sequence-scheme)
+         normalize-builtin-sequence-scheme builtin-sequence-scheme->datum instantiate-builtin-sequence-scheme
          (struct-out unknown) (struct-out nat-unknown) (struct-out prov-unknown) (struct-out rigid) (struct-out layout)
          (struct-out prov-root) (struct-out prov-var) (struct-out prov-left) (struct-out prov-right) (struct-out split-id)
          prov-expr? prov->datum
@@ -1080,6 +1082,14 @@
 (define (normalize-binders parameters #:allow-nat? [allow-nat? #f])
   (define binders (syntax->list parameters))
   (unless binders (raise-syntax-error 'pre-racket "expected a list of type parameters" parameters))
+  (for ([binder (in-list binders)])
+    (when (eq? (syntax->datum binder) '...)
+      (raise-syntax-error
+       'pre-racket
+       (if allow-nat?
+           "dotted type sequence binders (A ...) are reserved for builtin list and list->values signatures and are not supported in user-defined schemes"
+           "dotted type sequence binders (A ...) are not supported in user-defined struct type parameters")
+       parameters)))
   (define valid-kind? (if allow-nat? binder-kind? kind?))
   (define bindings
     (for/list ([binder (in-list binders)])
@@ -1201,3 +1211,92 @@
   (substitute-type arrow (for/hasheq ([binding (in-list bindings)])
                            (match-define `(,name : ,kind) binding)
                            (values name (fresh-type kind)))))
+
+;; --- Builtin-only dotted type-sequence schemes ---
+;; Used exclusively to describe the compiler-owned builtins `list` and `list->values`:
+;;   list         : (All (A ...) (-> A ... A (List A ... A)))
+;;   list->values : (All (A ...) (-> (List A ... A) (Values A ... A)))
+;; `A ...` binds a sequence of admissible single-value types (Value), not an ordinary
+;; unkinded type variable, and is never accepted by user-facing `normalize-scheme`.
+(struct seq-splice (var) #:transparent)
+(struct builtin-sequence-scheme (var inputs output) #:transparent)
+
+(define (normalize-builtin-sequence-scheme source)
+  (define stx (if (syntax? source) source (datum->syntax #f source)))
+  (match (syntax->datum stx)
+    [(list quant (list var (== '...)) (list arrow args ... ret))
+     #:when (and (memq quant '(∀ All))
+                 (memq arrow '(→ ->))
+                 (symbol? var)
+                 (not (reserved-name? var)))
+     (define inputs
+       (match args
+         [(list v1 (== '...) v2)
+          #:when (and (eq? v1 var) (eq? v2 var))
+          (list (seq-splice var))]
+         [(list (list 'List v1 (== '...) v2))
+          #:when (and (eq? v1 var) (eq? v2 var))
+          (list `(List ,(seq-splice var)))]
+         [_ (raise-syntax-error 'pre-racket
+                                "unsupported builtin sequence parameter pattern"
+                                stx)]))
+     (define output
+       (match ret
+         [(list 'List v1 (== '...) v2)
+          #:when (and (eq? v1 var) (eq? v2 var))
+          `(List ,(seq-splice var))]
+         [(list 'Values v1 (== '...) v2)
+          #:when (and (eq? v1 var) (eq? v2 var))
+          `(Values ,(seq-splice var))]
+         [_ (raise-syntax-error 'pre-racket
+                                "unsupported builtin sequence return pattern"
+                                stx)]))
+     (builtin-sequence-scheme var inputs output)]
+    [_ (raise-syntax-error 'pre-racket
+                           "expected a builtin dotted type-sequence scheme (All (A ...) (-> ...))"
+                           stx)]))
+
+(define (builtin-sequence-scheme->datum scheme #:unicode? [unicode? #f])
+  (unless (builtin-sequence-scheme? scheme)
+    (raise-argument-error 'builtin-sequence-scheme->datum "builtin-sequence-scheme?" scheme))
+  (define quant (if unicode? '∀ 'All))
+  (define arrow (if unicode? '→ '->))
+  (define var (builtin-sequence-scheme-var scheme))
+  (define (render-item item)
+    (match item
+      [(seq-splice v) (list v '... v)]
+      [`(List ,(seq-splice v)) (list `(List ,v ... ,v))]
+      [`(Values ,(seq-splice v)) (list `(Values ,v ... ,v))]))
+  (define rendered-inputs
+    (apply append (map render-item (builtin-sequence-scheme-inputs scheme))))
+  (define rendered-output
+    (car (render-item (builtin-sequence-scheme-output scheme))))
+  `(,quant (,var ...) (,arrow ,@rendered-inputs ,rendered-output)))
+
+(define (instantiate-builtin-sequence-scheme scheme elem-types [names '()])
+  (unless (builtin-sequence-scheme? scheme)
+    (raise-argument-error 'instantiate-builtin-sequence-scheme "builtin-sequence-scheme?" scheme))
+  (unless (list? elem-types)
+    (raise-argument-error 'instantiate-builtin-sequence-scheme "list?" elem-types))
+  (for ([t (in-list elem-types)])
+    (unless (value-type? t names)
+      (raise-argument-error 'instantiate-builtin-sequence-scheme
+                            "list of admissible single-value types"
+                            elem-types)))
+  (define var (builtin-sequence-scheme-var scheme))
+  (define inst-inputs
+    (apply append
+           (for/list ([item (in-list (builtin-sequence-scheme-inputs scheme))])
+             (match item
+               [(seq-splice v) #:when (eq? v var) elem-types]
+               [`(List ,(seq-splice v)) #:when (eq? v var) (list `(List ,@elem-types))]))))
+  (define inst-output
+    (match (builtin-sequence-scheme-output scheme)
+      [`(List ,(seq-splice v)) #:when (eq? v var) `(List ,@elem-types)]
+      [`(Values ,(seq-splice v))
+       #:when (eq? v var)
+       (match elem-types
+         ['() '(Values)]
+         [(list single) single]
+         [_ `(Values ,@elem-types)])]))
+  `(→ ,inst-inputs ,inst-output))

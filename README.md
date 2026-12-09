@@ -146,6 +146,19 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 `(∀ ([a : Word] [b : Word]) ...)`. A monomorphic entry uses an empty binder list, as in
 `(∀ () (→ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `i32+`.
 
+The two compiler-owned tuple builtins are described with builtin-only dotted type-sequence
+signatures inspired by Typed Racket:
+
+- `list` : `(All (A ...) (-> A ... A (List A ... A)))`
+- `list->values` : `(All (A ...) (-> (List A ... A) (Values A ... A)))`
+
+Here `A ...` binds a static sequence of admissible single-value types (empty, heterogeneous,
+multi-slot, or linear) rather than an ordinary unkinded type variable. Dotted sequence binders
+are reserved for these two builtins and remain rejected in user-written `All`/`∀`/`struct`
+declarations. `(List A ... A)` is always a single bindable stack tuple (`(List)` is 1 empty
+tuple occupying 0 Wasm slots), whereas `(Values A ... A)` remains a top-level return channel
+(`(Values)` is 0 return values, never a value type); both lower with zero heap allocation.
+
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
 | `Word` | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |

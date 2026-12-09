@@ -13,6 +13,19 @@
   `[a : Type]` annotations remain supported as a compatibility alias for `Word`.
   No ABI, representation, or kind-lattice semantics changed.
 
+### Builtin Signatures & Diagnostics
+
+- Described the compiler-owned `list` and `list->values` builtins with
+  builtin-only dotted type-sequence schemes
+  `(All (A ...) (-> A ... A (List A ... A)))` and
+  `(All (A ...) (-> (List A ... A) (Values A ... A)))` in
+  `private/types.rkt` / `private/check/primitives.rkt`, instantiated directly
+  during type checking with unchanged evaluation, linearity, and zero-heap
+  lowering semantics.
+- User-written dotted type-sequence binders such as `(All (A ...) ...)`,
+  `(∀ (A ...) ...)`, and `(struct (A ...) ...)` remain rejected with an
+  explicit diagnostic.
+
 ## 0.3.0
 
 PreRacket remains an experimental, first-order linear language targeting WebAssembly.
