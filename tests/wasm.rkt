@@ -181,9 +181,9 @@ SOURCE
 
      (test-case "Unboxed n-ary sums lower via br_table, preserve nested tags, and move linear payloads"
        (define sum-program
-         '((: box (∀ (t) (→ t (Box t))))
+         '((: box (∀ ([t : Word]) (→ t (Box t))))
            (define (box v) (put (ebox) v))
-           (: unbox (∀ (t) (→ (Box t) t)))
+           (: unbox (∀ ([t : Word]) (→ (Box t) t)))
            (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
            ;; Multi-branch sum with unit, 2-word tuple, and 1-word scalar (3 slots total).
@@ -270,9 +270,9 @@ SOURCE
            (: in-pair (→ (⊕ (⊗ i32 i32)) i32))
            (define (in-pair p) (match p [(variant 0 (list a b)) (i32+ a b)]))
 
-           (: nothing (∀ (t) (→ (⊕ t (List)))))
+           (: nothing (∀ ([t : Word]) (→ (⊕ t (List)))))
            (define (nothing) (variant 1 (list)))
-           (: id (∀ (t) (→ t t)))
+           (: id (∀ ([t : Word]) (→ t t)))
            (define (id x) x)
            (: choose-opt (→ Boolean (⊕ i32 (List))))
            (define (choose-opt flag)
@@ -316,9 +316,9 @@ SOURCE
 
      (test-case "Generalized Box/EBox heap primitives support 1, ⊗, and ⊕ with canonical zero-padded overwrites"
        (define heap-sum-program
-         '((: box (∀ (t) (→ t (Box t))))
+         '((: box (∀ ([t : Word]) (→ t (Box t))))
            (define (box v) (put (ebox) v))
-           (: unbox (∀ (t) (→ (Box t) t)))
+           (: unbox (∀ ([t : Word]) (→ (Box t) t)))
            (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
            ;; 1. Box 1 / EBox 1 cycle (ZST)
@@ -405,9 +405,9 @@ SOURCE
                        (match zs [(variant 1 n) n]))))
 
            ;; 5. Deferred peek copyability, contextual put refinement, dead put, and zero-factor sum arm
-           (: none-box (∀ (t) (→ (Box (⊕ t (List))))))
+           (: none-box (∀ ([t : Word]) (→ (Box (⊕ t (List))))))
            (define (none-box) (put (ebox) (variant 1 (list))))
-           (: empty-opt (∀ (t) (→ (EBox (⊕ t (List))))))
+           (: empty-opt (∀ ([t : Word]) (→ (EBox (⊕ t (List))))))
            (define (empty-opt) (ebox))
            (: wrap-opt (→ (Box (⊕ i32 (List)))))
            (define (wrap-opt) (put (empty-opt) (variant 0 42)))
@@ -451,19 +451,19 @@ SOURCE
          '((define-type Int i32)
            (define-type (Option a) (⊕ a (List)))
            (struct nil () #:type-name Nil)
-           (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+           (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
            (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-           (: mk-nil (∀ (a) (→ (Listof a))))
+           (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
            (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
-           (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+           (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
            (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
-           (: swap-pair (∀ (a) (∀ (b) (→ a b (Values b a)))))
+           (: swap-pair (∀ ([a : Word]) (∀ ([b : Word]) (→ a b (Values b a)))))
            (define (swap-pair x y) (values y x))
 
-           (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+           (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
              (let-values ([(eb v) (take xs)])
                (match+ v
@@ -553,13 +553,13 @@ SOURCE
      (test-case "Stack-passable 0+ field structs and boxed Listof rev-onto assemble, validate, and run"
        (define listof-program
          '((struct nil () #:type-name Nil)
-           (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+           (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
            (define-type (Listof a) (Box (⊕ Nil (Cons a))))
-           (: mk-nil (∀ (a) (→ (Listof a))))
+           (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
            (define (mk-nil) (put (ebox) (variant 0 (nil))))
-           (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+           (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
            (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
-           (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+           (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
              (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) acc]
                [(lcons h t)
@@ -632,7 +632,7 @@ SOURCE
        (define zst-unlimited-program
          `((struct nil () #:type-name Nil)
            (struct unit () #:type-name Unit)
-           (: id (∀ (t) (→ t t)))
+           (: id (∀ ([t : Word]) (→ t t)))
            (define (id x) x)
            (: hold-unit-boxes (→ i32 i32))
            (define (hold-unit-boxes n)
