@@ -549,7 +549,7 @@
     ;; Only scalar export `ok` appears in eval-pre-racket-exports and Wasm exports.
     (check-equal? (eval-pre-racket-exports checked) `(("ok" . ,(eval-ok '(1)))))
     (check-equal? (wasm-module-exports (lower-to-wasm checked))
-                  (list (wasm-export "ok" 'func '$f7))))
+                  (list (wasm-export "ok" 'func '$ok))))
   (test-case "Parameter-changing recursive struct terminates in contains-view? and still rejects hidden View args"
     ;; Positive regression: non-regular recursive struct with no View compiles and runs cleanly.
     (define checked

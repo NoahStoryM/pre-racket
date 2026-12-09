@@ -422,7 +422,7 @@ SOURCE
           [_ 0])))
     (define sum-asym-body
       (wasm-func-body
-       (findf (λ (f) (eq? (wasm-func-id f) '$f3)) (wasm-module-functions mod))))
+       (findf (λ (f) (eq? (wasm-func-id f) '$sum-asym)) (wasm-module-functions mod))))
     (check-equal? (count-ops sum-asym-body 'i32.load) 5)
     (check-equal? (count-ops sum-asym-body 'i32.store) 0))
 

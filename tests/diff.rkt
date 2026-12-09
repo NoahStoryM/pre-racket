@@ -635,7 +635,7 @@
     (define (id x) x)
     (: zst-boxes-probe (→ (Values i32 i32 i32)))
     (define (zst-boxes-probe)
-      (let*-values ([(b1) (id (put (ann (ebox) (EBox (List))) (list)))]
+      (let*-values ([(b1) (id (put (ann (ebox) (Empty-Boxof (List))) (list)))]
                     [(b1 _u0) (peek b1)]
                     [(b1 _u1) (swap b1 (list))]
                     [(eb1 _u2) (take b1)]
@@ -651,7 +651,7 @@
                     [(bp _old) (pair-nil-swap-a bp (nil))]
                     [(ebp _a2 _b2) (pair-nil-take bp)]
                     [(_) (debox ebp)]
-                    [(bt) (id (put (ann (ebox) (EBox (⊗ Nil Nil))) (list (nil) (nil))))]
+                    [(bt) (id (put (ann (ebox) (Empty-Boxof (⊗ Nil Nil))) (list (nil) (nil))))]
                     [(ebt _t) (take bt)]
                     [(_) (debox ebt)]
                     [(bu) (id (put (ebox) (unit)))])
@@ -1739,7 +1739,7 @@ SOURCE
        (define mutated-funcs
          (for/list ([fn (in-list (wasm-module-functions valid-mod))])
            (cond
-             [(eq? (wasm-func-id fn) '$f0)
+             [(eq? (wasm-func-id fn) '$swap-probe)
               (match-define (wasm-func id params results locals body) fn)
               (define n (length body))
               (define prefix (take body (- n 2)))

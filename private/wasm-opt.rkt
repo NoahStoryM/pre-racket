@@ -241,11 +241,228 @@
            (wasm-func fn-id params results locals wrapped))
          fn)]))
 
+;; Collect read (`local.get`) and write (`local.set`/`local.tee`) counts per local.
+(define (collect-local-stats instrs)
+  (define reads (make-hasheq))
+  (define writes (make-hasheq))
+  (let walk ([xs instrs])
+    (for ([ins (in-list xs)])
+      (match ins
+        [`(local.get ,loc)
+         (hash-update! reads loc add1 0)]
+        [(or `(local.set ,loc) `(local.tee ,loc))
+         (hash-update! writes loc add1 0)]
+        [`(if (result ,_ ...) (then ,t ...) (else ,e ...))
+         (walk t)
+         (walk e)]
+        [`(if (then ,t ...) (else ,e ...))
+         (walk t)
+         (walk e)]
+        [`(if (then ,t ...))
+         (walk t)]
+        [`(block ,_ (result ,_ ...) ,b ...)
+         (walk b)]
+        [`(block ,_ ,b ...)
+         (walk b)]
+        [`(loop ,_ (result ,_ ...) ,b ...)
+         (walk b)]
+        [`(loop ,_ ,b ...)
+         (walk b)]
+        [_ (void)])))
+  (values reads writes))
+
+;; Collect the set of locals written anywhere inside an instruction sequence.
+(define (written-locals-in instrs)
+  (define written (mutable-seteq))
+  (let walk ([xs instrs])
+    (for ([ins (in-list xs)])
+      (match ins
+        [(or `(local.set ,loc) `(local.tee ,loc))
+         (set-add! written loc)]
+        [`(if (result ,_ ...) (then ,t ...) (else ,e ...))
+         (walk t)
+         (walk e)]
+        [`(if (then ,t ...) (else ,e ...))
+         (walk t)
+         (walk e)]
+        [`(if (then ,t ...))
+         (walk t)]
+        [`(block ,_ (result ,_ ...) ,b ...)
+         (walk b)]
+        [`(block ,_ ,b ...)
+         (walk b)]
+        [`(loop ,_ (result ,_ ...) ,b ...)
+         (walk b)]
+        [`(loop ,_ ,b ...)
+         (walk b)]
+        [_ (void)])))
+  (for/seteq ([x (in-set written)]) x))
+
+(define (drop-local env loc)
+  (for/hasheq ([(k v) (in-hash env)]
+               #:unless (or (eq? k loc) (eq? v loc)))
+    (values k v)))
+
+(define (drop-clobbered env clobbered)
+  (for/hasheq ([(k v) (in-hash env)]
+               #:unless (or (set-member? clobbered k)
+                            (set-member? clobbered v)))
+    (values k v)))
+
+;; Straight-line single-assignment copy propagation.
+;; Records `t -> a` on `(local.get a) (local.set t)` when `t` is a non-parameter
+;; local written exactly once in the function, and substitutes `(local.get t)` ->
+;; `(local.get a)` only while `a` has not been reassigned. Across `if`/`block`/`loop`,
+;; any mapping whose key or source is written anywhere inside the structured construct
+;; is conservatively invalidated before entering and after exiting, and mappings
+;; introduced inside a structured construct never escape it.
+(define (propagate-copies instrs writes param-set)
+  (define (walk xs env)
+    (let loop ([xs xs] [env env] [acc '()])
+      (match xs
+        ['() (reverse acc)]
+        [(list* `(local.get ,a) `(local.set ,t) rest)
+         (define a* (hash-ref env a a))
+         (define env1 (drop-local env t))
+         (define env2
+           (if (and (not (set-member? param-set t))
+                    (not (eq? t a*))
+                    (= (hash-ref writes t 0) 1))
+               (hash-set env1 t a*)
+               env1))
+         (loop rest env2 (list* `(local.set ,t) `(local.get ,a*) acc))]
+        [(list* `(local.get ,a) `(local.tee ,t) rest)
+         (define a* (hash-ref env a a))
+         (define env1 (drop-local env t))
+         (define env2
+           (if (and (not (set-member? param-set t))
+                    (not (eq? t a*))
+                    (= (hash-ref writes t 0) 1))
+               (hash-set env1 t a*)
+               env1))
+         (loop rest env2 (list* `(local.tee ,t) `(local.get ,a*) acc))]
+        [(cons ins rest)
+         (match ins
+           [`(local.get ,loc)
+            (loop rest env (cons `(local.get ,(hash-ref env loc loc)) acc))]
+           [(or `(local.set ,loc) `(local.tee ,loc))
+            (loop rest (drop-local env loc) (cons ins acc))]
+           [`(if (result ,r ...) (then ,t ...) (else ,e ...))
+            (define clob (set-union (written-locals-in t) (written-locals-in e)))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env
+                  (cons `(if (result ,@r) (then ,@(walk t safe-env)) (else ,@(walk e safe-env))) acc))]
+           [`(if (then ,t ...) (else ,e ...))
+            (define clob (set-union (written-locals-in t) (written-locals-in e)))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env
+                  (cons `(if (then ,@(walk t safe-env)) (else ,@(walk e safe-env))) acc))]
+           [`(if (then ,t ...))
+            (define clob (written-locals-in t))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env (cons `(if (then ,@(walk t safe-env))) acc))]
+           [`(block ,lbl (result ,r ...) ,b ...)
+            (define clob (written-locals-in b))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env (cons `(block ,lbl (result ,@r) ,@(walk b safe-env)) acc))]
+           [`(block ,lbl ,b ...)
+            (define clob (written-locals-in b))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env (cons `(block ,lbl ,@(walk b safe-env)) acc))]
+           [`(loop ,lbl (result ,r ...) ,b ...)
+            (define clob (written-locals-in b))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env (cons `(loop ,lbl (result ,@r) ,@(walk b safe-env)) acc))]
+           [`(loop ,lbl ,b ...)
+            (define clob (written-locals-in b))
+            (define safe-env (drop-clobbered env clob))
+            (loop rest safe-env (cons `(loop ,lbl ,@(walk b safe-env)) acc))]
+           [_
+            (loop rest env (cons ins acc))])])))
+  (walk instrs (hasheq)))
+
+;; Peephole local cleanup using whole-function read/write counts:
+;;   - `(local.get a) (local.set t)` where `a == t` or `reads[t] == 0` -> eliminated
+;;   - `(local.set t) (local.get t)` where `writes[t] == 1 && reads[t] == 1` -> eliminated
+;;   - `(local.set t) (local.get t)` otherwise -> `(local.tee t)`
+;;   - `(local.tee t)` where `reads[t] == 0` -> eliminated
+(define (cleanup-local-peepholes instrs reads writes)
+  (let walk ([xs instrs])
+    (let loop ([xs xs] [acc '()])
+      (match xs
+        ['() (reverse acc)]
+        [(list* `(local.get ,a) `(local.set ,t) rest)
+         #:when (or (eq? a t) (zero? (hash-ref reads t 0)))
+         (loop rest acc)]
+        [(list* `(local.set ,t) `(local.get ,t2) rest)
+         #:when (eq? t t2)
+         (if (and (= (hash-ref writes t 0) 1)
+                  (= (hash-ref reads t 0) 1))
+             (loop rest acc)
+             (loop rest (cons `(local.tee ,t) acc)))]
+        [(list* `(local.tee ,x) `(local.set ,dead) rest)
+         #:when (zero? (hash-ref reads dead 0))
+         (loop rest (cons `(local.set ,x) acc))]
+        [(cons `(local.tee ,t) rest)
+         #:when (zero? (hash-ref reads t 0))
+         (loop rest acc)]
+        [(cons ins rest)
+         (define ins*
+           (match ins
+             [`(if (result ,r ...) (then ,t ...) (else ,e ...))
+              `(if (result ,@r) (then ,@(walk t)) (else ,@(walk e)))]
+             [`(if (then ,t ...) (else ,e ...))
+              `(if (then ,@(walk t)) (else ,@(walk e)))]
+             [`(if (then ,t ...))
+              `(if (then ,@(walk t)))]
+             [`(block ,lbl (result ,r ...) ,b ...)
+              `(block ,lbl (result ,@r) ,@(walk b))]
+             [`(block ,lbl ,b ...)
+              `(block ,lbl ,@(walk b))]
+             [`(loop ,lbl (result ,r ...) ,b ...)
+              `(loop ,lbl (result ,@r) ,@(walk b))]
+             [`(loop ,lbl ,b ...)
+              `(loop ,lbl ,@(walk b))]
+             [_ ins]))
+         (loop rest (cons ins* acc))]))))
+
+;; Pass 2: Straight-line copy propagation, redundant set/get folding, and dead-local pruning.
+;; Iterated to a fixed point so multi-slot stack shuffles like
+;; `(local.get $a) (local.get $b) (local.set $t2) (local.set $t1)` collapse cleanly
+;; from the inside out.
+(define (optimize-locals fn)
+  (match-define (wasm-func fn-id params results locals body) fn)
+  (cond
+    [(uses-numeric-indices? params locals body) fn]
+    [else
+     (define param-set (for/seteq ([p (in-list params)]) (car p)))
+     (define body*
+       (let fix ([cur body])
+         (define-values (reads0 writes0) (collect-local-stats cur))
+         (define pre (cleanup-local-peepholes cur reads0 writes0))
+         (define-values (_r1 writes1) (collect-local-stats pre))
+         (define prop (propagate-copies pre writes1 param-set))
+         (define-values (reads2 writes2) (collect-local-stats prop))
+         (define cleaned (cleanup-local-peepholes prop reads2 writes2))
+         (if (equal? cleaned cur)
+             cleaned
+             (fix cleaned))))
+     (define-values (final-reads final-writes) (collect-local-stats body*))
+     (define live-locals
+       (for/list ([l (in-list locals)]
+                  #:when (or (hash-has-key? final-reads (car l))
+                             (hash-has-key? final-writes (car l))))
+         l))
+     (wasm-func fn-id params results live-locals body*)]))
+
+(define (optimize-wasm-func fn)
+  (optimize-locals (optimize-self-tail-recursion fn)))
+
 (define (optimize-wasm-module mod)
   (unless (wasm-module? mod)
     (raise-argument-error 'optimize-wasm-module "wasm-module?" mod))
   (match-define (wasm-module memory globals functions exports) mod)
   (wasm-module memory
                globals
-               (map optimize-self-tail-recursion functions)
+               (map optimize-wasm-func functions)
                exports))

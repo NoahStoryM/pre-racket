@@ -3,6 +3,7 @@
 (require racket/format
          racket/match
          racket/pretty
+         racket/string
          "lower.rkt"
          "wasm-ir.rkt")
 
@@ -46,12 +47,31 @@
   (unless (wasm-module? mod)
     (raise-argument-error 'wasm-module->wat "wasm-module?" mod))
   (match-define (wasm-module memory globals functions exports) mod)
+  (define fields
+    (append (if memory (list (memory->wat memory)) '())
+            (map global->wat globals)
+            (map func->wat functions)
+            (map export->wat exports)))
   (define out (open-output-string))
-  (pretty-write `(module ,(memory->wat memory)
-                   ,@(map global->wat globals)
-                   ,@(map func->wat functions)
-                   ,@(map export->wat exports))
-                out)
+  (cond
+    [(null? fields)
+     (display "(module)\n" out)]
+    [else
+     (display "(module\n" out)
+     (for ([field (in-list fields)] [idx (in-naturals)])
+       (define field-out (open-output-string))
+       (parameterize ([pretty-print-columns 78])
+         (pretty-write field field-out))
+       (define lines
+         (string-split (string-trim (get-output-string field-out) #px"\n+$" #:left? #f) "\n"))
+       (for ([line (in-list lines)] [lidx (in-naturals)])
+         (display "  " out)
+         (display line out)
+         (when (< lidx (sub1 (length lines)))
+           (newline out)))
+       (if (< idx (sub1 (length fields)))
+           (newline out)
+           (display ")\n" out)))])
   (get-output-string out))
 
 (define (emit-wat checked)

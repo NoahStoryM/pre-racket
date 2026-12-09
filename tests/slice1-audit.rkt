@@ -302,7 +302,7 @@
         (for/list ([f (in-list forms)]
                    #:when (match f
                             [`(func ,sym ,_ ...)
-                             (regexp-match? #rx"^[$]f[0-9]+$" (symbol->string sym))]
+                             (not (regexp-match? #rx"^[$](?:alloc|free)-[0-9]+$" (symbol->string sym)))]
                             [_ #f]))
           (cadr f)))
       (define stop-sym (list-ref user-fn-syms 0))

@@ -2,6 +2,7 @@
 
 (require racket/list
          racket/match
+         racket/set
          "ast.rkt"
          "check.rkt"
          "structs.rkt"
@@ -143,13 +144,78 @@
            [_ ins]))
        (loop rest (cons cleaned acc))])))
 
+;; WAT `idchar` subset that is also printed unescaped by Racket's `pretty-write`.
+(define (safe-wat-id-char? ch)
+  (define code (char->integer ch))
+  (or (<= (char->integer #\a) code (char->integer #\z))
+      (<= (char->integer #\A) code (char->integer #\Z))
+      (<= (char->integer #\0) code (char->integer #\9))
+      (and (memv ch '(#\- #\_ #\? #\! #\+ #\* #\/ #\< #\> #\= #\. #\: #\$ #\% #\& #\^ #\~ #\@)) #t)))
+
+(define (reserved-func-id? str)
+  (regexp-match? #rx"^\\$(?:alloc|free)-[0-9]+$" str))
+
+(define (sanitize-wat-func-name name)
+  (define raw (symbol->string name))
+  (define cleaned
+    (list->string
+     (for/list ([ch (in-string raw)])
+       (if (safe-wat-id-char? ch) ch #\_))))
+  (if (string=? cleaned "")
+      "fn"
+      cleaned))
+
+(define (make-unique-func-id name used-ids)
+  (define base (string-append "$" (sanitize-wat-func-name name)))
+  (define (usable? s)
+    (and (not (reserved-func-id? s))
+         (not (set-member? used-ids (string->symbol s)))))
+  (define chosen
+    (if (usable? base)
+        (string->symbol base)
+        (let loop ([i 1])
+          (define cand (format "~a-~a" base i))
+          (if (usable? cand)
+              (string->symbol cand)
+              (loop (add1 i))))))
+  (set-add! used-ids chosen)
+  chosen)
+
+(define (memory-op-symbol? sym)
+  (and (symbol? sym)
+       (regexp-match? #rx"^(?:(?:i32|i64|f32|f64)\\.(?:load|store)|memory\\.)"
+                      (symbol->string sym))))
+
+(define (instrs-use-memory? instrs)
+  (for/or ([ins (in-list instrs)])
+    (match ins
+      [`(if (result ,_ ...) (then ,t ...) (else ,e ...))
+       (or (instrs-use-memory? t) (instrs-use-memory? e))]
+      [`(if (then ,t ...) (else ,e ...))
+       (or (instrs-use-memory? t) (instrs-use-memory? e))]
+      [`(if (then ,t ...))
+       (instrs-use-memory? t)]
+      [`(block ,_ (result ,_ ...) ,body ...)
+       (instrs-use-memory? body)]
+      [`(block ,_ ,body ...)
+       (instrs-use-memory? body)]
+      [`(loop ,_ (result ,_ ...) ,body ...)
+       (instrs-use-memory? body)]
+      [`(loop ,_ ,body ...)
+       (instrs-use-memory? body)]
+      [(cons op _)
+       (memory-op-symbol? op)]
+      [_ #f])))
+
 (define (lower-to-wasm checked #:opt? [opt? (current-wasm-opt?)])
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
   (match-define (checked-module definitions operations results dead resolved-matches vector-sizes) checked)
+  (define used-func-ids (mutable-seteq))
   (define names
-    (for/hasheq ([def (in-list definitions)] [index (in-naturals)])
-      (values (definition-name def) (string->symbol (format "$f~a" index)))))
+    (for/hasheq ([def (in-list definitions)])
+      (define name (definition-name def))
+      (values name (make-unique-func-id name used-func-ids))))
   (define sizes (make-hasheqv))
   (define (allocator-call name size)
     (hash-set! sizes size #t)
@@ -168,10 +234,16 @@
     (for/fold ([globs '()] [funcs '()]) ([size (in-list (sort (hash-keys sizes) <))])
       (define-values (glob fns) (allocator-bucket size))
       (values (cons glob globs) (append funcs fns))))
+  (define uses-memory?
+    (or (pair? bucket-funcs)
+        (ormap (λ (fn) (instrs-use-memory? (wasm-func-body fn))) functions)))
+  (define memory (and uses-memory? (wasm-memory 1 1)))
   (define all-globals
-    (cons (wasm-global '$bump #t 'i32 '(i32.const 4)) (reverse bucket-globals)))
+    (if uses-memory?
+        (cons (wasm-global '$bump #t 'i32 '(i32.const 4)) (reverse bucket-globals))
+        '()))
   (define all-functions (append bucket-funcs functions))
-  (define mod (wasm-module (wasm-memory 1 1) all-globals all-functions exports))
+  (define mod (wasm-module memory all-globals all-functions exports))
   (if opt? (optimize-wasm-module mod) mod))
 
 (define (lower-function def names operations results dead resolved-matches vector-sizes allocator-call)
