@@ -148,7 +148,7 @@ The checker stores callable signatures as `∀` schemes with explicit kinds, for
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Word` (default for bare `t`) | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
+| `Word` | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
 | `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine [x : i32] P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 | `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
 
@@ -185,8 +185,10 @@ width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
   `∀ ([t : Copy])`; `Boolean` satisfies `Word` and `[t : Copy]` but is not
   auto-exported as a bare host `i32`.
 
-A bare binder `t` defaults to `Word` (stored canonically with compatibility alias
-`Type`). `Copy` satisfies `Word` (and `Type`),
+Every polymorphic binder in `∀`/`All` and parameterized `struct` declarations
+requires an explicit kind annotation (such as `[t : Word]`, `[t : Copy]`,
+`[n : Nat]`, or `[p : Prov]`); bare binders are rejected. `Type` remains a
+compatibility alias for `Word`. `Copy` satisfies `Word` (and `Type`),
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
 signature permits it. Each call infers its type arguments by equality and
 then checks their kinds. Inside a polymorphic body, each type parameter is a
