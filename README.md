@@ -395,10 +395,17 @@ traversals without lifetime annotations:
   instantiate `Word`/`Copy` (or alias `Type`) quantifiers, cannot be written into owned
   `Box`/`EBox`/`struct` containers, cannot cross host exports, and cannot escape
   a `(view ...)` exit boundary.
-- **Lowering & Path A**: `view` is zero-cost in Wasm and `box-ref` emits only
-  read-only `i32.load`s (zero `i32.store`s); Path A independently tracks a fresh
-  per-`view` borrow token `ρ` and verifies cell state and generation without
-  advancing generation.
+- **Struct field projection (`<ctor>-<field>-ref`)**: in `pre-racket/base` and
+  `pre-racket`, every field of `(struct ctor ([field : T] ...))` (both `Copy` and
+  linear) automatically gets `<ctor>-<field>-ref : (∀ <binders> (→ (View (Box S)) (View T)))`,
+  symmetric with `box-ref` and `vector-ref`. `Copy` fields normalize directly to `T`
+  while linear fields return `(View T)` for zero-copy chained borrowing (e.g.
+  `(view (p) (box-ref (pair-second-ref p)))`), emitting only targeted `i32.load`s
+  for that field's slots (and zero loads for ZST fields).
+- **Lowering & Path A**: `view` is zero-cost in Wasm and `box-ref` /
+  `<ctor>-<field>-ref` emit only read-only `i32.load`s (zero `i32.store`s); Path A
+  independently tracks a fresh per-`view` borrow token `ρ` and verifies cell state
+  and generation without advancing generation.
 
 ```racket
 (: sum-list (→ (View (Listof i32)) i32))
@@ -546,6 +553,7 @@ Each constructor `s` generates these operations for its declared type `S`:
 | `s->values` | Unpack a stack value of type `S` into `(Values F0 ... Fn-1)` (or `Void` for 0 fields) |
 | `s-put` | Consume `EBox S` and the fields, then return `Box S` |
 | `s-take` | Consume `Box S` and return `EBox S` followed by all fields |
+| `s-field-ref` | Borrow `(View (Box S))` and project field as `(View T)` (`T` for `Copy` fields, `(View T)` for linear fields; zero-store targeted `i32.load`s) |
 | `s-swap-field` | Consume the box and a replacement value, then return the box and the old field |
 | `s-field` | Return the box and a copy of the field |
 | `s-set-field` | Overwrite the field and return the box |

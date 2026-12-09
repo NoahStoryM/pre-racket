@@ -1558,6 +1558,9 @@
          [(pack unpack) '()]
          [(put) (store-fields offsets '())]
          [(take) (load-fields offsets)]
+         [(ref)
+          (box-ref-slots (map (λ (off) (and (not (zero? off)) off))
+                              (field-slot-offsets offset field-slots)))]
          [(read) (load-fields (field-slot-offsets offset field-slots))]
          [(swap) (update-field-slots (field-slot-offsets offset field-slots) #t)]
          [(set) (update-field-slots (field-slot-offsets offset field-slots) #f)])]

@@ -216,6 +216,9 @@
     (define type (cdr field))
     (define fslots (length offsets))
     (define start-offset (if (null? offsets) 0 (car offsets)))
+    (register! (operation-name (format "~a-ref" field-name)) 'ref
+               (list `(View ,box)) (list (view-project type bindings))
+               #:offset start-offset #:field-index idx #:field-slots fslots)
     (register! (operation-name (format "swap-~a" field-name)) 'swap (list box type) (list box type)
                #:offset start-offset #:field-index idx #:field-slots fslots)
     (register! (operation-name (format "swap-~a!" field-name)) 'swap! (list box type) (list type)

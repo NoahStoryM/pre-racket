@@ -76,10 +76,10 @@
   ;; Struct embedding a niche sum field.
   (define bw : (Empty-Boxof Wrap) (ebox))
   (wrap-put! bw (variant 1 8) 9)
-  (define-values (bw2 rs) (wrap-s bw))
-  (set-wrap-y! bw2 12)
-  (define-values (ws wy) (wrap-take! bw2))
-  (debox! bw2)
+  (define rs (view (bw) (wrap-s-ref bw)))
+  (set-wrap-y! bw 12)
+  (define-values (ws wy) (wrap-take! bw))
+  (debox! bw)
   (define v-wrap (i32+ (match+ rs [a a]) (i32+ (match+ ws [b b]) wy)))
   ;; (Values) vs Void vs Unit logical arities.
   (define-values () (ret-empty))
