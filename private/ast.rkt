@@ -205,6 +205,8 @@
      (values callee (append prev-insts (list (list idx raw-arg head-stx))))]
     [_ (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" head-stx)]))
 
+(define current-parse-operations (make-parameter (hasheq)))
+
 (define (parse-expression source scope type-bindings nominals aliases)
   (define datum (syntax-e source))
   (define (subexpression sub) (parse-expression sub scope type-bindings nominals aliases))
@@ -397,9 +399,12 @@
         (expression `(set! ,binder ,(subexpression rhs)) source)]
        [_ (raise-syntax-error 'pre-racket "expected (set! id expr)" source)])]
     [`(,head ,parts ...)
-     #:when (memq (syntax-e head)
-                  '(put! take! swap! box-set! debox! drop-empty-vector!
-                    vector-push! vector-pop! vector-swap! vector-set!))
+     #:when (let ([sym (syntax-e head)])
+              (or (memq sym
+                        '(put! take! swap! box-set! debox! drop-empty-vector!
+                          vector-push! vector-pop! vector-swap! vector-set!))
+                  (let ([op (hash-ref (current-parse-operations) sym #f)])
+                    (and op (memq (nominal-operation-action op) '(put! take! swap! set!))))))
      (define op-sym (syntax-e head))
      (match parts
        [(cons (? identifier? target) rest-args)
@@ -554,6 +559,7 @@
                                        (type-datum other))
                                source)]))
       (definition symbol bindings rest-binding scheme
-        (parse-expression body (extend-scope (hasheq) all-bindings) type-bindings nominals aliases)
+        (parameterize ([current-parse-operations operations])
+          (parse-expression body (extend-scope (hasheq) all-bindings) type-bindings nominals aliases))
         source)))
   (program definitions operations)))
