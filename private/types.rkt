@@ -1084,12 +1084,20 @@
   (define bindings
     (for/list ([binder (in-list binders)])
       (match (syntax->datum binder)
-        [(? symbol? name) `(,name : Type)]
+        [(? symbol? name)
+         (raise-syntax-error
+          'pre-racket
+          (if allow-nat?
+              (format "missing kind annotation on type parameter ~a; write [~a : Word], [~a : Copy], [~a : Nat], or [~a : Prov]"
+                      name name name name name)
+              (format "missing kind annotation on type parameter ~a; write [~a : Word] or [~a : Copy]"
+                      name name name))
+          binder)]
         [(and binding `(,(? symbol?) : ,(? valid-kind?))) binding]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
-                                   "expected a type variable or a Type, Word, Copy, Nat, or Prov binding"
-                                   "expected a type variable or a Type, Word, or Copy binding")
+                                   "expected an explicit kind binding [a : Word], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"
+                                   "expected an explicit kind binding [a : Word], [a : Copy], or [a : Type]")
                                binder)])))
   (define names (map car bindings))
   (define duplicate (check-duplicates names))
@@ -1099,7 +1107,7 @@
     (raise-syntax-error 'pre-racket (format "reserved type name: ~a" name) parameters))
   bindings)
 
-;; Auto-flatten nested (∀ (b1 ...) (∀ (b2 ...) body)) schemes into a single binder list.
+;; Auto-flatten nested (∀ ([a : Word] ...) (∀ ([b : Word] ...) body)) schemes into a single binder list.
 (define (normalize-scheme source [nominals (hasheq)] [aliases (hasheq)])
   (let loop ([stx source] [acc '()])
     (match (syntax->list stx)
