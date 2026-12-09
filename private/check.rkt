@@ -427,7 +427,20 @@
                                       source)]
                  [(bstate-live cur-ver cur-ty) (values cur-ver cur-ty)]
                  [(bstate-consumed last-ver last-ty) (values last-ver last-ty)]
-                 [#f (values b (hash-ref env b))]))
+                 [#f
+                  (cond
+                    [(hash-has-key? env b) (values b (hash-ref env b))]
+                    [(hash-ref version-owners b #f)
+                     => (λ (owner)
+                          ;; Already-resolved immutable SSA value version of `owner`:
+                          ;; preserve its exact SSA identity rather than re-resolving to a newer version.
+                          (when (set-member? (current-frozen) owner)
+                            (raise-syntax-error 'pre-racket
+                                                (format "cannot access frozen binding inside view: ~a"
+                                                        (binding-name owner))
+                                                source))
+                          (values b 'i32))]
+                    [else (values b (hash-ref env b))])]))
              (define bt (resolve raw-bt))
              (unless (or (eq? bt 'i32) (refine-type? bt))
                (raise-syntax-error 'pre-racket
@@ -1880,6 +1893,16 @@
         [else "for/fold"]))
     (define pre-state (unbox state-cell))
     (define pre-extra (unbox extra-gamma-cell))
+    ;; Allowed refinement term references in the loop's result type: only
+    ;; bindings and immutable SSA value versions already established before the loop.
+    (define allowed-outer-vers
+      (let* ([s (for/seteq ([b (in-hash-keys env)]) b)]
+             [s (for/fold ([s s]) ([v (in-hash-keys version-owners)]) (set-add s v))])
+        (for/fold ([s s]) ([(b bs) (in-hash pre-state)])
+          (match bs
+            [(bstate-live v _) (set-add (set-add s b) v)]
+            [(bstate-consumed v _) (set-add (set-add s b) v)]
+            [_ (set-add s b)]))))
     (define probe-gamma gamma)
     (define any-outer-dead? #f)
     (define outer-lets '())
@@ -2626,15 +2649,6 @@
                              source))
                (wrap-outer-lets nlet)])]))
 
-       ;; Allowed refinement term references in the loop's result type: only
-       ;; bindings/value-versions already in scope before entering the for/* form.
-       (define allowed-outer-vers
-         (for/fold ([s (for/seteq ([b (in-hash-keys env)]) b)])
-                   ([(b bs) (in-hash pre-state)])
-           (match bs
-             [(bstate-live v _) (set-add (set-add s b) v)]
-             [(bstate-consumed v _) (set-add (set-add s b) v)]
-             [_ (set-add s b)])))
        (define (has-escaping-refine? ty)
          (let loop ([t (resolve ty)])
            (match t
