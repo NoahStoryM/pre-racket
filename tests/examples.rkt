@@ -13,6 +13,7 @@
          "support.rkt")
 
 (define-runtime-path ex-linear-pipeline "../examples/linear-pipeline.rkt")
+(define-runtime-path ex-list-ops "../examples/list-ops.rkt")
 (define-runtime-path ex-pattern-and-defines "../examples/pattern-and-defines.rkt")
 (define-runtime-path ex-slices-and-ranges "../examples/slices-and-ranges.rkt")
 
@@ -110,6 +111,12 @@
      ex-linear-pipeline
      (list (cons "linear-pipeline-demo" (eval-ok '(150 50 1400))))))
 
+  (test-case "examples/list-ops.rkt (Path A ↔ WABT, opt?=#f/#t)"
+    (check-example-path-a-and-c!
+     "examples/list-ops.rkt"
+     ex-list-ops
+     (list (cons "list-ops-demo" (eval-ok '(163 163 1000 35))))))
+
   (test-case "examples/pattern-and-defines.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!
      "examples/pattern-and-defines.rkt"
@@ -195,8 +202,8 @@
   (test-case "examples/wat/*.wat snapshots stay in sync with all examples/*.rkt"
     (define expected-names (list-example-basenames))
     (define existing-wat-names (list-wat-basenames))
-    (check-true (>= (length expected-names) 14)
-                "expected at least 14 example files in examples/")
+    (check-true (>= (length expected-names) 15)
+                "expected at least 15 example files in examples/")
     (check-equal? existing-wat-names expected-names
                   "examples/wat/*.wat must match examples/*.rkt (no missing or stale .wat files); run `raco pre-racket-examples`")
     (define-values (ok? issues) (check-examples-wat))
