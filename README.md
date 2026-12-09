@@ -284,18 +284,18 @@ as hygienic `syntax-rules` prelude macros.
   `base`/`main`; `define` and `define-values` in `kernel`): any sequential expression
   body (`define`, `let`/`let*`/`let*-values`, `match`/`match+`/`match*`/`match/values`
   arms, `view`, `cond` clauses, `begin`) supports `let*`-style local definitions
-  `(define id rhs)`, `(define-values formals rhs)` (including `. rest`), and
+  `(define id rhs)`, `(define id : T rhs)` / `(: id T) (define id rhs)` (`base`/`main`, desugaring to `(define id (ann rhs T))`), `(define-values formals [: T] rhs)` (including `. rest`; `: T` in `base`/`main` desugars to `(ann rhs T)`), and
   `(match-define pat rhs)` (exhaustive over `rhs`'s type). Each `rhs` evaluates in the
   prior scope, duplicate definition names within the same body block are statically
   rejected, bodies cannot end with a definition, and local function definitions
   `(define (f ...) ...)` are rejected.
-- `(let ([id rhs]) body ...+)` is single-value sugar for `(let-values ([(id) rhs]) (begin body ...+))`.
+- `(let ([id [: T] rhs]) body ...+)` is single-value sugar for `(let-values ([(id) rhs]) (begin body ...+))` (with optional `: T` desugaring to `(ann rhs T)`).
 - **Local `Nat`-polymorphic tail loops** (`named-let` in `kernel`/`base`/`main`, and Typed Racket style named `let` in `base`/`main`):
   - `(named-let name ([n : Nat] ...) ([x : T init] ...) : ReturnType body ...+)`
   - `(let name : ReturnType ([x : T init] ...) body ...+)` and `(let name #:forall ([n : Nat] ...) : ReturnType ([x : T init] ...) body ...+)`
   - Evaluates `init ...` once left-to-right, enforces strict tail-position self-calls `(name arg ...)` (rejecting non-tail calls, cross-`view`/cross-loop calls, and implicit capture of outer owned linear bindings), and lowers directly to Wasm `(block $exit (loop $loop ... (br $loop)))` with $O(1)$ stack space under both `#:opt? #f` and `#:opt? #t`.
 - **Structured iteration (`for/fold`, `for/foldr`, `for/vector`)** (`base`/`main` only; type-directed elaboration onto `named-let` for $O(1)$ stack space):
-  - `(for/fold ([acc-pat init] ...) [#:length len] ([seq-pat seq] ...+) body ...+)` and `(for/foldr ...)`: support irrefutable `match` patterns in both accumulator and sequence clauses, parallel accumulator updates, sequential internal definitions, `set!`, and `!` inside `body ...+`.
+  - `(for/fold ([acc-pat init] ...) [#:length len] ([seq-pat seq] ...+) body ...+)` and `(for/foldr ...)`: support `[acc-id : T init]` type annotations (desugaring to `(ann init T)`), irrefutable `match` patterns in both accumulator and sequence clauses, parallel accumulator updates, sequential internal definitions, `set!`, and `!` inside `body ...+`.
   - `(for/vector [#:length cap] ([seq-pat seq] ...+) body ...+)`: requires a compile-time non-negative integer constant capacity (from `#:length` or a constant-length sequence) and builds a `(Vectorof ElemType cap 0)` (supporting linear elements such as `Box`).
   - Sequences (all outer expressions and `#:length` evaluated once left-to-right, with static lockstep length equality across parallel sequences):
     - `(in-range n)`, `(in-range start end)`, and `(in-range start end step)` (constant non-zero `step` with overflow-free bounds proof), refining loop indices in `Γ`.
@@ -306,8 +306,8 @@ as hygienic `syntax-rules` prelude macros.
   - **10 `!` container primitives** (`base`/`main` only; first argument must be a local lexical variable identifier acquired before evaluating remaining arguments):
     - Box: `(put! eb val)` (`EBox A → Box A`, returns `Void`), `(take! b)` (`Box A → EBox A`, returns `A`), `(swap! b val)` (`Box A → Box A`, returns old `A`), `(box-set! b val)` (`Copy`-element specialization of `swap!`, returns `Void` with zero dead loads), `(debox! eb)` (consumes `EBox A`, returns `Void`).
     - Vector / Slice: `(vector-push! vec idx val)` (`Slice p A f (+ e 1) → Slice p A (+ f 1) e`, returns `Void`), `(vector-pop! vec len)` (`Slice p A (+ f 1) e → Slice p A f (+ e 1)`, returns `A`), `(vector-swap! vec idx val)` (`Slice p A f e → Slice p A f e`, returns old `A`), `(vector-set! vec idx val)` (`Copy`-element specialization of `vector-swap!`, returns `Void` with zero dead loads), `(drop-empty-vector! vec)` (consumes empty `Root` vector, returns `Void`).
-- `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
-  implicit `begin` body.
+- `(let* ([id [: T] rhs] ...) body ...+)` and `(let*-values ([formals [: T] rhs] ...) body ...+)` are sequential binding sugar with an
+  implicit `begin` body (allowing mixed annotated `[... : T rhs]` and unannotated `[... rhs]` clauses).
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.

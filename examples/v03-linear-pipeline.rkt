@@ -61,7 +61,7 @@
   (define weights0
     (for/vector #:length 5 ([i (in-range 5)])
       (i32+ i 1)))
-  (define running0 (ann (ebox) (EBox i32)))
+  (define running0 : (EBox i32) (ebox))
   (put! running0 0)
   (define-values (weights running checksum)
     (prefix-update-weights weights0 running0))

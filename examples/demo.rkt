@@ -34,7 +34,7 @@
 ;; Expected output: (42 42 7)
 (: lifecycle (→ (Values i32 i32 i32)))
 (define (lifecycle)
-  (define b (ann (ebox) (EBox i32)))
+  (define b : (EBox i32) (ebox))
   (put! b 41)
   (set! b (inc-box b))
   (define before (view (b) (box-ref b)))

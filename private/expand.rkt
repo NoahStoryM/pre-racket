@@ -294,7 +294,25 @@
   ;; visible only to subsequent forms, duplicates in the same body are rejected),
   ;; while ordinary intermediate expressions desugar via a hygienic fresh discarded
   ;; rest binder that keeps user lexical scope (including outer `_`) untouched.
-  (define (walk-body bodies ctx call [seen '()])
+  (define (scope-pending child pending-annots)
+    (for/list ([entry (in-list pending-annots)])
+      (list (internal-definition-context-add-scopes child (car entry))
+            (internal-definition-context-add-scopes child (cadr entry))
+            (caddr entry))))
+  (define (find-pending id pending-annots)
+    (ormap (λ (entry) (and (bound-identifier=? (car entry) id) entry)) pending-annots))
+  (define (remove-pending id pending-annots)
+    (filter (λ (entry) (not (bound-identifier=? (car entry) id))) pending-annots))
+  (define (check-no-pending! pending-annots)
+    (unless (null? pending-annots)
+      (define oldest (car (reverse pending-annots)))
+      (define ann-id (car oldest))
+      (define ann-site (caddr oldest))
+      (raise-syntax-error 'pre-racket
+                          (format "dangling internal type annotation (: ~a ...); no matching (define ~a expr) in body"
+                                  (syntax-e ann-id) (syntax-e ann-id))
+                          ann-site)))
+  (define (walk-body bodies ctx call [seen '()] [pending-annots '()])
     (match bodies
       [(cons first rest)
        (define site (or (syntax-property first source-key) call first))
@@ -313,34 +331,127 @@
           (define expanded
             (syntax-local-apply-transformer (pre-racket-rule-transform (cdr head-macro))
                                             (car head-macro) 'expression ctx first))
-          (walk-body (cons expanded rest) ctx site seen)]
+          (walk-body (cons expanded rest) ctx site seen pending-annots)]
+         [(local-def-head? ':)
+          (when (eq? tier 'kernel)
+            (raise-syntax-error 'pre-racket
+                                "internal (: id Type) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                site))
+          (syntax-parse first
+            [(_ ann-id:id ty)
+             (when (find-pending #'ann-id pending-annots)
+               (raise-syntax-error 'pre-racket
+                                   (format "duplicate internal type annotation for ~a"
+                                           (syntax-e #'ann-id))
+                                   site))
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   (format "dangling internal type annotation (: ~a ...); no matching (define ~a expr) in body"
+                                           (syntax-e #'ann-id) (syntax-e #'ann-id))
+                                   site))
+             (walk-body rest ctx call seen (cons (list #'ann-id #'ty site) pending-annots))]
+            [_ (raise-syntax-error 'pre-racket "expected (: id Type)" site)])]
          [(local-def-head? 'define)
           (syntax-parse first
+            #:datum-literals (:)
             [(_ (fn:id . _) _ ...)
              (raise-syntax-error 'pre-racket
                                  "local function definitions are not supported; define top-level functions instead"
                                  site)]
+            [(_ id:id : ty rhs)
+             (when (eq? tier 'kernel)
+               (raise-syntax-error 'pre-racket
+                                   "inline (define id : Type expr) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                   site))
+             (when (find-pending #'id pending-annots)
+               (raise-syntax-error 'pre-racket
+                                   (format "duplicate type annotation for ~a; cannot combine (: ~a ...) with (define ~a : ...)"
+                                           (syntax-e #'id) (syntax-e #'id) (syntax-e #'id))
+                                   site))
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   "body cannot end with a definition; a final expression is required"
+                                   site))
+             (check-body-duplicates! (list #'id) seen call)
+             (define ann-rhs
+               (datum->syntax first
+                              (list (datum->syntax first 'ann site) #'rhs #'ty)
+                              site))
+             (define rhs* (walk ann-rhs ctx call))
+             (define child (syntax-local-make-definition-context ctx))
+             (define id-in (internal-definition-context-add-scopes child #'id))
+             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define pending-in (scope-pending child pending-annots))
+             (define id* (car (bind-group! (list id-in) child call)))
+             (define seen* (cons id-in seen-in))
+             (datum->syntax first
+                            (list #'let-values
+                                  (list (list (list id*) rhs*))
+                                  (walk-body rest-in child call seen* pending-in))
+                            site)]
             [(_ id:id rhs)
              (when (null? rest)
                (raise-syntax-error 'pre-racket
                                    "body cannot end with a definition; a final expression is required"
                                    site))
              (check-body-duplicates! (list #'id) seen call)
-             (define rhs* (walk #'rhs ctx call))
+             (define pending-entry (find-pending #'id pending-annots))
+             (define rhs-to-walk
+               (if pending-entry
+                   (datum->syntax first
+                                  (list (datum->syntax first 'ann site) #'rhs (cadr pending-entry))
+                                  site)
+                   #'rhs))
+             (define rhs* (walk rhs-to-walk ctx call))
+             (define remaining-pending
+               (if pending-entry (remove-pending #'id pending-annots) pending-annots))
              (define child (syntax-local-make-definition-context ctx))
              (define id-in (internal-definition-context-add-scopes child #'id))
              (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
              (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define pending-in (scope-pending child remaining-pending))
              (define id* (car (bind-group! (list id-in) child call)))
              (define seen* (cons id-in seen-in))
              (datum->syntax first
                             (list #'let-values
                                   (list (list (list id*) rhs*))
-                                  (walk-body rest-in child call seen*))
+                                  (walk-body rest-in child call seen* pending-in))
                             site)]
-            [_ (raise-syntax-error 'pre-racket "expected (define id expr)" site)])]
+            [_ (raise-syntax-error 'pre-racket "expected (define id expr) or (define id : Type expr)" site)])]
          [(local-def-head? 'define-values)
           (syntax-parse first
+            #:datum-literals (:)
+            [(_ formals : ty rhs)
+             (when (eq? tier 'kernel)
+               (raise-syntax-error 'pre-racket
+                                   "inline (define-values formals : Type expr) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                   site))
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   "body cannot end with a definition; a final expression is required"
+                                   site))
+             (define-values (fixed-raw rest-raw) (parse-let-values-formals #'formals call))
+             (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
+             (check-body-duplicates! all-raw seen call)
+             (define ann-rhs
+               (datum->syntax first
+                              (list (datum->syntax first 'ann site) #'rhs #'ty)
+                              site))
+             (define rhs* (walk ann-rhs ctx call))
+             (define child (syntax-local-make-definition-context ctx))
+             (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
+             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define pending-in (scope-pending child pending-annots))
+             (define all* (bind-group! all-in child call))
+             (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
+             (define seen* (append all-in seen-in))
+             (datum->syntax first
+                            (list #'let-values
+                                  (list (list pat* rhs*))
+                                  (walk-body rest-in child call seen* pending-in))
+                            site)]
             [(_ formals rhs)
              (when (null? rest)
                (raise-syntax-error 'pre-racket
@@ -354,15 +465,16 @@
              (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
              (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
              (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define pending-in (scope-pending child pending-annots))
              (define all* (bind-group! all-in child call))
              (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
              (define seen* (append all-in seen-in))
              (datum->syntax first
                             (list #'let-values
                                   (list (list pat* rhs*))
-                                  (walk-body rest-in child call seen*))
+                                  (walk-body rest-in child call seen* pending-in))
                             site)]
-            [_ (raise-syntax-error 'pre-racket "expected (define-values formals expr)" site)])]
+            [_ (raise-syntax-error 'pre-racket "expected (define-values formals expr) or (define-values formals : Type expr)" site)])]
          [(local-def-head? 'match-define)
           (when (eq? tier 'kernel)
             (raise-syntax-error 'pre-racket
@@ -376,12 +488,13 @@
                                    site))
              (define rhs* (walk #'rhs ctx call))
              (define-values (pats* body*)
-               (expand-pattern-arm (list #'pat) rest ctx call #:seen seen #:add-to-seen? #t))
+               (expand-pattern-arm (list #'pat) rest ctx call #:seen seen #:add-to-seen? #t #:pending-annots pending-annots))
              (datum->syntax first
                             (list #'match rhs* (datum->syntax first (list (car pats*) body*) site))
                             site)]
             [_ (raise-syntax-error 'pre-racket "expected (match-define pattern expr)" site)])]
          [(null? rest)
+          (check-no-pending! pending-annots)
           (walk first ctx call)]
          [else
           (define first* (walk first ctx call))
@@ -389,9 +502,9 @@
           (datum->syntax first
                          (list #'let-values
                                (list (list discard* first*))
-                               (walk-body rest ctx call seen))
+                               (walk-body rest ctx call seen pending-annots))
                          site)])]))
-  (define (expand-pattern-arm pats-raw bodies ctx call #:seen [seen '()] #:add-to-seen? [add-to-seen? #f])
+  (define (expand-pattern-arm pats-raw bodies ctx call #:seen [seen '()] #:add-to-seen? [add-to-seen? #f] #:pending-annots [pending-annots '()])
     (define arm-ctx (syntax-local-make-definition-context ctx))
     (define leaf-ids '())
     (define (normalize-tag-pat pat)
@@ -492,7 +605,8 @@
     (define bodies-in
       (map (λ (b) (internal-definition-context-add-scopes arm-ctx b)) bodies))
     (define next-seen (if add-to-seen? (append leaves-in seen-in) '()))
-    (values pats* (walk-body bodies-in arm-ctx call next-seen)))
+    (define pending-in (scope-pending arm-ctx pending-annots))
+    (values pats* (walk-body bodies-in arm-ctx call next-seen pending-in)))
   (define (walk form ctx [call #f])
     (define site (or (syntax-property form source-key) call form))
     (define (rebuild items) (datum->syntax form items site))
@@ -515,7 +629,7 @@
             #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set!
                               for/fold for/foldr for/vector in-range in-vector
                               put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
-                               begin let let* let*-values absurd and or define define-values match-define define-syntax define-syntax-rule syntax-rules)
+                               begin let let* let*-values absurd and or : define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
@@ -534,6 +648,14 @@
              (raise-syntax-error 'pre-racket
                                  "local function definitions are not supported; define top-level functions instead"
                                  site)]
+            [(: . _)
+             (if (eq? tier 'kernel)
+                 (raise-syntax-error 'pre-racket
+                                     "internal (: id Type) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                     site)
+                 (raise-syntax-error 'pre-racket
+                                     "internal (: id Type) is only allowed before (define id expr) in a body"
+                                     site))]
             [(define . _)
              (raise-syntax-error 'pre-racket
                                  "define is only allowed as an internal definition followed by a body expression"
@@ -872,6 +994,13 @@
                     (for/list ([cl (in-list acc-list)])
                       (define csite (or (syntax-property cl source-key) call cl))
                       (syntax-parse cl
+                        #:datum-literals (:)
+                        [(acc-id:id : ty init-e)
+                         (define ann-init
+                           (datum->syntax cl
+                                          (list (datum->syntax cl 'ann csite) #'init-e #'ty)
+                                          csite))
+                         (list #'acc-id (sub ann-init) cl csite)]
                         [(pat init-e) (list #'pat (sub #'init-e) cl csite)]
                         [_ (raise-syntax-error 'pre-racket (format "expected [pat init] accumulator clause in ~a" fh) csite)])))
                   (define len* (and len-stx (sub len-stx)))
