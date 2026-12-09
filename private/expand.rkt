@@ -512,12 +512,14 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let
+            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set!
+                              put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
                                begin let let* let*-values absurd and or define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values match-define apply cond and or define-syntax define-syntax-rule syntax-rules)))
+                               '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values match-define apply cond and or define-syntax define-syntax-rule syntax-rules
+                                 put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!)))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                          (syntax-e #'kw))
@@ -774,6 +776,67 @@
                [_ (raise-syntax-error 'pre-racket
                                       "expected (named-let name ([n : Nat] ...) ([x : Type init] ...) : ReturnType body ...+)"
                                       site)])]
+            [(set! target rhs)
+             (unless (identifier? #'target)
+               (raise-syntax-error 'pre-racket "set! target must be a local variable identifier"
+                                   (or (syntax-property #'target source-key) call #'target)))
+             (define tsite (or (syntax-property #'target source-key) call #'target))
+             (when (or (reserved-name? (syntax-e #'target)) (eq? (syntax-e #'target) '_))
+               (raise-syntax-error 'pre-racket
+                                   (format "set! target must be a local variable identifier, got ~a" (syntax-e #'target))
+                                   tsite))
+             (define tb (binding #'target ctx))
+             (when (and (pair? tb) (eq? (car tb) 'loop))
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot set! named-let loop name ~a" (syntax-e #'target))
+                                   tsite))
+             (unless (symbol? tb)
+               (raise-syntax-error 'pre-racket
+                                   (format "set! target must be a local lexical variable: ~a" (syntax-e #'target))
+                                   tsite))
+             (define target* (datum->syntax #'target tb tsite))
+             (rebuild (list #'set! target* (sub #'rhs)))]
+            [(set! . _)
+             (raise-syntax-error 'pre-racket "expected (set! id expr)" site)]
+            [(op:id parts ...)
+             #:when (memq (syntax-e #'op)
+                          '(put! take! swap! box-set! debox! drop-empty-vector!
+                            vector-push! vector-pop! vector-swap! vector-set!))
+             (define op-sym (syntax-e #'op))
+             (define expected-arity
+               (case op-sym
+                 [(take! debox! drop-empty-vector!) 1]
+                 [(put! swap! box-set! vector-pop!) 2]
+                 [(vector-push! vector-swap! vector-set!) 3]))
+             (define arg-list (syntax->list #'(parts ...)))
+             (unless (= (length arg-list) expected-arity)
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: expected ~a argument(s), got ~a"
+                                           op-sym expected-arity (length arg-list))
+                                   site))
+             (define target (car arg-list))
+             (define tsite (or (syntax-property target source-key) call target))
+             (unless (identifier? target)
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: first argument must be a local variable identifier" op-sym)
+                                   tsite))
+             (when (or (reserved-name? (syntax-e target)) (eq? (syntax-e target) '_))
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: first argument must be a local variable identifier, got ~a"
+                                           op-sym (syntax-e target))
+                                   tsite))
+             (define tb (binding target ctx))
+             (when (and (pair? tb) (eq? (car tb) 'loop))
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: cannot mutate named-let loop name ~a" op-sym (syntax-e target))
+                                   tsite))
+             (unless (symbol? tb)
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: first argument must be a local lexical variable: ~a"
+                                           op-sym (syntax-e target))
+                                   tsite))
+             (define target* (datum->syntax target tb tsite))
+             (rebuild (list* #'op target* (map sub (cdr arg-list))))]
             [(_ arg ...)
              (define head-b (binding #'head ctx))
              (define head*
