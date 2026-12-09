@@ -200,14 +200,14 @@
   '((define-type Int i32)
     (define-type (Option a) (⊕ a 1))
     (struct nil () #:type-name Nil)
-    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (: mk-nil (∀ (a) (→ (Listof a))))
     (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-    (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
+    (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
     (: swap-pair (∀ (a) (∀ (b) (→ a b (Values b a)))))
     (define (swap-pair x y) (values y x))
@@ -217,14 +217,14 @@
       (let-values ([(eb v) (take xs)])
         (match+ v
           [(nil) (debox eb) acc]
-          [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
+          [(lcons h t) (rev-onto t (put eb (variant 1 (lcons h acc))))])))
 
     (: sum-list (→ (Listof Int) Int))
     (define (sum-list xs)
       (let-values ([(eb v) (take xs)])
         (match+ v
           [(nil) (debox eb) 0]
-          [(cons h t) (debox eb) (i32+ h (sum-list t))])))
+          [(lcons h t) (debox eb) (i32+ h (sum-list t))])))
 
     (: fin-index (→ 3 Int))
     (define (fin-index t)
@@ -406,7 +406,7 @@
 
 (define boxed-listof-program
   '((struct nil () #:type-name Nil)
-    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (: mk-nil (∀ (a) (→ (Listof a))))
@@ -415,7 +415,7 @@
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
     (define (mk-cons x xs)
-      (put (ebox) (variant 1 (cons x xs))))
+      (put (ebox) (variant 1 (lcons x xs))))
 
     (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
@@ -424,8 +424,8 @@
           [(variant 0 (nil))
            (debox eb)
            acc]
-          [(variant 1 (cons h t))
-           (rev-onto t (put eb (variant 1 (cons h acc))))])))
+          [(variant 1 (lcons h t))
+           (rev-onto t (put eb (variant 1 (lcons h acc))))])))
 
     (: fold-digits (→ (Listof i32) i32 i32 (Values i32 i32)))
     (define (fold-digits xs acc len)
@@ -434,7 +434,7 @@
           [(variant 0 (nil))
            (debox eb)
            (values acc len)]
-          [(variant 1 (cons h t))
+          [(variant 1 (lcons h t))
            (debox eb)
            (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
                              (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h)))
@@ -455,7 +455,7 @@
     (define-type Bool (⊕ False True))
     (struct point ([x : i32] [y : i32]) #:type-name Point)
     (struct nil () #:type-name Nil)
-    (struct (a) cons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
+    (struct (a) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (: make-bool (→ i32 Bool))
@@ -477,13 +477,13 @@
     (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
       (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) acc]
-        [(cons h t)
-         (rev-onto t (put eb (variant 1 (cons h acc))))])))
+        [(lcons h t)
+         (rev-onto t (put eb (variant 1 (lcons h acc))))])))
 
     (: fold-digits (→ (Listof i32) i32 i32))
     (define (fold-digits xs acc)
       (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) acc]
-        [(cons h t)
+        [(lcons h t)
          (debox eb)
          (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
                            (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))])))
@@ -492,7 +492,7 @@
     (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-    (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
+    (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
     (: match-probe (→ (Values i32 i32 i32 i32)))
     (define (match-probe)
@@ -512,28 +512,28 @@
     (struct nil () #:type-name Nil)
     (struct point ([x : i32] [y : i32]) #:type-name Point)
     (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
-    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (: mk-nil (∀ (a) (→ (Listof a))))
     (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-    (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
+    (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
     (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
       (let-values ([(eb node) (take xs)])
         (match+ node
           [(nil) (debox eb) acc]
-          [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
+          [(lcons h t) (rev-onto t (put eb (variant 1 (lcons h acc))))])))
 
     (: fold-digits (→ (Listof i32) i32 i32))
     (define (fold-digits xs acc)
       (let-values ([(eb node) (take xs)])
         (match+ node
           [(nil) (debox eb) acc]
-          [(cons h t)
+          [(lcons h t)
            (debox eb)
            (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
                              (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))])))
@@ -918,7 +918,7 @@ SOURCE
 
 (define view-diff-program
   '((struct nil () #:type-name Nil)
-    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
     (struct unit () #:type-name Unit)
     (struct bundle ([u : Unit] [eb : (Empty-Boxof i32)] [b : (Box i32)]) #:type-name Bundle)
@@ -929,24 +929,24 @@ SOURCE
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
     (define (mk-cons h t)
-      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
     (: free-list (→ (Listof i32) i32))
     (define (free-list xs)
       (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) 0]
-        [(cons h t) (debox eb) (i32+ h (free-list t))])))
+        [(lcons h t) (debox eb) (i32+ h (free-list t))])))
 
     (: sum-list (→ (View (Listof i32)) i32))
     (define (sum-list xs)
       (match+ (box-ref xs)
         [(nil) 0]
-        [(cons h t) (i32+ h (sum-list t))]))
+        [(lcons h t) (i32+ h (sum-list t))]))
 
     (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
     (define (get-tail xs)
       (match+ (box-ref xs)
         [(nil) xs]
-        [(cons _ t) t]))
+        [(lcons _ t) t]))
 
     (: pick (→ Boolean (View (Listof i32)) (View (Listof i32)) (View (Listof i32))))
     (define (pick flag a b) (if flag a b))
@@ -1008,7 +1008,7 @@ SOURCE
 
 (define idempotent-view-diff-program
   '((struct nil () #:type-name Nil)
-    (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (define-syntax-rule (read-with-view b)
@@ -1020,18 +1020,18 @@ SOURCE
 
     (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
     (define (mk-cons h t)
-      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
+      (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
     (: free-list (→ (Listof i32) i32))
     (define (free-list xs)
       (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) 0]
-        [(cons h t) (debox eb) (i32+ h (free-list t))])))
+        [(lcons h t) (debox eb) (i32+ h (free-list t))])))
 
     (: sum-list (→ (View (Listof i32)) i32))
     (define (sum-list xs)
       (match+ (box-ref xs)
         [(nil) 0]
-        [(cons h t) (i32+ h (sum-list t))]))
+        [(lcons h t) (i32+ h (sum-list t))]))
 
     (: sum-via-review (→ (View (Listof i32)) i32))
     (define (sum-via-review xs)
