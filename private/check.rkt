@@ -401,23 +401,43 @@
     (for/fold ([g gamma]) ([b (in-list binders)] [t (in-list types)])
       (gamma-add-binder g b t)))
 
+  (define (subst-refine-pred-bindings pred subs)
+    (let walk ([p pred])
+      (match p
+        [(refine-var name key) (refine-var name (hash-ref subs key key))]
+        [(cons a d) (cons (walk a) (walk d))]
+        [_ p])))
+
   (define (validate-refine-type! type env source)
     (let loop ([t type])
       (match t
-        [`(Refine ,_ ,pred)
-         (for ([b (in-list (refine-pred-bindings pred))])
-           (when (set-member? (current-frozen) b)
-             (raise-syntax-error 'pre-racket
-                                 (format "cannot access frozen binding inside view: ~a" (binding-name b))
-                                 source))
-           (define bt (resolve (hash-ref env b)))
-           (unless (or (eq? bt 'i32) (refine-type? bt))
-             (raise-syntax-error 'pre-racket
-                                 (format "Refine predicate variable ~a must have type i32 or Refine, got ~s"
-                                         (binding-name b) (type-datum bt))
-                                 source)))]
-        [`(,_ ,elems ...) (for-each loop elems)]
-        [_ (void)])))
+        [`(Refine ,v ,pred)
+         (define subs
+           (for/hasheq ([b (in-list (refine-pred-bindings pred))])
+             (when (set-member? (current-frozen) b)
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot access frozen binding inside view: ~a" (binding-name b))
+                                   source))
+             (define-values (ver raw-bt)
+               (match (state-ref b)
+                 [(bstate-acquired)
+                  (raise-syntax-error 'pre-racket
+                                      (format "cannot access binding ~a while it is acquired by an in-place ! operation"
+                                              (binding-name b))
+                                      source)]
+                 [(bstate-live cur-ver cur-ty) (values cur-ver cur-ty)]
+                 [(bstate-consumed last-ver last-ty) (values last-ver last-ty)]
+                 [#f (values b (hash-ref env b))]))
+             (define bt (resolve raw-bt))
+             (unless (or (eq? bt 'i32) (refine-type? bt))
+               (raise-syntax-error 'pre-racket
+                                   (format "Refine predicate variable ~a must have type i32 or Refine, got ~s"
+                                           (binding-name b) (type-datum bt))
+                                   source))
+             (values b ver)))
+         `(Refine ,v ,(subst-refine-pred-bindings pred subs))]
+        [`(,ctor ,elems ...) `(,ctor ,@(map loop elems))]
+        [_ t])))
 
   (define (walk type)
     (define next (hash-ref links type #f))
@@ -954,6 +974,41 @@
           [_ inputs])
         inputs))
 
+  (define (flatten-and-conjuncts p)
+    (match p
+      [`(and ,ps ...) (append-map flatten-and-conjuncts ps)]
+      [_ (list p)]))
+
+  (define (join-scalar-types a t cur-gamma)
+    (cond
+      [(and (refine-type? a) (refine-type? t))
+       (match-define `(Refine ,v1 ,p1) a)
+       (match-define `(Refine ,_v2 ,p2) t)
+       (cond
+         [(refine-alpha-equal? a t) a]
+         [else
+          (define cs1 (flatten-and-conjuncts p1))
+          (define cs2 (flatten-and-conjuncts p2))
+          (define dummy (binding (gensym 'rjoin) #f))
+          (define g1 (cons (ast-pred->solver-pred p1 #f (lin-var dummy) resolve-nat) cur-gamma))
+          (define g2 (cons (ast-pred->solver-pred p2 #f (lin-var dummy) resolve-nat) cur-gamma))
+          (define keep1
+            (for/list ([c (in-list cs1)]
+                       #:when (or (member c cs2)
+                                  (eq? (refine-prove g2 (ast-pred->solver-pred c #f (lin-var dummy) resolve-nat)) 'proved)))
+              c))
+          (define keep2
+            (for/list ([c (in-list cs2)]
+                       #:when (and (not (member c keep1))
+                                   (eq? (refine-prove g1 (ast-pred->solver-pred c #f (lin-var dummy) resolve-nat)) 'proved)))
+              c))
+          (define common (remove-duplicates (append keep1 keep2)))
+          (cond
+            [(null? common) 'i32]
+            [(= (length common) 1) `(Refine ,v1 ,(car common))]
+            [else `(Refine ,v1 (and ,@common))])])]
+      [else 'i32]))
+
   ;; Join flow-sensitive post-states across control-flow branches.
   ;; Each entry in `branch-entries` is (list branch-expr dead? post-state post-extra arm-source).
   ;; Returns (values joined-state joined-extra join-decls per-branch-moves-hash).
@@ -971,10 +1026,13 @@
          (for/fold ([st (hasheq)]) ([(b pre-bs) (in-hash pre-state)])
            (define b-states (for/list ([e (in-list live-entries)]) (hash-ref (caddr e) b)))
            (define all-consumed? (andmap bstate-consumed? b-states))
+           (define all-acquired? (andmap bstate-acquired? b-states))
            (define all-live? (andmap bstate-live? b-states))
            (cond
              [all-consumed?
               (hash-set st b (car b-states))]
+             [all-acquired?
+              (hash-set st b (bstate-acquired))]
              [(not all-live?)
               (cond
                 [(and (equal? context "if") (= (length live-entries) 2))
@@ -1023,9 +1081,7 @@
                      (cond
                        [(and (or (eq? a 'i32) (refine-type? a))
                              (or (eq? t 'i32) (refine-type? t)))
-                        (if (and (refine-type? a) (refine-type? t) (refine-alpha-equal? a t))
-                            a
-                            'i32)]
+                        (join-scalar-types a t cur-gamma)]
                        [else
                         (unify! acc ty source
                                 (format "~a: incompatible types for ~a across branches" context (binding-name b))
@@ -2228,8 +2284,7 @@
                                             tag (length target-types))
                                     source))])]
         [`(ann ,value ,type)
-         (define annotated (substitute-type type (current-rigid-types)))
-         (validate-refine-type! annotated env source)
+         (define annotated (validate-refine-type! (substitute-type type (current-rigid-types)) env source))
          (define want-types (unpack-channel-type annotated))
          (define got-res (parameterize ([current-tail-loop #f]) (infer value env want-types reachable? gamma)))
          (unless (result-dead? got-res)
@@ -2252,6 +2307,7 @@
          (define rhs-res (infer-single-result rhs "set! rhs" #f reachable? gamma))
          (cond
            [(result-dead? rhs-res)
+            (hash-set! rewritten expr (expression `(set-version! #f #f ,rhs) source))
             (dead-result)]
            [else
             (define rhs-ty (car (check-result-types rhs-res)))
@@ -2265,10 +2321,10 @@
               [(bstate-live _ old-ty)
                (define rt (resolve old-ty))
                (cond
-                 [(unrestricted-type? rt) (void)]
-                 [(definitely-linear-type? rt)
+                 [(copyable-type? rt) (void)]
+                 [(or (definitely-linear-type? rt) (contains-view? rt))
                   (raise-syntax-error 'pre-racket
-                                      (format "cannot overwrite live linear binding ~a via set!; consume it first"
+                                      (format "cannot overwrite live non-Copy binding ~a via set!; only Copy or consumed bindings may be assigned"
                                               (binding-name binder))
                                       source)]
                  [else
@@ -2296,12 +2352,11 @@
          (define template-subs
            (for/fold ([s outer-rigid]) ([n (in-list nat-names)])
              (hash-set s n (lin-var n))))
-         (define param-types-template (map (λ (t) (substitute-type t template-subs)) raw-param-types))
-         (define ret-types-template (unpack-channel-type (substitute-type raw-ret-type template-subs)))
-         (for ([pt (in-list param-types-template)])
-           (validate-refine-type! pt env source))
-         (for ([rt (in-list ret-types-template)])
-           (validate-refine-type! rt env source))
+         (define param-types-template
+           (map (λ (t) (validate-refine-type! (substitute-type t template-subs) env source)) raw-param-types))
+         (define ret-types-template
+           (map (λ (t) (validate-refine-type! t env source))
+                (unpack-channel-type (substitute-type raw-ret-type template-subs))))
          ;; Entry check: instantiate fresh Nat unknowns and check inits left-to-right in outer env.
          (define init-nat-pairs
            (for/list ([n (in-list nat-names)])
@@ -3504,6 +3559,7 @@
          (set! copy-checks (cons (list expr op elem-var source reachable?) copy-checks)))
        (cond
          [(dead-expr? val-arg)
+          (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver #f ,old-ty #f (,val-arg)) source))
           (dead-result)]
          [else
           (define new-ver (fresh-version binder source))
@@ -3612,6 +3668,7 @@
          (set! copy-checks (cons (list expr op elem-var source reachable?) copy-checks)))
        (cond
          [(or idx-dead? (dead-expr? val-arg))
+          (hash-set! rewritten expr (expression `(bang-op ,op ,old-ver #f ,old-ty #f (,idx-arg ,val-arg)) source))
           (dead-result)]
          [else
           (define new-ver (fresh-version binder source))
@@ -3656,6 +3713,7 @@
        (set! instances (cons (list expr 'vector-pop! source elem-var 'VectorElem reachable?) instances))
        (cond
          [(dead-expr? idx-arg)
+          (hash-set! rewritten expr (expression `(bang-op vector-pop! ,old-ver #f ,old-ty #f (,idx-arg)) source))
           (dead-result)]
          [else
           (define new-ver (fresh-version binder source))
@@ -3773,9 +3831,9 @@
     (match-define (list set-expr binder old-ty set-source set-reachable?) wc)
     (when (and set-reachable? (not (dead-expr? set-expr)))
       (define rt (resolve old-ty))
-      (unless (unrestricted-type? rt)
+      (unless (copyable-type? rt)
         (raise-syntax-error 'pre-racket
-                            (format "cannot overwrite live linear binding ~a via set!; consume it first"
+                            (format "cannot overwrite live non-Copy binding ~a via set!; only Copy or consumed bindings may be assigned"
                                     (binding-name binder))
                             set-source))))
   ;; Verify Copy-element requirement for box-set! and vector-set! after full unification.
@@ -3783,7 +3841,7 @@
     (match-define (list call-expr op elem-var cc-source cc-reachable?) cc)
     (when (and cc-reachable? (not (dead-expr? call-expr)))
       (define rt (resolve elem-var))
-      (unless (unrestricted-type? rt)
+      (unless (copyable-type? rt)
         (raise-syntax-error 'pre-racket
                             (format "~a: element type must be Copy, got ~s" op (type-datum rt))
                             cc-source))))
@@ -3812,7 +3870,7 @@
               [(or `(const ,_) `(bool ,_) `(var ,_)) form]
               [`(ann ,v ,t) `(ann ,(rw v) ,t)]
               [`(view ,pairs ,b) `(view ,pairs ,(rw b))]
-              [`(set-version! ,nv ,vt ,r) `(set-version! ,nv ,(resolve vt) ,(rw r))]
+              [`(set-version! ,nv ,vt ,r) `(set-version! ,nv ,(and vt (resolve vt)) ,(rw r))]
               [`(bang-op ,op ,ov ,nv ,ot ,nt ,as)
                `(bang-op ,op ,ov ,nv ,(resolve ot) ,(and nt (resolve nt)) ,(map rw as))]
               [`(with-locals ,decls ,inner)
@@ -3898,9 +3956,10 @@
             [`(ann ,value ,_) (use value state)]
             [`(set-version! ,new-ver ,val-ty ,rhs)
              (define after-rhs (use rhs state))
-             (if (dead? after-rhs)
-                 'dead
-                 (available-add after-rhs (list new-ver) (list val-ty)))]
+             (cond
+               [(dead? after-rhs) 'dead]
+               [new-ver (available-add after-rhs (list new-ver) (list val-ty))]
+               [else after-rhs])]
             [`(bang-op ,_op ,old-ver ,new-ver ,old-ty ,new-ty ,args)
              (define after-acquire
                (cond

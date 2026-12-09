@@ -593,7 +593,8 @@
         [`(set-version! ,new-ver ,_val-ty ,rhs)
          (match (eval-expr rhs env)
            [(list v)
-            (hash-set! (current-version-env) new-ver v)
+            (when new-ver
+              (hash-set! (current-version-env) new-ver v))
             (list void-val)]
            [_ (trap! 'arity)])]
         [`(with-locals ,_decls ,inner)

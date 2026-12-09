@@ -399,7 +399,7 @@
 
   ;; 2. Post-RHS writability, linearity & Copy checks
   (reject "set! rejects overwriting live linear binding"
-          #rx"cannot overwrite live linear binding"
+          #rx"cannot overwrite live non-Copy binding"
           '((: bad (→ i32))
             (define (bad)
               (define b (put (ann (ebox) (EBox i32)) 1))
@@ -678,6 +678,143 @@
                     (begin
                       (set! outer (i32+ outer 1))
                       (loop (i32- i 1))))))))
+
+  ;; ------------------------------------------------------------------
+  ;; PR #70 Sol review regressions (P1 / P2 / P3)
+  ;; ------------------------------------------------------------------
+  (test-case "P1: new Refine annotation resolves current SSA version; prior snapshot keeps old version"
+    (define prog
+      '((: test-refine-ssa (→ i32))
+        (define (test-refine-ssa)
+          (define x 0)
+          (define y (ann 0 (Refine [r : i32] (= r x))))
+          (set! x 1)
+          (define z (ann 1 (Refine [r : i32] (= r x))))
+          (define y0 (ann y (Refine [r : i32] (= r 0))))
+          (i32+ y0 z))))
+    (check-path-a-and-c! prog `(("test-refine-ssa" . ,(eval-ok '(1))))))
+
+  (reject "P1: new Refine annotation rejects pre-assignment value after set!"
+          #rx"refinement|cannot prove|refuted"
+          '((: probe (→ i32))
+            (define (probe)
+              (define x 0)
+              (set! x 1)
+              (ann 0 (Refine [r : i32] (= r x))))))
+
+  (reject "P1: Refine annotation rejects binding whose type was mutated to non-scalar"
+          #rx"must have type i32 or Refine"
+          '((: probe (→ i32))
+            (define (probe)
+              (define x 0)
+              (set! x (list 1 2))
+              (ann 0 (Refine [r : i32] (= r x))))))
+
+  (test-case "P2: branches inside ! operand preserve acquired owner across join"
+    (define prog
+      '((: put-branch (→ Boolean i32))
+        (define (put-branch flag)
+          (define b (ann (ebox) (EBox i32)))
+          (put! b (if flag 1 2))
+          (define n (take! b))
+          (debox! b)
+          n)
+        (: test-put-branch (→ i32))
+        (define (test-put-branch)
+          (i32+ (put-branch #t) (put-branch #f)))))
+    (check-path-a-and-c! prog `(("test-put-branch" . ,(eval-ok '(3))))))
+
+  (reject "P2: acquired owner inside ! branch operand still rejects consumption"
+          #rx"acquired"
+          '((: bad (→ Boolean i32))
+            (define (bad flag)
+              (define b (ann (ebox) (EBox i32)))
+              (put! b (if flag (begin (debox b) 1) 2))
+              0)))
+
+  (test-case "P2: non-returning (Dead) operands in set! and ! primitives compile and validate"
+    (define prog
+      '((: stop (→ 0))
+        (define (stop) (stop))
+        (: dead-set (→ Boolean i32))
+        (define (dead-set flag)
+          (define x 10)
+          (if flag
+              (set! x (absurd (stop)))
+              (set! x 20))
+          x)
+        (: dead-put (→ Boolean i32))
+        (define (dead-put flag)
+          (define b (ann (ebox) (EBox i32)))
+          (if flag
+              (put! b (absurd (stop)))
+              (put! b 30))
+          (define v (take! b))
+          (debox! b)
+          v)
+        (: dead-vec (→ Boolean i32))
+        (define (dead-vec flag)
+          (define v (ann (empty-vector) (Empty-Vectorof i32 2)))
+          (if flag
+              (vector-push! v (absurd (stop)) 42)
+              (vector-push! v 0 50))
+          (define r (vector-pop! v 1))
+          (drop-empty-vector! v)
+          r)
+        (: test-dead-ops (→ i32))
+        (define (test-dead-ops)
+          (i32+ (i32+ (dead-set #f) (dead-put #f)) (dead-vec #f)))))
+    (check-path-a-and-c! prog `(("test-dead-ops" . ,(eval-ok '(100))))))
+
+  (reject "P2: set! rejects live non-Copy View parameter"
+          #rx"cannot overwrite live non-Copy binding"
+          '((: f (→ (View (Box i32)) i32))
+            (define (f b)
+              (set! b 3)
+              b)))
+
+  (reject "P2: set! rejects live aggregate containing View"
+          #rx"cannot overwrite live non-Copy binding"
+          '((: f (→ (List (View (Box i32)) i32) i32))
+            (define (f p)
+              (set! p 3)
+              p)))
+
+  (test-case "P3: state join preserves shared scalar refinements across branches"
+    (define prog
+      '((: join-ref (→ Boolean i32))
+        (define (join-ref flag)
+          (define x 0)
+          (if flag
+              (set! x (ann 1 (Refine [r : i32] (and (>= r 0) (<= r 5)))))
+              (set! x (ann 2 (Refine [r : i32] (and (>= r 0) (<= r 8))))))
+          (ann x (Refine [r : i32] (and (>= r 0) (<= r 8)))))
+        (: test-join-ref (→ i32))
+        (define (test-join-ref)
+          (i32+ (join-ref #t) (join-ref #f)))))
+    (check-path-a-and-c! prog `(("test-join-ref" . ,(eval-ok '(3))))))
+
+  (reject "P3: state join drops tighter bound not satisfied by both branches"
+          #rx"refinement|cannot prove"
+          '((: bad (→ Boolean i32))
+            (define (bad flag)
+              (define x 0)
+              (if flag
+                  (set! x (ann 1 (Refine [r : i32] (and (>= r 0) (<= r 5)))))
+                  (set! x (ann 2 (Refine [r : i32] (and (>= r 0) (<= r 8))))))
+              (ann x (Refine [r : i32] (<= r 5))))))
+
+  (test-case "P3: straight-line put! emits zero extra locals and zero handle moves"
+    (for ([opt? (in-list '(#f #t))])
+      (define wat
+        (compile-datums
+         '((: f (→ (EBox i32) i32 (Box i32)))
+           (define (f b n) (put! b n) b))
+         #:opt? opt?))
+      (check-false (regexp-match? #rx"[(]local " wat)
+                   (format "unexpected extra local in put! WAT (opt?=~a): ~a" opt? wat))
+      (check-false (regexp-match? #rx"local[.]set" wat)
+                   (format "unexpected local.set in put! WAT (opt?=~a): ~a" opt? wat))))
 
   (reject "cannot apply ! primitive to outer binding across named-let boundary"
           #rx"cannot mutate outer binding.*named-let"

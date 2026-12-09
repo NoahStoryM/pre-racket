@@ -599,7 +599,7 @@
       [`(set-version! ,new-ver ,val-ty ,rhs)
        (define rhs-code (lower rhs env facts))
        (cond
-         [(dead-expr? rhs) rhs-code]
+         [(or (dead-expr? rhs) (not new-ver)) rhs-code]
          [else
           (define new-locs (new-locals! (type-slots val-ty type-names)))
           (hash-set! version-locals new-ver new-locs)
@@ -1237,6 +1237,7 @@
 
   (define (lower-bang-op expr op old-ver new-ver old-ty _new-ty args env facts)
     (define ptr-locs (lookup-locs old-ver env))
+    (define ptr (car ptr-locs))
     (define ptr-get (map (λ (l) `(local.get ,l)) ptr-locs))
     (case op
       [(put! box-set!)
@@ -1245,41 +1246,41 @@
        (define val-arg (car args))
        (define val-code (lower val-arg env facts))
        (cond
-         [(dead-expr? val-arg) val-code]
+         [(or (dead-expr? val-arg) (not new-ver)) val-code]
          [else
-          (define new-locs (new-locals! 1))
-          (hash-set! version-locals new-ver new-locs)
-          (append ptr-get val-code (put-slots offsets) (local-sets new-locs))])]
+          (hash-set! version-locals new-ver ptr-locs)
+          (cond
+            [(null? offsets) val-code]
+            [(= (length offsets) 1)
+             `((local.get ,ptr) ,@val-code ,(memory-instruction 'i32.store (car offsets)))]
+            [else
+             (define val-locs (map (λ (_) (new-local!)) offsets))
+             `(,@val-code
+               ,@(local-sets val-locs)
+               ,@(append*
+                  (for/list ([offset (in-list offsets)] [vl (in-list val-locs)])
+                    `((local.get ,ptr) (local.get ,vl) ,(memory-instruction 'i32.store offset)))))])])]
       [(take!)
        (define elem (cadr old-ty))
        (define offsets (slot-offsets elem))
-       (define new-locs (new-locals! 1))
-       (hash-set! version-locals new-ver new-locs)
-       (append ptr-get
-               (local-sets new-locs)
-               (map (λ (l) `(local.get ,l)) new-locs)
-               (box-ref-slots offsets))]
+       (hash-set! version-locals new-ver ptr-locs)
+       (append ptr-get (box-ref-slots offsets))]
       [(swap!)
        (define elem (cadr old-ty))
        (define offsets (slot-offsets elem))
        (define val-arg (car args))
        (define val-code (lower val-arg env facts))
        (cond
-         [(dead-expr? val-arg) val-code]
+         [(or (dead-expr? val-arg) (not new-ver)) val-code]
          [else
-          (define new-locs (new-locals! 1))
-          (hash-set! version-locals new-ver new-locs)
+          (hash-set! version-locals new-ver ptr-locs)
           (cond
-            [(null? offsets)
-             (append val-code ptr-get (local-sets new-locs))]
+            [(null? offsets) val-code]
             [else
              (define val-locs (map (λ (_) (new-local!)) offsets))
              (define old-locs (map (λ (_) (new-local!)) offsets))
-             (define ptr (car ptr-locs))
              `(,@val-code
                ,@(local-sets val-locs)
-               (local.get ,ptr)
-               ,@(local-sets new-locs)
                ,@(append*
                   (for/list ([offset (in-list offsets)] [old (in-list old-locs)])
                     `((local.get ,ptr) ,(memory-instruction 'i32.load offset) (local.set ,old))))
@@ -1313,35 +1314,34 @@
          [(zero? stride)
           (define-values (operands dead?) (lower-operands args env facts))
           (cond
-            [dead? operands]
+            [(or dead? (not new-ver)) operands]
             [else
-             (define new-locs (new-locals! 1))
-             (hash-set! version-locals new-ver new-locs)
-             (append operands '((drop)) ptr-get (local-sets new-locs))])]
+             (hash-set! version-locals new-ver ptr-locs)
+             (append operands '((drop)))])]
          [foldable-const-offsets?
           (define slot-offs (for/list ([off (in-list raw-slot-offs)]) (if (zero? off) #f off)))
           (define-values (val-code dead?) (lower-operands payload-args env facts))
           (cond
-            [dead? val-code]
+            [(or dead? (not new-ver)) val-code]
             [else
-             (define new-locs (new-locals! 1))
-             (hash-set! version-locals new-ver new-locs)
+             (hash-set! version-locals new-ver ptr-locs)
              (case op
                [(vector-push! vector-set!)
-                (append ptr-get val-code (put-slots slot-offs) (local-sets new-locs))]
+                (if (= (length slot-offs) 1)
+                    `((local.get ,ptr) ,@val-code ,(memory-instruction 'i32.store (car slot-offs)))
+                    (let ([val-locs (new-locals! slots)])
+                      `(,@val-code
+                        ,@(local-sets val-locs)
+                        ,@(append*
+                           (for/list ([off (in-list slot-offs)] [vl (in-list val-locs)])
+                             `((local.get ,ptr) (local.get ,vl) ,(memory-instruction 'i32.store off)))))))]
                [(vector-pop!)
-                (append ptr-get
-                        (local-sets new-locs)
-                        (map (λ (l) `(local.get ,l)) new-locs)
-                        (box-ref-slots slot-offs))]
+                (append ptr-get (box-ref-slots slot-offs))]
                [(vector-swap!)
                 (define val-locs (new-locals! slots))
                 (define old-locs (new-locals! slots))
-                (define ptr (car ptr-locs))
                 `(,@val-code
                   ,@(local-sets val-locs)
-                  (local.get ,ptr)
-                  ,@(local-sets new-locs)
                   ,@(append*
                      (for/list ([off (in-list slot-offs)] [old (in-list old-locs)])
                        `((local.get ,ptr) ,(memory-instruction 'i32.load off) (local.set ,old))))
@@ -1352,10 +1352,9 @@
          [else
           (define-values (operands dead?) (lower-operands args env facts))
           (cond
-            [dead? operands]
+            [(or dead? (not new-ver)) operands]
             [else
-             (define new-locs (new-locals! 1))
-             (hash-set! version-locals new-ver new-locs)
+             (hash-set! version-locals new-ver ptr-locs)
              (define slot-offs (for/list ([j (in-range slots)]) (if (zero? j) #f (* 4 j))))
              (define (addr-code ptr idx)
                (define idx-eff
@@ -1367,7 +1366,6 @@
                  (i32.const ,stride)
                  (i32.mul)
                  (i32.add)))
-             (define ptr (car ptr-locs))
              (case op
                [(vector-push! vector-set!)
                 (define vals (new-locals! slots))
@@ -1376,8 +1374,6 @@
                 `(,@operands
                   ,@(local-sets vals)
                   (local.set ,idx)
-                  (local.get ,ptr)
-                  ,@(local-sets new-locs)
                   ,@(addr-code ptr idx)
                   (local.set ,ep)
                   ,@(append*
@@ -1388,8 +1384,6 @@
                 (define ep (new-local!))
                 `(,@operands
                   (local.set ,idx)
-                  (local.get ,ptr)
-                  ,@(local-sets new-locs)
                   ,@(addr-code ptr idx)
                   (local.set ,ep)
                   ,@(append*
@@ -1403,8 +1397,6 @@
                 `(,@operands
                   ,@(local-sets new-vals)
                   (local.set ,idx)
-                  (local.get ,ptr)
-                  ,@(local-sets new-locs)
                   ,@(addr-code ptr idx)
                   (local.set ,ep)
                   ,@(append*
