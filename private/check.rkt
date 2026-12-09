@@ -526,12 +526,17 @@
       (for ([want (in-list expected)] [got (in-list actual)])
         (unify! want got source context))))
 
-  (define (refine-has-unresolved-nat? type)
+  (define (refine-has-unresolved-nat? type [target-nats #f])
     (match (walk-norm type)
       [`(Refine ,_ ,pred)
        (let loop ([p pred])
          (match p
-           [(refine-idx idx-expr) (nat-unresolved? (resolve-nat idx-expr))]
+           [(refine-idx idx-expr)
+            (define resolved (resolve-nat idx-expr))
+            (if target-nats
+                (for/or ([v (in-hash-keys (lin-expr-terms resolved))])
+                  (and (nat-unknown? v) (set-member? target-nats v)))
+                (nat-unresolved? resolved))]
            [(cons a d) (or (loop a) (loop d))]
            [_ #f]))]
       [_ #f]))
@@ -558,10 +563,11 @@
                                    context (type-datum (resolve want)))
                            source)]))
 
-  (define (discharge-deferred-refines! deferred-box)
+  (define (discharge-deferred-refines! deferred-box [edge-live? #t])
     (for ([obl (in-list (reverse (unbox deferred-box)))])
       (match-define (list want g val gamma source context) obl)
-      (prove-refine-subtype! want g val gamma source context)))
+      (when (or edge-live? (not (refine-has-unresolved-nat? want)))
+        (prove-refine-subtype! want g val gamma source context))))
 
   (define (check-subtype! want got expr gamma reachable? source context)
     (define w (walk-norm want))
@@ -572,9 +578,9 @@
       [(and (refine-type? w) (or (eq? g 'i32) (refine-type? g)))
        (when (and reachable? (not (and expr (dead-expr? expr))))
          (define val (and expr (hash-ref expr-vals expr #f)))
-         (define deferred-box (current-deferred-refines))
-         (if (and deferred-box (refine-has-unresolved-nat? w))
-             (set-box! deferred-box (cons (list want g val gamma source context) (unbox deferred-box)))
+         (define deferred (current-deferred-refines))
+         (if (and deferred (refine-has-unresolved-nat? w (car deferred)))
+             (set-box! (cdr deferred) (cons (list want g val gamma source context) (unbox (cdr deferred))))
              (prove-refine-subtype! want g val gamma source context)))]
       [else
        (unify! want got source context gamma reachable?)]))
@@ -2061,16 +2067,20 @@
          (for ([rt (in-list ret-types-template)])
            (validate-refine-type! rt env source))
          ;; Entry check: instantiate fresh Nat unknowns and check inits left-to-right in outer env.
-         (define init-nat-subs
-           (for/hasheq ([n (in-list nat-names)])
+         (define init-nat-pairs
+           (for/list ([n (in-list nat-names)])
              (define nu (fresh-nat-unknown! gamma reachable?))
              (set! instances (cons (list expr (loop-binding-name lb) source nu 'Nat reachable?) instances))
-             (values n (lin-var nu))))
+             (cons n nu)))
+         (define init-nat-set (for/seteq ([p (in-list init-nat-pairs)]) (cdr p)))
+         (define init-nat-subs
+           (for/hasheq ([p (in-list init-nat-pairs)])
+             (values (car p) (lin-var (cdr p)))))
          (define entry-param-types (map (λ (t) (substitute-type t init-nat-subs)) param-types-template))
          (define entry-ret-types (map (λ (t) (substitute-type t init-nat-subs)) ret-types-template))
          (define deferred-init-refines (box '()))
          (define any-init-dead?
-           (parameterize ([current-deferred-refines deferred-init-refines])
+           (parameterize ([current-deferred-refines (cons init-nat-set deferred-init-refines)])
              (for/fold ([dead? #f])
                        ([init (in-list inits)] [want (in-list entry-param-types)] [index (in-naturals 1)])
                (define context (format "named-let ~a init ~a" (loop-binding-name lb) index))
@@ -2080,8 +2090,8 @@
                  (check-subtype! want (car (check-result-types init-res)) init gamma init-live?
                                  (expression-source init) context))
                (or dead? (result-dead? init-res)))))
-         (when (and reachable? (not any-init-dead?))
-           (discharge-deferred-refines! deferred-init-refines))
+         (when reachable?
+           (discharge-deferred-refines! deferred-init-refines (not any-init-dead?)))
          ;; Body check: rigid Nat parameters, explicit state variables, no outer owned linear capture.
          (define body-rigid-subs
            (for/hasheq ([n (in-list nat-names)])
@@ -2133,15 +2143,18 @@
                                (format "~a: expected ~a argument(s), got ~a"
                                        (loop-binding-name lb) (length param-types-template) (length args))
                                source))
+         (define back-nat-pairs
+           (for/list ([n (in-list nat-names)])
+             (cons n (fresh-nat-unknown! gamma reachable?))))
+         (define back-nat-set (for/seteq ([p (in-list back-nat-pairs)]) (cdr p)))
          (define back-nat-subs
-           (for/hasheq ([n (in-list nat-names)])
-             (define nu (fresh-nat-unknown! gamma reachable?))
-             (values n (lin-var nu))))
+           (for/hasheq ([p (in-list back-nat-pairs)])
+             (values (car p) (lin-var (cdr p)))))
          (define back-param-types (map (λ (t) (substitute-type t back-nat-subs)) param-types-template))
          (define back-ret-types (map (λ (t) (substitute-type t back-nat-subs)) ret-types-template))
          (define deferred-arg-refines (box '()))
          (define any-arg-dead?
-           (parameterize ([current-deferred-refines deferred-arg-refines])
+           (parameterize ([current-deferred-refines (cons back-nat-set deferred-arg-refines)])
              (for/fold ([dead? #f])
                        ([arg (in-list args)] [want (in-list back-param-types)] [index (in-naturals 1)])
                (define context (format "~a argument ~a" (loop-binding-name lb) index))
@@ -2153,8 +2166,10 @@
                (or dead? (result-dead? arg-res)))))
          (when (and reachable? (not any-arg-dead?))
            (for ([want (in-list body-ret-types)] [got (in-list back-ret-types)])
-             (unify! want got source (format "~a back-edge return type" (loop-binding-name lb)) gamma reachable?))
-           (discharge-deferred-refines! deferred-arg-refines)
+             (unify! want got source (format "~a back-edge return type" (loop-binding-name lb)) gamma reachable?)))
+         (when reachable?
+           (discharge-deferred-refines! deferred-arg-refines (not any-arg-dead?)))
+         (when (and reachable? (not any-arg-dead?))
            (for ([n (in-list nat-names)])
              (define resolved-nat (resolve-nat (hash-ref back-nat-subs n)))
              (when (nat-unresolved? resolved-nat)

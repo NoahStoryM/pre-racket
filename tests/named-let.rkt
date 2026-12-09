@@ -530,4 +530,38 @@
                         (spin len v* (i32+ acc x))))))
               (drop-empty-vector out)
               sum)))
+
+  (reject "entry live-prefix call refinement failure is not masked by a later Dead initializer"
+          #rx"refinement failed"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: witness (∀ ([n : Nat])
+                         (→ (Refine [k : i32] (= k n))
+                            (View (Vectorof i32 n 0)) i32)))
+            (define (witness len v) len)
+            (: probe (→ i32))
+            (define (probe)
+              (define v (vector-push (ann (empty-vector) (Empty-Vectorof i32 1)) 0 23))
+              (view (v)
+                (let spin : i32
+                          ([x : i32 (witness 0 v)]
+                           [y : i32 (absurd (stop))])
+                  x)))))
+
+  (reject "back-edge live-prefix call refinement failure is not masked by a later Dead argument"
+          #rx"refinement failed"
+          '((: stop (→ 0))
+            (define (stop) (stop))
+            (: witness (∀ ([n : Nat])
+                         (→ (Refine [k : i32] (= k n))
+                            (View (Vectorof i32 n 0)) i32)))
+            (define (witness len v) len)
+            (: probe (→ i32))
+            (define (probe)
+              (define v (vector-push (ann (empty-vector) (Empty-Vectorof i32 1)) 0 23))
+              (view (v)
+                (let spin : i32
+                          ([x : i32 0]
+                           [y : i32 1])
+                  (spin (witness 0 v) (absurd (stop))))))))
 )
