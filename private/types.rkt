@@ -2,7 +2,7 @@
 
 (require racket/list racket/match)
 
-(provide normalize-type normalize-value-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-prov-arg normalize-signature normalize-scheme
+(provide normalize-type normalize-value-type normalize-channel-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-prov-arg normalize-signature normalize-scheme
          normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
          scheme-parts signature-parts substitute-type substitute-nat-expr substitute-prov instantiate-signature
@@ -227,7 +227,7 @@
   '(let let* let-values let*-values values list list->values begin if cond and or ann ⊗ ⊕ :
         define define-values match-define define/match define-syntax define-syntax-rule syntax-rules
         define-type struct match match+ match* match-let* match-let*-values
-        variant tag match/values absurd apply inst-at view))
+        variant tag match/values absurd apply inst-at view named-let))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)
@@ -1010,6 +1010,11 @@
                               #:defer-checks? [defer-checks? #f])
   (normalize-value-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source
                          #:defer-checks? defer-checks?))
+
+(define (normalize-channel-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
+                                #:defer-checks? [defer-checks? #f])
+  (normalize-channel-datum (stx->type-datum source) (bindings->type-env bindings) (bindings->nat-env bindings) (bindings->prov-env bindings) bindings nominals aliases source
+                           #:defer-checks? defer-checks?))
 
 (define (normalize-stack-type source [bindings '()] [nominals (hasheq)] [aliases (hasheq)]
                               #:defer-checks? [defer-checks? #f])

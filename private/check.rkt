@@ -37,6 +37,9 @@
 (struct rpat-list (subpats rest-pat elem-types source) #:transparent)
 (struct rpat-struct (ctor unpack-name viewing? subpats field-types source) #:transparent)
 
+;; Active named-let descriptor for strict tail-position back-edge checking.
+(struct loop-info (binder nat-names param-types-template body-ret-types ret-types-template) #:transparent)
+
 (define fixed-slot-primitives '(put take swap))
 
 (define primitive-types
@@ -119,9 +122,9 @@
   (define vector-sizes (make-hasheq))
   (define checked-defs
     (for/list ([def (in-list definitions)])
-      (define-values (inputs def*)
+      (define-values (inputs def* loop-param-types)
         (check-types def schemes rest-arities operations results dead resolved-matches vector-sizes))
-      (check-linearity def* inputs results resolved-matches)
+      (check-linearity def* inputs results resolved-matches loop-param-types)
       def*))
   (checked-module checked-defs operations results dead resolved-matches vector-sizes)))
 
@@ -138,6 +141,7 @@
                                   [(eq? kind 'Nat) (lin-var (rigid bname 'Nat))]
                                   [(eq? kind 'Prov) (rigid bname 'Prov)]
                                   [else (rigid bname kind)]))))
+  (define current-rigid-types (make-parameter rigid-types))
   (define links (make-hasheq))
   (define nat-links (make-hasheq))
   (define nat-origins (make-hasheq))
@@ -172,6 +176,10 @@
   (define fallbacks '())
   (define view-exits '())
   (define current-frozen (make-parameter (seteq)))
+  (define current-tail-loop (make-parameter #f))
+  (define current-loop-inaccessible (make-parameter (seteq)))
+  (define current-deferred-refines (make-parameter #f))
+  (define loop-param-types (make-hasheq))
   (define expr-vals (make-hasheq))
   (define bool-facts (make-hasheq))
   (define binder-bool-facts (make-hasheq))
@@ -518,6 +526,49 @@
       (for ([want (in-list expected)] [got (in-list actual)])
         (unify! want got source context))))
 
+  (define (refine-has-unresolved-nat? type [target-nats #f])
+    (match (walk-norm type)
+      [`(Refine ,_ ,pred)
+       (let loop ([p pred])
+         (match p
+           [(refine-idx idx-expr)
+            (define resolved (resolve-nat idx-expr))
+            (if target-nats
+                (for/or ([v (in-hash-keys (lin-expr-terms resolved))])
+                  (and (nat-unknown? v) (set-member? target-nats v)))
+                (nat-unresolved? resolved))]
+           [(cons a d) (or (loop a) (loop d))]
+           [_ #f]))]
+      [_ #f]))
+
+  (define (prove-refine-subtype! want g val gamma source context)
+    (match-define `(Refine ,_ ,pred) (walk-norm want))
+    (define self-lin (or val (lin-var (gensym 'val))))
+    (define gamma*
+      (match (walk-norm g)
+        [`(Refine ,_ ,pred2)
+         (cons (ast-pred->solver-pred pred2 #f self-lin resolve-nat) gamma)]
+        [_ gamma]))
+    (define goal (ast-pred->solver-pred pred #f self-lin resolve-nat))
+    (case (refine-prove gamma* goal)
+      [(proved) (void)]
+      [(refuted)
+       (raise-syntax-error 'pre-racket
+                           (format "~a: refinement failed (refuted) for ~s"
+                                   context (type-datum (resolve want)))
+                           source)]
+      [(unknown)
+       (raise-syntax-error 'pre-racket
+                           (format "~a: refinement failed (unknown) for ~s"
+                                   context (type-datum (resolve want)))
+                           source)]))
+
+  (define (discharge-deferred-refines! deferred-box [edge-live? #t])
+    (for ([obl (in-list (reverse (unbox deferred-box)))])
+      (match-define (list want g val gamma source context) obl)
+      (when (or edge-live? (not (refine-has-unresolved-nat? want)))
+        (prove-refine-subtype! want g val gamma source context))))
+
   (define (check-subtype! want got expr gamma reachable? source context)
     (define w (walk-norm want))
     (define g (walk-norm got))
@@ -526,27 +577,11 @@
        (void)]
       [(and (refine-type? w) (or (eq? g 'i32) (refine-type? g)))
        (when (and reachable? (not (and expr (dead-expr? expr))))
-         (match-define `(Refine ,_ ,pred) w)
          (define val (and expr (hash-ref expr-vals expr #f)))
-         (define self-lin (or val (lin-var (gensym 'val))))
-         (define gamma*
-           (match g
-             [`(Refine ,_ ,pred2)
-              (cons (ast-pred->solver-pred pred2 #f self-lin resolve-nat) gamma)]
-             [_ gamma]))
-         (define goal (ast-pred->solver-pred pred #f self-lin resolve-nat))
-         (case (refine-prove gamma* goal)
-           [(proved) (void)]
-           [(refuted)
-            (raise-syntax-error 'pre-racket
-                                (format "~a: refinement failed (refuted) for ~s"
-                                        context (type-datum (resolve want)))
-                                source)]
-           [(unknown)
-            (raise-syntax-error 'pre-racket
-                                (format "~a: refinement failed (unknown) for ~s"
-                                        context (type-datum (resolve want)))
-                                source)]))]
+         (define deferred (current-deferred-refines))
+         (if (and deferred (refine-has-unresolved-nat? w (car deferred)))
+             (set-box! (cdr deferred) (cons (list want g val gamma source context) (unbox (cdr deferred))))
+             (prove-refine-subtype! want g val gamma source context)))]
       [else
        (unify! want got source context gamma reachable?)]))
 
@@ -696,9 +731,9 @@
     (match-define (raw-inst-arg type-stx tbindings nominals aliases) raw-arg)
     (cond
       [(eq? kind 'Nat)
-       (substitute-nat-expr (normalize-nat-arg type-stx tbindings) rigid-types)]
+       (substitute-nat-expr (normalize-nat-arg type-stx tbindings) (current-rigid-types))]
       [(eq? kind 'Prov)
-       (substitute-prov (normalize-prov-arg type-stx tbindings) rigid-types)]
+       (substitute-prov (normalize-prov-arg type-stx tbindings) (current-rigid-types))]
       [else
        (define raw-type (normalize-inst-type type-stx tbindings nominals aliases))
        (when (lin-expr? raw-type)
@@ -711,7 +746,7 @@
                              (format "~a: type parameter cannot be instantiated with Prov ~s"
                                      callee (prov->datum raw-type))
                              inst-source))
-       (substitute-type raw-type rigid-types)]))
+       (substitute-type raw-type (current-rigid-types))]))
 
   (define (call-signature expr name source reachable? gamma [insts '()] #:register-instances? [register-instances? #t])
     (when (and (eq? (current-pre-racket-tier) 'kernel) (eq? name 'not))
@@ -1075,6 +1110,18 @@
                  (values rb-new (hash-set subst1 rb rb-new)))
                (values #f subst1)))
          `(let-values ,(reverse bs-rev) ,rb* ,r* ,(clone-expr b subst2))]
+        [`(named-let ,lb ,nat-names ,params ,ptypes ,inits ,rtype ,b)
+         (define inits* (map (λ (i) (clone-expr i subst)) inits))
+         (define ptypes* (map (λ (t) (subst-type-bindings t subst)) ptypes))
+         (define rtype* (subst-type-bindings rtype subst))
+         (define lb* (loop-binding (loop-binding-name lb) (loop-binding-source lb)))
+         (define-values (params-rev subst1)
+           (for/fold ([acc '()] [st (hash-set subst lb lb*)]) ([p (in-list params)])
+             (define p* (binding (binding-name p) (binding-source p)))
+             (values (cons p* acc) (hash-set st p p*))))
+         `(named-let ,lb* ,nat-names ,(reverse params-rev) ,ptypes* ,inits* ,rtype* ,(clone-expr b subst1))]
+        [`(loop-call ,lb ,args)
+         `(loop-call ,(hash-ref subst lb lb) ,(map (λ (a) (clone-expr a subst)) args))]
         [`(match ,s ,arms) `(match ,(clone-expr s subst) ,(clone-arms arms))]
         [`(match+ ,s ,arms) `(match+ ,(clone-expr s subst) ,(clone-arms arms))]))
     (expression form* src))
@@ -1557,7 +1604,9 @@
     (hash-remove! expr-vals expr)
     (hash-remove! bool-facts expr)
     (define (infer-single-result arg context [want #f] [arg-reachable? reachable?] [arg-gamma gamma])
-      (define res (infer arg env (and want (list want)) arg-reachable? arg-gamma))
+      (define res
+        (parameterize ([current-tail-loop #f])
+          (infer arg env (and want (list want)) arg-reachable? arg-gamma)))
       (cond
         [(not (result-has-shape? res)) res]
         [(= (length (check-result-types res)) 1) res]
@@ -1577,6 +1626,11 @@
          (when (set-member? (current-frozen) binder)
            (raise-syntax-error 'pre-racket
                                (format "cannot access frozen binding inside view: ~a" (binding-name binder))
+                               source))
+         (when (set-member? (current-loop-inaccessible) binder)
+           (raise-syntax-error 'pre-racket
+                               (format "cannot capture outer owned linear binding ~a inside named-let; pass it as an explicit loop state variable"
+                                       (binding-name binder))
                                source))
          (define bt (hash-ref env binder))
          (define rbt (walk-norm bt))
@@ -1990,10 +2044,10 @@
                                             tag (length target-types))
                                     source))])]
         [`(ann ,value ,type)
-         (define annotated (substitute-type type rigid-types))
+         (define annotated (substitute-type type (current-rigid-types)))
          (validate-refine-type! annotated env source)
          (define want-types (unpack-channel-type annotated))
-         (define got-res (infer value env want-types reachable? gamma))
+         (define got-res (parameterize ([current-tail-loop #f]) (infer value env want-types reachable? gamma)))
          (unless (result-dead? got-res)
            (check-subtype-results! want-types (check-result-types got-res) value gamma reachable? source "ann"))
          (define val-lin (hash-ref expr-vals value #f))
@@ -2001,6 +2055,135 @@
          (define val-bf (hash-ref bool-facts value 'none))
          (unless (eq? val-bf 'none) (hash-set! bool-facts expr val-bf))
          (check-result (result-dead? got-res) want-types)]
+        [`(named-let ,lb ,nat-names ,param-binders ,raw-param-types ,inits ,raw-ret-type ,body)
+         (define outer-rigid (current-rigid-types))
+         (define template-subs
+           (for/fold ([s outer-rigid]) ([n (in-list nat-names)])
+             (hash-set s n (lin-var n))))
+         (define param-types-template (map (λ (t) (substitute-type t template-subs)) raw-param-types))
+         (define ret-types-template (unpack-channel-type (substitute-type raw-ret-type template-subs)))
+         (for ([pt (in-list param-types-template)])
+           (validate-refine-type! pt env source))
+         (for ([rt (in-list ret-types-template)])
+           (validate-refine-type! rt env source))
+         ;; Entry check: instantiate fresh Nat unknowns and check inits left-to-right in outer env.
+         (define init-nat-pairs
+           (for/list ([n (in-list nat-names)])
+             (define nu (fresh-nat-unknown! gamma reachable?))
+             (set! instances (cons (list expr (loop-binding-name lb) source nu 'Nat reachable?) instances))
+             (cons n nu)))
+         (define init-nat-set (for/seteq ([p (in-list init-nat-pairs)]) (cdr p)))
+         (define init-nat-subs
+           (for/hasheq ([p (in-list init-nat-pairs)])
+             (values (car p) (lin-var (cdr p)))))
+         (define entry-param-types (map (λ (t) (substitute-type t init-nat-subs)) param-types-template))
+         (define entry-ret-types (map (λ (t) (substitute-type t init-nat-subs)) ret-types-template))
+         (define deferred-init-refines (box '()))
+         (define any-init-dead?
+           (parameterize ([current-deferred-refines (cons init-nat-set deferred-init-refines)])
+             (for/fold ([dead? #f])
+                       ([init (in-list inits)] [want (in-list entry-param-types)] [index (in-naturals 1)])
+               (define context (format "named-let ~a init ~a" (loop-binding-name lb) index))
+               (define init-live? (and reachable? (not dead?)))
+               (define init-res (infer-single-result init context want init-live? gamma))
+               (when (result-has-shape? init-res)
+                 (check-subtype! want (car (check-result-types init-res)) init gamma init-live?
+                                 (expression-source init) context))
+               (or dead? (result-dead? init-res)))))
+         (when reachable?
+           (discharge-deferred-refines! deferred-init-refines (not any-init-dead?)))
+         ;; Body check: rigid Nat parameters, explicit state variables, no outer owned linear capture.
+         (define body-rigid-subs
+           (for/hasheq ([n (in-list nat-names)])
+             (values n (lin-var (rigid n 'Nat)))))
+         (define body-param-types (map (λ (t) (substitute-type t body-rigid-subs)) param-types-template))
+         (define body-ret-types (map (λ (t) (substitute-type t body-rigid-subs)) ret-types-template))
+         (hash-set! loop-param-types expr body-param-types)
+         (define next-inaccessible
+           (for/fold ([inacc (current-loop-inaccessible)]) ([(b ty) (in-hash env)])
+             (if (unrestricted-type? (resolve ty)) inacc (set-add inacc b))))
+         (define body-env
+           (for/fold ([e env]) ([p (in-list param-binders)] [pt (in-list body-param-types)])
+             (hash-set e p pt)))
+         (define nat-gamma
+           (for/fold ([g gamma]) ([n (in-list nat-names)])
+             (cons (pred-cmp '>= (lin-var (rigid n 'Nat)) (lin-const 0)) g)))
+         (define body-gamma (gamma-add-binders nat-gamma param-binders body-param-types))
+         (define info (loop-info lb nat-names param-types-template body-ret-types ret-types-template))
+         (define body-reachable? (and reachable? (not any-init-dead?)))
+         (define body-rigid-types
+           (for/fold ([s outer-rigid]) ([n (in-list nat-names)])
+             (hash-set s n (hash-ref body-rigid-subs n))))
+         (define body-res
+           (parameterize ([current-tail-loop info]
+                          [current-loop-inaccessible next-inaccessible]
+                          [current-rigid-types body-rigid-types])
+             (infer body body-env body-ret-types body-reachable? body-gamma)))
+         (unless (result-dead? body-res)
+           (check-subtype-results! body-ret-types (check-result-types body-res) body body-gamma body-reachable?
+                                   (expression-source body) (format "named-let ~a body" (loop-binding-name lb))))
+         (if (or any-init-dead? (result-dead? body-res))
+             (dead-result)
+             (live-result entry-ret-types))]
+        [`(loop-call ,lb ,args)
+         (define cur (current-tail-loop))
+         (unless (and cur (eq? (loop-info-binder cur) lb))
+           (if cur
+               (raise-syntax-error 'pre-racket
+                                   (format "cannot tail-call outer named-let loop ~a across an inner named-let boundary"
+                                           (loop-binding-name lb))
+                                   source)
+               (raise-syntax-error 'pre-racket
+                                   (format "named-let loop ~a can only be called in tail position"
+                                           (loop-binding-name lb))
+                                   source)))
+         (match-define (loop-info _ nat-names param-types-template body-ret-types ret-types-template) cur)
+         (unless (= (length args) (length param-types-template))
+           (raise-syntax-error 'pre-racket
+                               (format "~a: expected ~a argument(s), got ~a"
+                                       (loop-binding-name lb) (length param-types-template) (length args))
+                               source))
+         (define back-nat-pairs
+           (for/list ([n (in-list nat-names)])
+             (cons n (fresh-nat-unknown! gamma reachable?))))
+         (define back-nat-set (for/seteq ([p (in-list back-nat-pairs)]) (cdr p)))
+         (define back-nat-subs
+           (for/hasheq ([p (in-list back-nat-pairs)])
+             (values (car p) (lin-var (cdr p)))))
+         (define back-param-types (map (λ (t) (substitute-type t back-nat-subs)) param-types-template))
+         (define back-ret-types (map (λ (t) (substitute-type t back-nat-subs)) ret-types-template))
+         (define deferred-arg-refines (box '()))
+         (define any-arg-dead?
+           (parameterize ([current-deferred-refines (cons back-nat-set deferred-arg-refines)])
+             (for/fold ([dead? #f])
+                       ([arg (in-list args)] [want (in-list back-param-types)] [index (in-naturals 1)])
+               (define context (format "~a argument ~a" (loop-binding-name lb) index))
+               (define arg-live? (and reachable? (not dead?)))
+               (define arg-res (infer-single-result arg context want arg-live? gamma))
+               (when (result-has-shape? arg-res)
+                 (check-subtype! want (car (check-result-types arg-res)) arg gamma arg-live?
+                                 (expression-source arg) context))
+               (or dead? (result-dead? arg-res)))))
+         (when (and reachable? (not any-arg-dead?))
+           (for ([want (in-list body-ret-types)] [got (in-list back-ret-types)])
+             (unify! want got source (format "~a back-edge return type" (loop-binding-name lb)) gamma reachable?)))
+         (when reachable?
+           (discharge-deferred-refines! deferred-arg-refines (not any-arg-dead?)))
+         (when (and reachable? (not any-arg-dead?))
+           (for ([n (in-list nat-names)])
+             (define resolved-nat (resolve-nat (hash-ref back-nat-subs n)))
+             (when (nat-unresolved? resolved-nat)
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: cannot infer Nat index parameter ~a on back-edge"
+                                           (loop-binding-name lb) n)
+                                   source))
+             (unless (or (lin-syntactically-nonneg? resolved-nat)
+                         (eq? (refine-prove gamma (pred-cmp '>= resolved-nat (lin-const 0))) 'proved))
+               (raise-syntax-error 'pre-racket
+                                   (format "~a: inferred Nat index ~s cannot be proved non-negative on back-edge"
+                                           (loop-binding-name lb) (lin-expr->datum resolved-nat))
+                                   source))))
+         (dead-result)]
         [`(view ,frozen-pairs ,body)
          (define-values (body-env next-frozen)
            (for/fold ([e env] [f (current-frozen)]) ([pair (in-list frozen-pairs)])
@@ -2013,7 +2196,7 @@
              (values (hash-set (hash-remove e outer) inner (view-project outer-ty))
                      (set-add f outer))))
          (define body-res
-           (parameterize ([current-frozen next-frozen])
+           (parameterize ([current-frozen next-frozen] [current-tail-loop #f])
              (infer body body-env expected reachable? gamma)))
          (cond
            [(result-dead? body-res) (dead-result)]
@@ -2065,13 +2248,13 @@
                 (dead-result)
                 (live-result merged))])]
         [`(match ,scrutinee ,arms)
-         (define scrutinee-res (infer scrutinee env #f reachable? gamma))
+         (define scrutinee-res (parameterize ([current-tail-loop #f]) (infer scrutinee env #f reachable? gamma)))
          (if (or (eq? (current-pre-racket-tier) 'kernel)
                  (or (null? arms) (variant-arm-tag (car arms))))
              (infer-kernel-match expr scrutinee scrutinee-res arms env source expected reachable? gamma)
              (compile-base-match expr scrutinee scrutinee-res arms env source expected reachable? gamma))]
         [`(match+ ,scrutinee ,arms)
-         (define scrutinee-res (infer scrutinee env #f reachable? gamma))
+         (define scrutinee-res (parameterize ([current-tail-loop #f]) (infer scrutinee env #f reachable? gamma)))
          (define scrutinee-types (check-result-types scrutinee-res))
          (cond
            [(not (result-has-shape? scrutinee-res))
@@ -2113,7 +2296,7 @@
          (define entry-seq var-seq)
          (define kappa (and split-rhs? (split-id 'split)))
          (define rhs-res
-           (parameterize ([current-split-kappa kappa])
+           (parameterize ([current-split-kappa kappa] [current-tail-loop #f])
              (infer rhs env #f reachable? gamma)))
          (define k (length bindings))
          (cond
@@ -2187,7 +2370,7 @@
 
   (define (infer-box-ref expr args env source expected reachable? [insts '()] [gamma '()])
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
-      (define res (infer arg env (and want (list want)) arg-reachable? gamma))
+      (define res (parameterize ([current-tail-loop #f]) (infer arg env (and want (list want)) arg-reachable? gamma)))
       (cond
         [(not (result-has-shape? res)) 'dead]
         [(= (length (check-result-types res)) 1) (car (check-result-types res))]
@@ -2349,7 +2532,7 @@
     (define split-kappa (and (eq? name 'vector-split-at) (current-split-kappa)))
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
       (parameterize ([current-split-kappa #f])
-        (define res (infer arg env (and want (list want)) arg-reachable? gamma))
+        (define res (parameterize ([current-tail-loop #f]) (infer arg env (and want (list want)) arg-reachable? gamma)))
         (cond
           [(not (result-has-shape? res)) 'dead]
           [(= (length (check-result-types res)) 1) (car (check-result-types res))]
@@ -2790,7 +2973,7 @@
                           (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
                           source))
     (define (infer-single arg context [want #f] [arg-reachable? reachable?])
-      (define res (infer arg env (and want (list want)) arg-reachable? gamma))
+      (define res (parameterize ([current-tail-loop #f]) (infer arg env (and want (list want)) arg-reachable? gamma)))
       (cond
         [(not (result-has-shape? res)) 'dead]
         [(= (length (check-result-types res)) 1) (car (check-result-types res))]
@@ -3015,7 +3198,9 @@
     (when (hash-has-key? resolved-matches from)
       (hash-set! resolved-matches to (hash-ref resolved-matches from)))
     (when (hash-has-key? vector-sizes from)
-      (hash-set! vector-sizes to (hash-ref vector-sizes from))))
+      (hash-set! vector-sizes to (hash-ref vector-sizes from)))
+    (when (hash-has-key? loop-param-types from)
+      (hash-set! loop-param-types to (hash-ref loop-param-types from))))
   (define (apply-rewrites e)
     (define e* (hash-ref rewritten e #f))
     (if e*
@@ -3034,6 +3219,9 @@
               [`(call ,c ,as) `(call ,c ,(map apply-rewrites as))]
               [`(inst-call ,c ,is ,as) `(inst-call ,c ,is ,(map apply-rewrites as))]
               [`(if ,t ,y ,n) `(if ,(apply-rewrites t) ,(apply-rewrites y) ,(apply-rewrites n))]
+              [`(named-let ,lb ,ns ,ps ,pts ,inits ,rt ,b)
+               `(named-let ,lb ,ns ,ps ,pts ,(map apply-rewrites inits) ,rt ,(apply-rewrites b))]
+              [`(loop-call ,lb ,as) `(loop-call ,lb ,(map apply-rewrites as))]
               [`(let-values ,bs ,rb ,r ,b) `(let-values ,bs ,rb ,(apply-rewrites r) ,(apply-rewrites b))]
               [`(match ,s ,arms)
                (define resolved-arms (hash-ref resolved-matches e arms))
@@ -3050,9 +3238,11 @@
                 (copy-expr-metadata! e new-e)
                 new-e)))))
   (define body* (apply-rewrites body))
-  (values inputs (struct-copy definition def [body body*])))
+  (for ([(k v) (in-hash loop-param-types)])
+    (hash-set! loop-param-types k (map resolve v)))
+  (values inputs (struct-copy definition def [body body*]) loop-param-types))
 
-(define (check-linearity def inputs results resolved-matches)
+(define (check-linearity def inputs results resolved-matches loop-param-types)
   (define (dead? state) (eq? state 'dead))
   (define linear-binders (mutable-seteq))
 
@@ -3176,6 +3366,35 @@
                       (check-exit after-body leaf-binders))
                     (cons after-body arm-source)))
                 (merge-arms arm-states "match/values-at branches consume different outer linear bindings")])]
+            [`(named-let ,_lb ,_nat-names ,params ,raw-param-types ,inits ,_ret-type ,body)
+             (define after-inits
+               (for/fold ([st state]) ([init (in-list inits)])
+                 (use init st)))
+             (cond
+               [(dead? after-inits) 'dead]
+               [else
+                (define ptypes (hash-ref loop-param-types expr raw-param-types))
+                (define loop-linear (available-add (seteq) params ptypes))
+                (define after-body (use body loop-linear))
+                (cond
+                  [(dead? after-body) 'dead]
+                  [else
+                   (unless (set-empty? after-body)
+                     (raise-syntax-error 'pre-racket
+                                         (format "unused linear binding in named-let body: ~a"
+                                                 (show-bindings after-body))
+                                         source))
+                   after-inits])])]
+            [`(loop-call ,_lb ,args)
+             (define after-args
+               (for/fold ([st state]) ([arg (in-list args)])
+                 (use arg st)))
+             (unless (or (dead? after-args) (set-empty? after-args))
+               (raise-syntax-error 'pre-racket
+                                   (format "unused linear binding before loop back-edge: ~a"
+                                           (show-bindings after-args))
+                                   source))
+             'dead]
             [`(let-values ,binders ,rest-binder ,rhs ,body)
              (define after-rhs (use rhs state))
              (cond

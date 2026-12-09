@@ -34,6 +34,7 @@
 (struct view-vec-val (id gen token) #:transparent)
 (struct vec-tuple-val (elements) #:transparent)
 (struct sum-val (tag payload) #:transparent)
+(struct exn:loop-jump (target vals) #:transparent)
 (struct struct-val (variant fields) #:transparent)
 
 (define void-val (struct-val 'void '()))
@@ -606,6 +607,21 @@
                [(list v) (list (sum-val tag v))]
                [_ (trap! 'arity)])
              arg-vals)]
+        [`(named-let ,lb ,_nat-names ,params ,_param-types ,inits ,_ret-type ,body)
+         (define init-vals (eval-single-operands inits env))
+         (let iterate ([cur-vals init-vals])
+           (define iter-env
+             (for/fold ([e env]) ([p (in-list params)] [v (in-list cur-vals)])
+               (hash-set e p v)))
+           (with-handlers ([exn:loop-jump?
+                            (λ (j)
+                              (if (eq? (exn:loop-jump-target j) lb)
+                                  (iterate (exn:loop-jump-vals j))
+                                  (raise j)))])
+             (eval-expr body iter-env)))]
+        [`(loop-call ,lb ,args)
+         (define arg-vals (eval-single-operands args env))
+         (raise (exn:loop-jump lb arg-vals))]
         [`(let-values ,bindings ,rest-binder ,rhs ,body)
          (define rhs-vals (eval-expr rhs env))
          (define k (length bindings))

@@ -284,6 +284,10 @@ as hygienic `syntax-rules` prelude macros.
   rejected, bodies cannot end with a definition, and local function definitions
   `(define (f ...) ...)` are rejected.
 - `(let ([id rhs]) body ...+)` is single-value sugar for `(let-values ([(id) rhs]) (begin body ...+))`.
+- **Local `Nat`-polymorphic tail loops** (`named-let` in `kernel`/`base`/`main`, and Typed Racket style named `let` in `base`/`main`):
+  - `(named-let name ([n : Nat] ...) ([x : T init] ...) : ReturnType body ...+)`
+  - `(let name : ReturnType ([x : T init] ...) body ...+)` and `(let name #:forall ([n : Nat] ...) : ReturnType ([x : T init] ...) body ...+)`
+  - Evaluates `init ...` once left-to-right, enforces strict tail-position self-calls `(name arg ...)` (rejecting non-tail calls, cross-`view`/cross-loop calls, and implicit capture of outer owned linear bindings), and lowers directly to Wasm `(block $exit (loop $loop ... (br $loop)))` with $O(1)$ stack space under both `#:opt? #f` and `#:opt? #t`.
 - `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
   implicit `begin` body.
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
