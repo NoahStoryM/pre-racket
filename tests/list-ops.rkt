@@ -441,4 +441,44 @@
           #rx"View|escape"
           '((: bad (→ (List (Box i32) i32) (View (Box i32))))
             (define (bad xs)
-              (view (xs) (car xs))))))
+              (view (xs) (car xs)))))
+
+  ;; Regression tests for deferred cXr unrestricted checks & dead append/append* reachability
+  (test-case "car accepts discarding deferred (View (EBox ?u)) and (List (View (EBox ?u)))"
+    (diff!
+     '((: demo (→ (Values i32 i32)))
+       (define (demo)
+         (define eb1 (ebox))
+         (define eb2 (ebox))
+         (define a (view (eb1) (car (list 41 eb1))))
+         (define b (view (eb2) (car (list 42 (list eb2)))))
+         (debox (ann eb1 (EBox i32)))
+         (debox (ann eb2 (EBox i32)))
+         (values a b)))
+     (list (cons "demo" (eval-ok '(41 42))))))
+
+  (reject "car rejects discarding deferred linear (List (EBox ?u)) after unification"
+          #rx"cannot discard non-Copy.*match or split-at"
+          '((: bad (→ Boolean i32))
+            (define (bad flag)
+              (define eb (ebox))
+              (if flag
+                  (car (list 1 (list eb)))
+                  (begin (debox (ann eb (EBox i32))) 0)))))
+
+  (test-case "append and append* ignore unreachable arguments after diverging (absurd ...)"
+    (diff!
+     '((: diverge (→ 0))
+       (define (diverge) (diverge))
+       (: demo (→ (Values i32 i32)))
+       (define (demo)
+         (define a
+           (if #f
+               (car (append (ann (absurd (diverge)) (List i32)) (list (ebox))))
+               99))
+         (define b
+           (if #f
+               (car (append* (ann (absurd (diverge)) (List i32)) (list (list (ebox)))))
+               88))
+         (values a b)))
+     (list (cons "demo" (eval-ok '(99 88)))))))

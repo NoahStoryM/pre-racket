@@ -196,12 +196,13 @@
      (hash-set! (check-ctx-rewritten ctx) expr empty-expr)
      final-res]
     [else
-     (define-values (res-rev any-dead?)
-       (for/fold ([acc '()] [dead? #f]) ([a (in-list args)] [idx (in-naturals 1)])
+     (define-values (res-rev live-rev any-dead?)
+       (for/fold ([acc '()] [lives '()] [dead? #f]) ([a (in-list args)] [idx (in-naturals 1)])
          (define a-live? (and reachable? (not dead?)))
          (define r (infer-single ctx infer-proc a env (format "append argument ~a" idx) #f a-live? gamma))
-         (values (cons r acc) (or dead? (result-dead? r)))))
+         (values (cons r acc) (cons a-live? lives) (or dead? (result-dead? r)))))
      (define arg-results (reverse res-rev))
+     (define arg-lives (reverse live-rev))
      (cond
        [(ormap (λ (r) (not (result-has-shape? r))) arg-results)
         (for ([a (in-list args)] [r (in-list arg-results)] [idx (in-naturals 1)])
@@ -229,27 +230,31 @@
           (for/fold ([acc list-expr])
                     ([a (in-list (reverse args))]
                      [r (in-list (reverse arg-results))]
+                     [a-live? (in-list (reverse arg-lives))]
                      [es (in-list (reverse arg-elem-lists))]
                      [tmps (in-list (reverse arg-tmp-lists))])
-            (define l2v (make-l2v-expr ctx a es (result-dead? r) reachable? (expression-source a)))
+            (define l2v (make-l2v-expr ctx a es (result-dead? r) a-live? (expression-source a)))
             (record-synth-expr! ctx
                                 (expression `(let-values ,tmps #f ,l2v ,acc) source)
-                                final-res expected reachable?)))
+                                final-res expected a-live?)))
         (hash-set! (check-ctx-rewritten ctx) expr full)
         final-res])]))
 
 ;; (append* xs ... xss)
 (define (check-list-append* ctx infer-proc expr args source env expected reachable? gamma)
-  (define-values (res-rev any-dead?)
-    (for/fold ([acc '()] [dead? #f]) ([a (in-list args)] [idx (in-naturals 1)])
+  (define-values (res-rev live-rev any-dead?)
+    (for/fold ([acc '()] [lives '()] [dead? #f]) ([a (in-list args)] [idx (in-naturals 1)])
       (define a-live? (and reachable? (not dead?)))
       (define r (infer-single ctx infer-proc a env (format "append* argument ~a" idx) #f a-live? gamma))
-      (values (cons r acc) (or dead? (result-dead? r)))))
+      (values (cons r acc) (cons a-live? lives) (or dead? (result-dead? r)))))
   (define arg-results (reverse res-rev))
+  (define arg-lives (reverse live-rev))
   (define prefix-args (drop-right args 1))
   (define prefix-results (drop-right arg-results 1))
+  (define prefix-lives (drop-right arg-lives 1))
   (define last-arg (last args))
   (define last-res (last arg-results))
+  (define last-live? (last arg-lives))
   (define (extract-xss-elems r)
     (define outer-elems
       (match (walk-norm ctx (car (check-result-types r)))
@@ -313,25 +318,26 @@
          (define u-l2v (make-l2v-expr ctx u-var ies any-dead? overall-live? (expression-source last-arg)))
          (record-synth-expr! ctx
                              (expression `(let-values ,itmps #f ,u-l2v ,acc) source)
-                             final-res expected reachable?)))
+                             final-res expected overall-live?)))
      ;; Unpack xss itself
      (define last-l2v
-       (make-l2v-expr ctx last-arg outer-elem-types (result-dead? last-res) reachable? (expression-source last-arg)))
+       (make-l2v-expr ctx last-arg outer-elem-types (result-dead? last-res) last-live? (expression-source last-arg)))
      (define after-last
        (record-synth-expr! ctx
                            (expression `(let-values ,outer-tmps #f ,last-l2v ,after-inners) source)
-                           final-res expected reachable?))
+                           final-res expected overall-live?))
      ;; Unpack prefix lists left-to-right
      (define full
        (for/fold ([acc after-last])
                  ([a (in-list (reverse prefix-args))]
                   [r (in-list (reverse prefix-results))]
+                  [a-live? (in-list (reverse prefix-lives))]
                   [es (in-list (reverse prefix-elem-lists))]
                   [tmps (in-list (reverse prefix-tmp-lists))])
-         (define l2v (make-l2v-expr ctx a es (result-dead? r) reachable? (expression-source a)))
+         (define l2v (make-l2v-expr ctx a es (result-dead? r) a-live? (expression-source a)))
          (record-synth-expr! ctx
                              (expression `(let-values ,tmps #f ,l2v ,acc) source)
-                             final-res expected reachable?)))
+                             final-res expected a-live?)))
      (hash-set! (check-ctx-rewritten ctx) expr full)
      final-res]))
 
@@ -430,8 +436,8 @@
          (for ([dty (in-list discarded-tys)])
            (define rt (resolve ctx dty))
            (cond
-             [(unknown? rt)
-              (add-copy-check! ctx (list expr op dty source live?))]
+             [(unresolved? ctx rt)
+              (add-copy-check! ctx (list expr op dty source live? #t))]
              [(and live? (not (unrestricted-type? rt)))
               (raise-syntax-error 'pre-racket
                                   (format "~a: cannot discard non-Copy element of type ~s; use match or split-at to preserve linear elements"
