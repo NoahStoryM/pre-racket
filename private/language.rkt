@@ -119,9 +119,13 @@
      [(_ e1 e2 ...) (if e1 #t (or e2 ...))])))
 
 (define-for-syntax (wasm-module->expr mod)
-  (match-define (wasm-module (wasm-memory min-pages max-pages) globals functions exports) mod)
+  (match-define (wasm-module memory globals functions exports) mod)
   #`(wasm-module
-     (wasm-memory '#,min-pages '#,max-pages)
+     #,(if memory
+           (let ()
+             (match-define (wasm-memory min-pages max-pages) memory)
+             #`(wasm-memory '#,min-pages '#,max-pages))
+           #'#f)
      (list #,@(for/list ([g (in-list globals)])
                 (match-define (wasm-global id mutable? type init) g)
                 #`(wasm-global '#,id '#,mutable? '#,type '#,init)))
