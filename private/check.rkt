@@ -56,7 +56,7 @@
       (values bname
               (cond
                 [(eq? kind 'Nat) (lin-var (rigid bname 'Nat))]
-                [(eq? kind 'Prov) (lin-var (rigid bname 'Prov))]
+                [(eq? kind 'Prov) (rigid bname 'Prov)]
                 [else (rigid bname kind)]))))
   (define ctx
     (make-check-ctx schemes rest-arities operations results dead resolved-matches vector-sizes rigid-types))
