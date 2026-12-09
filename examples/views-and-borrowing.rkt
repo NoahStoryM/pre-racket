@@ -8,7 +8,9 @@
 ;;   - Idempotent nested re-`view` and generic macros over owned Box or View
 ;;   - Viewing nominal structs containing ZST, Empty-Boxof, and Box fields
 ;;
-;; Run: racket examples/views-and-borrowing.rkt
+;; Emit WAT: racket examples/views-and-borrowing.rkt
+;; WAT snapshot: examples/wat/views-and-borrowing.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct nil () #:type-name Nil)
 (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)

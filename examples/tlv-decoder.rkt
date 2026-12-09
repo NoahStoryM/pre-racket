@@ -14,7 +14,9 @@
 ;; Result triple: (Values status complete-records completed-payload-sum)
 ;;   status = 0 (OK) | 1 (truncated)
 ;;
-;; Run: racket examples/tlv-decoder.rkt
+;; Emit WAT: racket examples/tlv-decoder.rkt
+;; WAT snapshot: examples/wat/tlv-decoder.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct bnil () #:type-name BNil)
 (struct bcons ([byte : i32] [rest : ByteList]) #:type-name BCons)

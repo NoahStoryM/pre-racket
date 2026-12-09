@@ -5,7 +5,9 @@
 ;; `pair-first-ref` borrows `p` without consuming or rethreading the handle;
 ;; `set-pair-first!` requires a Copy first field, while `pair-swap-second!` works
 ;; with a linear second field and returns the displaced value to its owner.
-;; Run: racket examples/struct-fields.rkt
+;; Emit WAT: racket examples/struct-fields.rkt
+;; WAT snapshot: examples/wat/struct-fields.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct (a b) pair ([first : a] [second : b]) #:type-name Pair)
 
