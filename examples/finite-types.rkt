@@ -7,18 +7,17 @@
 (define-type Phase 3)
 
 (: next-phase (→ Phase Phase))
-(define (next-phase phase)
-  (match phase
-    [(tag 0) (tag 1)]
-    [(tag 1) (tag 2)]
-    [(tag 2) (tag 0)]))
+(define/match (next-phase phase)
+  [((tag 0)) (tag 1)]
+  [((tag 1)) (tag 2)]
+  [((tag 2)) (tag 0)])
 
 (: seconds (→ Phase i32))
 (define (seconds phase)
   (match+ phase
-    [u 30]
-    [u 25]
-    [u 5]))
+    [_ 30]
+    [_ 25]
+    [_ 5]))
 
 ;; Expected output: (25 5 30)
 (: finite-demo (→ (Values i32 i32 i32)))

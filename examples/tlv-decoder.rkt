@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; Length-prefixed TLV decoder benchmark (Issues #28, #32; PRs #43-#44).
+;; Length-prefixed TLV decoder benchmark.
 ;;
 ;; Highlights:
 ;;   - User-defined hygienic `match/box` macro (2 lines via `define-syntax-rule`)
@@ -20,7 +20,7 @@
 (struct bcons ([byte : i32] [rest : ByteList]) #:type-name BCons)
 (define-type ByteList (Box (⊕ BNil BCons)))
 
-;; User-defined `match/box` sugar: expands to `take` + `match`, which lower.rkt
+;; User-defined `match/box` sugar: expands to `take` + `match+`, which lower.rkt
 ;; fuses into a single tag-first br_table loading only active arm slots.
 (define-syntax-rule (match/box [eb expr] [pat body0 body ...] ...)
   (let-values ([(eb val) (take expr)])
@@ -122,8 +122,9 @@
 ;; Read-only View pass over 01 02 aa bb 02 00, then free => (0, 2, 357)
 (: tlv-ok-view (→ (Values i32 i32 i32)))
 (define (tlv-ok-view)
-  (let* ([xs (make-cons 1 (make-cons 2 (make-cons 170 (make-cons 187
-               (make-cons 2 (make-cons 0 (make-nil)))))))])
-    (let*-values ([(st recs sum) (view (xs) (decode-tlv-view xs))])
-      (free-bytes xs)
-      (values st recs sum))))
+  (define xs
+    (make-cons 1 (make-cons 2 (make-cons 170 (make-cons 187
+      (make-cons 2 (make-cons 0 (make-nil))))))))
+  (define-values (st recs sum) (view (xs) (decode-tlv-view xs)))
+  (free-bytes xs)
+  (values st recs sum))

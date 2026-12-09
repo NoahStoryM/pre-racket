@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; Concrete scalar refinement types over signed i32 (Issue #21 Stage 1).
+;; Concrete scalar refinement types over signed i32.
 ;;
 ;; Highlights:
 ;;   - Erased 1-Word Copy scalar aliases: Byte, ASCII, NonZero, and singletons
@@ -59,15 +59,15 @@
 
 (: unwrap-ascii (→ (⊕ Void ASCII) i32 i32))
 (define (unwrap-ascii r fallback)
-  (match r
-    [(variant 0 _) fallback]
-    [(variant 1 c) (to-lower c)]))
+  (match+ r
+    [_ fallback]
+    [c (to-lower c)]))
 
 (: unwrap-byte (→ (⊕ Void Byte) i32 i32))
 (define (unwrap-byte r fallback)
-  (match r
-    [(variant 0 _) fallback]
-    [(variant 1 b) b]))
+  (match+ r
+    [_ fallback]
+    [b b]))
 
 (: use-nz (→ NonZero i32))
 (define (use-nz d) d)
@@ -82,12 +82,14 @@
 ;; Expected output: (97 122 -1 255 130 -2 5 0)
 (: refine-demo (→ (Values i32 i32 i32 i32 i32 i32 i32 i32)))
 (define (refine-demo)
-  (let*-values ([(a1 a2) (dup-copy (id-word (ascii 65)))])
-    (values (unwrap-ascii (parse-ascii 65) -1)
-            (unwrap-ascii (parse-ascii 90) -1)
-            (unwrap-ascii (parse-ascii 128) -1)
-            (unwrap-byte (parse-byte 255) -1)
-            (i32+ (ascii->values a1) (ascii->values a2))
-            (i32+ (use-nz -7) (mk-five))
-            (clamped 5 10)
-            (clamped 12 10))))
+  (define-values (a1 a2) (dup-copy (id-word (ascii 65))))
+  (match-define (ascii c1) a1)
+  (match-define (ascii c2) a2)
+  (values (unwrap-ascii (parse-ascii 65) -1)
+          (unwrap-ascii (parse-ascii 90) -1)
+          (unwrap-ascii (parse-ascii 128) -1)
+          (unwrap-byte (parse-byte 255) -1)
+          (i32+ c1 c2)
+          (i32+ (use-nz -7) (mk-five))
+          (clamped 5 10)
+          (clamped 12 10)))

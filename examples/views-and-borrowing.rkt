@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; Read-only lexical borrowing: View, view, and box-ref (Issue #39 Layer 2).
+;; Read-only lexical borrowing: View, view, and box-ref.
 ;;
 ;; Highlights:
 ;;   - Pure read-only recursive traversal (`sum-list`, 0 i32.store in Wasm)
@@ -58,50 +58,50 @@
 ;; Viewing a nominal struct with ZST + Empty-Boxof + Box fields.
 (: read-bundle-match (→ (View Bundle) i32))
 (define (read-bundle-match bnd)
-  (match bnd
-    [(bundle _u _eb vb) (box-ref vb)]))
+  (match-define (bundle _u _eb vb) bnd)
+  (box-ref vb))
 
 (: read-bundle-unpack (→ (View Bundle) i32))
 (define (read-bundle-unpack bnd)
-  (let-values ([(_u _eb vb) (bundle->values bnd)])
-    (box-ref vb)))
+  (define-values (_u _eb vb) (bundle->values bnd))
+  (box-ref vb))
 
 ;; Expected output: (60 60 50 60 3 77 14)
 (: views-demo (→ (Values i32 i32 i32 i32 i32 i32 i32)))
 (define (views-demo)
-  (let*-values ([(xs) (mk-cons 10 (mk-cons 20 (mk-cons 30 (mk-nil))))]
-                [(ys) (mk-cons 1 (mk-cons 2 (mk-nil)))]
-                ;; Read xs twice, traverse its tail, and pick across nested views.
-                [(s1 tail-sum p-t p-f)
-                 (view (xs)
-                   (let*-values ([(s1) (sum-list xs)]
-                                 [(ts) (sum-list (get-tail xs))]
-                                 [(pt pf)
-                                  (view (ys)
-                                    (values (sum-list (pick #t xs ys))
-                                            (sum-list (pick #f xs ys))))])
-                     (values s1 ts pt pf)))]
-                ;; Original lists remain intact and are freed cleanly afterward.
-                [(f-xs) (free-list xs)]
-                [(f-ys) (free-list ys)]
-                ;; Nominal struct containing ZST + Empty-Boxof + Box.
-                [(bnd) (bundle (unit)
-                               (ann (ebox) (Empty-Boxof i32))
-                               (put (ann (ebox) (Empty-Boxof i32)) 77))]
-                [(bv1 bv2) (view (bnd) (values (read-bundle-match bnd)
-                                               (read-bundle-unpack bnd)))]
-                [(bv3) (match bnd
-                         [(bundle _u eb b)
-                          (debox eb)
-                          (let*-values ([(eb2 v) (take b)])
-                            (debox eb2)
-                            v)])]
-                ;; Idempotent nested re-view through a generic macro.
-                [(bx) (put (ann (ebox) (Empty-Boxof i32)) 7)]
-                [(m-owned) (read-with-view bx)]
-                [(m-viewed) (view (bx) (read-with-view bx))]
-                [(eb-bx bx-v) (take bx)]
-                [(_) (debox eb-bx)])
-    (values s1 f-xs tail-sum p-t p-f
-            (i32+ (i32- bv1 bv2) bv3)
-            (i32+ (i32- m-owned m-viewed) (i32+ m-viewed bx-v)))))
+  (define xs (mk-cons 10 (mk-cons 20 (mk-cons 30 (mk-nil)))))
+  (define ys (mk-cons 1 (mk-cons 2 (mk-nil))))
+  ;; Read xs twice, traverse its tail, and pick across nested views.
+  (define-values (s1 tail-sum p-t p-f)
+    (view (xs)
+      (define s1 (sum-list xs))
+      (define ts (sum-list (get-tail xs)))
+      (define-values (pt pf)
+        (view (ys)
+          (values (sum-list (pick #t xs ys))
+                  (sum-list (pick #f xs ys)))))
+      (values s1 ts pt pf)))
+  ;; Original lists remain intact and are freed cleanly afterward.
+  (define f-xs (free-list xs))
+  (define f-ys (free-list ys))
+  ;; Nominal struct containing ZST + Empty-Boxof + Box.
+  (define bnd
+    (bundle (unit)
+            (ann (ebox) (Empty-Boxof i32))
+            (put (ann (ebox) (Empty-Boxof i32)) 77)))
+  (define-values (bv1 bv2)
+    (view (bnd) (values (read-bundle-match bnd)
+                        (read-bundle-unpack bnd))))
+  (match-define (bundle _u eb b) bnd)
+  (debox! eb)
+  (define bv3 (take! b))
+  (debox! b)
+  ;; Idempotent nested re-view through a generic macro.
+  (define bx (put (ann (ebox) (Empty-Boxof i32)) 7))
+  (define m-owned (read-with-view bx))
+  (define m-viewed (view (bx) (read-with-view bx)))
+  (define bx-v (take! bx))
+  (debox! bx)
+  (values s1 f-xs tail-sum p-t p-f
+          (i32+ (i32- bv1 bv2) bv3)
+          (i32+ (i32- m-owned m-viewed) (i32+ m-viewed bx-v))))

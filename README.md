@@ -67,6 +67,12 @@ Each file below can replace `examples/demo.rkt` in the commands above.
 | [In-place reuse](examples/in-place-reuse-and-macros.rkt) | Allocation-free list reversal, writeback elision, and a hygienic macro |
 | [Niche layouts and zero-size values](examples/niche-and-zst.rkt) | Tag elision, zero-size boxes, and logical arity |
 | [TLV decoder](examples/tlv-decoder.rkt) | Consuming and read-only decoders for valid and truncated input |
+| [Scalar refinements](examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
+| [Vectors and TLV](examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
+| [Vector slices](examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
+| [v0.3 linear pipeline](examples/v03-linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
+| [v0.3 patterns and defines](examples/v03-pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
+| [v0.3 slices and ranges](examples/v03-slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
 
 ## Core Model (v0.1.0)
 
@@ -393,9 +399,9 @@ traversals without lifetime annotations:
     [(cons h t) (i32+ h (sum-list t))]))
 
 ;; Inside caller:
-(let*-values ([(s1 s2) (view (xs) (values (sum-list xs) (sum-list xs)))]
-              [(s3)    (free-list xs)])
-  (values s1 s2 s3))
+(define-values (s1 s2) (view (xs) (values (sum-list xs) (sum-list xs))))
+(define s3 (free-list xs))
+(values s1 s2 s3)
 ```
 
 ### Unboxed Disjoint Unions (`⊕` / `⊎` / `U`) and Additive Zero (`0` / `Nothing`)
@@ -490,9 +496,8 @@ phase 1):
 
 (: inc-twice (-> (Boxof i32) (Boxof i32)))
 (define (inc-twice b)
-  (let* ([b (update-box b v (i32+ v 1))]
-         [b (update-box b v (i32+ v 1))])
-    b))
+  (define b1 (update-box b v (i32+ v 1)))
+  (update-box b1 v (i32+ v 1)))
 ```
 
 ### Stack representation and heap layout
@@ -584,7 +589,7 @@ Out-of-space allocation traps.
 Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
 unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
 multi-inhabited boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))`
-(or via a 2-line user `define-syntax-rule` macro expanding to it), `private/lower.rkt`
+(or via a 2-line user `define-syntax-rule` expanding to it), `private/lower.rkt`
 fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only
 the tag at offset `0`, dispatches, and loads only the active arm's payload slots
 before the arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.
@@ -630,40 +635,39 @@ and freeing the input's `Nil` shell.
 
 (: point-sum (-> (Boxof Point) i32))
 (define (point-sum p)
-  (let-values ([(eb v) (take p)])
-    (match v
-      [(point x y)
-       (debox eb)
-       (i32+ x y)])))
+  (match-define (point x y) (take! p))
+  (debox! p)
+  (i32+ x y))
 
 (: point-demo (-> (Values i32 i32)))
 (define (point-demo)
-  (let*-values ([(p) (point-put (ebox) 3 4)]
-                [(p old) (point-swap-x p 5)]
-                [(p x) (point-x p)]
-                [(p) (point-set-x p 6)]
-                [(eb final-x y) (point-take p)])
-    (debox eb)
-    (values x final-x)))
+  (define p (point-put (ebox) 3 4))
+  (define-values (p2 _old) (point-swap-x p 5))
+  (define-values (p3 x) (point-x p2))
+  (define p4 (point-set-x p3 6))
+  (define-values (eb final-x _y) (point-take p4))
+  (debox! eb)
+  (values x final-x))
 
 (: box (All (t) (-> t (Boxof t))))
 (define (box v) (put (ebox) v))
 
 (: unbox (All ([t : Word]) (-> (Boxof t) t)))
 (define (unbox b)
-  (let*-values ([(eb v) (take b)])
-    (debox eb)
-    v))
+  (define v (take! b))
+  (debox! b)
+  v)
 
 (: set-box (All ([t : Copy]) (-> (Boxof t) t (Boxof t))))
 (define (set-box b v)
-  (let-values ([(b2 _old) (swap b v)])
-    b2))
+  (box-set! b v)
+  b)
 
 (: inc-box (-> (Boxof i32) (Boxof i32)))
 (define (inc-box b)
-  (let-values ([(eb v) (take b)])
-    (put eb (i32+ v 1))))
+  (define v (take! b))
+  (put! b (i32+ v 1))
+  b)
 
 (: in-range? (-> i32 i32 i32 Boolean))
 (define (in-range? x lo hi)
@@ -671,12 +675,12 @@ and freeing the input's `Nil` shell.
 
 (: classify-point (-> (Boxof Point) i32))
 (define (classify-point bp)
-  (match-let*-values ([(eb (point x y)) (take bp)]
-                      [() (debox eb)])
-    (cond
-      [(or (s32< x 0) (s32< y 0)) -1]
-      [(and (in-range? x 0 10) (not (i32= y 0))) (i32+ x y)]
-      [else 0])))
+  (match-define (point x y) (take! bp))
+  (debox! bp)
+  (cond
+    [(or (s32< x 0) (s32< y 0)) -1]
+    [(and (in-range? x 0 10) (not (i32= y 0))) (i32+ x y)]
+    [else 0]))
 
 (: put-abs (-> (Empty-Boxof i32) i32 (Boxof i32)))
 (define (put-abs eb x)
@@ -686,10 +690,10 @@ and freeing the input's `Nil` shell.
 
 (: replace-inner (-> (Boxof (Boxof i32)) (Boxof i32) (Boxof (Boxof i32))))
 (define (replace-inner outer new-inner)
-  (let*-values ([(outer2 old-inner) (swap outer new-inner)]
-                [(eb _v) (take old-inner)])
-    (debox eb)
-    outer2))
+  (define old-inner (swap! outer new-inner))
+  (take! old-inner)
+  (debox! old-inner)
+  outer)
 
 (: nested-demo (-> i32))
 (define (nested-demo)
@@ -700,7 +704,7 @@ and freeing the input's `Nil` shell.
 
 1. **In-place update (`inc-box`)**: Transform a boxed value via `take` → compute → `put` without `Option` sentinels or reallocation, lowering to a single `load` + `store`.
 2. **Branch-consistent environments (`put-abs`)**: Verify that both arms of `if` consume the exact same set of linear handles.
-3. **Nested linear ownership (`replace-inner`)**: Swap a `Box i32` inside a `Box (Box i32)` and explicitly `take` + `debox` the displaced inner box, ensuring nested linear resources cannot be silently overwritten or leaked.
+3. **Nested linear ownership (`replace-inner`)**: Swap a `Box i32` inside a `Box (Box i32)` and explicitly `take!` + `debox!` the displaced inner box, ensuring nested linear resources cannot be silently overwritten or leaked.
 4. **Compile-time rejection suite**: Reject deboxing a full `Box`, reading an `EBox`, peeking a non-`Copy` (linear) `Box (Box i32)`, leaking a handle, aliasing the same `Box` in `swap`, and mismatched branch consumption.
 
 ## Explicit Non-Goals for v0.1
