@@ -364,4 +364,71 @@
               (define v (box-ref leaked))
               (define-values (eb _x) (take b))
               (debox eb)
-              v))))
+              v)))
+  (test-case "Nat-polymorphic vector fold works in both state orders (length witness before or after vector)"
+    (define prog
+      '((: fold-len-first (→ i32))
+        (define (fold-len-first)
+          (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+          (define v1 (vector-push v0 0 23))
+          (define-values (out sum)
+            (let spin #:forall ([f : Nat] [e : Nat])
+                      : (Values (Vectorof i32 0 (+ f e)) i32)
+                      ([len : (Refine [k : i32] (= k f)) 1]
+                       [v : (Vectorof i32 f e) v1]
+                       [acc : i32 0])
+              (if (i32= len 0)
+                  (values v acc)
+                  (begin
+                    (define-values (v* x) (vector-pop v len))
+                    (spin (i32- len 1) v* (i32+ acc x))))))
+          (drop-empty-vector out)
+          sum)
+
+        (: fold-vec-first (→ i32))
+        (define (fold-vec-first)
+          (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+          (define v1 (vector-push v0 0 23))
+          (define-values (out sum)
+            (let spin #:forall ([f : Nat] [e : Nat])
+                      : (Values (Vectorof i32 0 (+ f e)) i32)
+                      ([v : (Vectorof i32 f e) v1]
+                       [len : (Refine [k : i32] (= k f)) 1]
+                       [acc : i32 0])
+              (if (i32= len 0)
+                  (values v acc)
+                  (begin
+                    (define-values (v* x) (vector-pop v len))
+                    (spin v* (i32- len 1) (i32+ acc x))))))
+          (drop-empty-vector out)
+          sum)))
+    (check-path-a-and-c! prog `(("fold-len-first" . ,(eval-ok '(23)))
+                                ("fold-vec-first" . ,(eval-ok '(23))))))
+
+  (reject "apply on a local named-let loop is rejected even with a colliding top-level function"
+          #rx"cannot be called via apply"
+          '((: spin (→ i32 i32))
+            (define (spin i) 99)
+            (: probe (→ i32))
+            (define (probe)
+              (let spin : i32 ([i : i32 1])
+                (if (i32= i 0) 42 (apply spin (list 0)))))))
+
+  (reject "inst-at on a local named-let loop is rejected even with a colliding polymorphic top-level function"
+          #rx"cannot be explicitly instantiated with inst-at"
+          '((: spin (∀ ([a : Copy]) (→ a i32)))
+            (define (spin x) 99)
+            (: probe (→ i32))
+            (define (probe)
+              (let spin : i32 ([i : i32 1])
+                (if (i32= i 0) 42 ((inst-at spin 0 i32) 0))))))
+
+  (reject "apply with inst-at on a local named-let loop is rejected even with a colliding top-level function"
+          #rx"cannot be explicitly instantiated with inst-at"
+          '((: spin (∀ ([a : Copy]) (→ a i32)))
+            (define (spin x) 99)
+            (: probe (→ i32))
+            (define (probe)
+              (let spin : i32 ([i : i32 1])
+                (if (i32= i 0) 42 (apply (inst-at spin 0 i32) (list 0)))))))
+)

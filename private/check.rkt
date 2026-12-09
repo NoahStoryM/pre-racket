@@ -525,6 +525,16 @@
       (for ([want (in-list expected)] [got (in-list actual)])
         (unify! want got source context))))
 
+  (define (refine-has-unresolved-nat? type)
+    (match (walk-norm type)
+      [`(Refine ,_ ,pred)
+       (let loop ([p pred])
+         (match p
+           [(refine-idx idx-expr) (nat-unresolved? (resolve-nat idx-expr))]
+           [(cons a d) (or (loop a) (loop d))]
+           [_ #f]))]
+      [_ #f]))
+
   (define (check-subtype! want got expr gamma reachable? source context)
     (define w (walk-norm want))
     (define g (walk-norm got))
@@ -2046,16 +2056,28 @@
              (values n (lin-var nu))))
          (define entry-param-types (map (λ (t) (substitute-type t init-nat-subs)) param-types-template))
          (define entry-ret-types (map (λ (t) (substitute-type t init-nat-subs)) ret-types-template))
-         (define any-init-dead?
-           (for/fold ([dead? #f])
+         (define-values (any-init-dead? deferred-init-refines)
+           (for/fold ([dead? #f] [deferred '()])
                      ([init (in-list inits)] [want (in-list entry-param-types)] [index (in-naturals 1)])
              (define context (format "named-let ~a init ~a" (loop-binding-name lb) index))
              (define init-live? (and reachable? (not dead?)))
-             (define init-res (infer-single-result init context want init-live? gamma))
-             (when (result-has-shape? init-res)
-               (check-subtype! want (car (check-result-types init-res)) init gamma init-live?
-                               (expression-source init) context))
-             (or dead? (result-dead? init-res))))
+             (define defer? (refine-has-unresolved-nat? want))
+             (define init-res (infer-single-result init context (and (not defer?) want) init-live? gamma))
+             (define next-deferred
+               (cond
+                 [(not (result-has-shape? init-res)) deferred]
+                 [defer?
+                  (cons (list want (car (check-result-types init-res)) init init-live?
+                              (expression-source init) context)
+                        deferred)]
+                 [else
+                  (check-subtype! want (car (check-result-types init-res)) init gamma init-live?
+                                  (expression-source init) context)
+                  deferred]))
+             (values (or dead? (result-dead? init-res)) next-deferred)))
+         (for ([obl (in-list (reverse deferred-init-refines))])
+           (match-define (list want got init init-live? init-src context) obl)
+           (check-subtype! want got init gamma init-live? init-src context))
          ;; Body check: rigid Nat parameters, explicit state variables, no outer owned linear capture.
          (define body-rigid-subs
            (for/hasheq ([n (in-list nat-names)])
@@ -2113,19 +2135,32 @@
              (values n (lin-var nu))))
          (define back-param-types (map (λ (t) (substitute-type t back-nat-subs)) param-types-template))
          (define back-ret-types (map (λ (t) (substitute-type t back-nat-subs)) ret-types-template))
-         (define any-arg-dead?
-           (for/fold ([dead? #f])
+         (define-values (any-arg-dead? deferred-arg-refines)
+           (for/fold ([dead? #f] [deferred '()])
                      ([arg (in-list args)] [want (in-list back-param-types)] [index (in-naturals 1)])
              (define context (format "~a argument ~a" (loop-binding-name lb) index))
              (define arg-live? (and reachable? (not dead?)))
-             (define arg-res (infer-single-result arg context want arg-live? gamma))
-             (when (result-has-shape? arg-res)
-               (check-subtype! want (car (check-result-types arg-res)) arg gamma arg-live?
-                               (expression-source arg) context))
-             (or dead? (result-dead? arg-res))))
+             (define defer? (refine-has-unresolved-nat? want))
+             (define arg-res (infer-single-result arg context (and (not defer?) want) arg-live? gamma))
+             (define next-deferred
+               (cond
+                 [(not (result-has-shape? arg-res)) deferred]
+                 [defer?
+                  (cons (list want (car (check-result-types arg-res)) arg arg-live?
+                              (expression-source arg) context)
+                        deferred)]
+                 [else
+                  (check-subtype! want (car (check-result-types arg-res)) arg gamma arg-live?
+                                  (expression-source arg) context)
+                  deferred]))
+             (values (or dead? (result-dead? arg-res)) next-deferred)))
          (when (and reachable? (not any-arg-dead?))
            (for ([want (in-list body-ret-types)] [got (in-list back-ret-types)])
-             (unify! want got source (format "~a back-edge return type" (loop-binding-name lb)) gamma reachable?))
+             (unify! want got source (format "~a back-edge return type" (loop-binding-name lb)) gamma reachable?)))
+         (for ([obl (in-list (reverse deferred-arg-refines))])
+           (match-define (list want got arg arg-live? arg-src context) obl)
+           (check-subtype! want got arg gamma arg-live? arg-src context))
+         (when (and reachable? (not any-arg-dead?))
            (for ([n (in-list nat-names)])
              (define resolved-nat (resolve-nat (hash-ref back-nat-subs n)))
              (when (nat-unresolved? resolved-nat)

@@ -163,7 +163,13 @@
                              (or (syntax-property #'k source-key) call #'k)))
        (define callee*
          (cond
-           [(identifier? #'callee) #'callee]
+           [(identifier? #'callee)
+            (when (match (binding #'callee ctx) [(cons 'loop _) #t] [_ #f])
+              (raise-syntax-error 'pre-racket
+                                  (format "named-let loop ~a cannot be explicitly instantiated with inst-at; call it directly in tail position"
+                                          (syntax-e #'callee))
+                                  (or (syntax-property #'callee source-key) call #'callee)))
+            #'callee]
            [(inst-at-head? #'callee) (walk-inst-at #'callee ctx call)]
            [else (raise-syntax-error 'pre-racket "expected (inst-at callee k Type)" site)]))
        (define k* (datum->syntax #'k idx (or (syntax-property #'k source-key) call #'k)))
@@ -586,7 +592,13 @@
             [(apply fn arg ...+)
              (define fn*
                (cond
-                 [(identifier? #'fn) #'fn]
+                 [(identifier? #'fn)
+                  (when (match (binding #'fn ctx) [(cons 'loop _) #t] [_ #f])
+                    (raise-syntax-error 'pre-racket
+                                        (format "named-let loop ~a cannot be called via apply; call it directly in tail position"
+                                                (syntax-e #'fn))
+                                        (or (syntax-property #'fn source-key) call #'fn)))
+                  #'fn]
                  [(inst-at-head? #'fn) (walk-inst-at #'fn ctx call)]
                  [else (raise-syntax-error 'pre-racket "apply requires a function name or (inst-at ...)"
                                            (or (syntax-property #'fn source-key) call #'fn))]))
