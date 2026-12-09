@@ -159,20 +159,20 @@
     (define mod
       (compile-datums-wasm
        '((struct nil () #:type-name Nil)
-         (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          ;; $f0: sum-list (pure read-only traversal -> 0 i32.store)
          (: sum-list (→ (View (Listof i32)) i32))
          (define (sum-list xs)
            (match+ (box-ref xs)
              [(nil) 0]
-             [(cons h t) (i32+ h (sum-list t))]))
+             [(lcons h t) (i32+ h (sum-list t))]))
          ;; $f1: get-tail (returns sub-view -> 0 i32.store)
          (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
          (define (get-tail xs)
            (match+ (box-ref xs)
              [(nil) xs]
-             [(cons _ t) t])))))
+             [(lcons _ t) t])))))
 
     (check-equal? (count-ops (func-body-by-id mod '$sum-list) 'i32.store) 0)
     (check-equal? (count-ops (func-body-by-id mod '$get-tail) 'i32.store) 0))

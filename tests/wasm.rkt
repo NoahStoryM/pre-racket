@@ -451,14 +451,14 @@ SOURCE
          '((define-type Int i32)
            (define-type (Option a) (⊕ a (List)))
            (struct nil () #:type-name Nil)
-           (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+           (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
            (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
            (: mk-nil (∀ (a) (→ (Listof a))))
            (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
            (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-           (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
+           (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
            (: swap-pair (∀ (a) (∀ (b) (→ a b (Values b a)))))
            (define (swap-pair x y) (values y x))
@@ -468,14 +468,14 @@ SOURCE
              (let-values ([(eb v) (take xs)])
                (match+ v
                  [(nil) (debox eb) acc]
-                 [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
+                 [(lcons h t) (rev-onto t (put eb (variant 1 (lcons h acc))))])))
 
            (: sum-list (→ (Listof Int) Int))
            (define (sum-list xs)
              (let-values ([(eb v) (take xs)])
                (match+ v
                  [(nil) (debox eb) 0]
-                 [(cons h t) (debox eb) (i32+ h (sum-list t))])))
+                 [(lcons h t) (debox eb) (i32+ h (sum-list t))])))
 
            (: alias-inst-probe (→ (Values Int Int Int)))
            (define (alias-inst-probe)
@@ -553,21 +553,21 @@ SOURCE
      (test-case "Stack-passable 0+ field structs and boxed Listof rev-onto assemble, validate, and run"
        (define listof-program
          '((struct nil () #:type-name Nil)
-           (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+           (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
            (define-type (Listof a) (Box (⊕ Nil (Cons a))))
            (: mk-nil (∀ (a) (→ (Listof a))))
            (define (mk-nil) (put (ebox) (variant 0 (nil))))
            (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-           (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
+           (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
            (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
            (define (rev-onto xs acc)
              (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) acc]
-               [(cons h t)
-                (rev-onto t (put eb (variant 1 (cons h acc))))])))
+               [(lcons h t)
+                (rev-onto t (put eb (variant 1 (lcons h acc))))])))
            (: fold-digits (→ (Listof i32) i32 i32))
            (define (fold-digits xs acc)
              (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) acc]
-               [(cons h t)
+               [(lcons h t)
                 (debox eb)
                 (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
                                   (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))])))
