@@ -77,9 +77,9 @@ Each file below can replace `examples/demo.rkt` in the commands above.
 | [Scalar refinements](examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
 | [Vectors and TLV](examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
 | [Vector slices](examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
-| [v0.3 linear pipeline](examples/v03-linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
-| [v0.3 patterns and defines](examples/v03-pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
-| [v0.3 slices and ranges](examples/v03-slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
+| [Linear pipeline](examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
+| [Patterns and defines](examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
+| [Slices and ranges](examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
 
 ## Core Model (v0.1.0)
 
