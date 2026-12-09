@@ -990,7 +990,7 @@
        (struct Wrapper ([val : i32]))
        (struct Tag ())
        (struct Rect ([tl : Point] [br : Point]))
-       (struct (a) Cell ([item : a]))
+       (struct ([a : Word]) Cell ([item : a]))
 
        (: point-demo (→ (Values i32 i32 i32)))
        (define (point-demo)
@@ -1105,7 +1105,7 @@
 
   (reject "set-<ctor>-<field>! rejects non-Copy instantiation of polymorphic field"
           #rx"Copy"
-          '((struct (a) Cell ([item : a]))
+          '((struct ([a : Word]) Cell ([item : a]))
             (: bad (→ (Box (Cell (Box i32))) (Box i32) (Box (Cell (Box i32)))))
             (define (bad c nb)
               (set-Cell-item! c nb)
