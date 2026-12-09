@@ -101,14 +101,16 @@
                                     #'(∀ ([t : Word]) (→ (EBox t t)))))])
       (check-exn exn:fail:syntax? (λ () (normalize-scheme malformed)))))
 
-  (test-case "Schemes preserve explicit kinds and default bare parameters to Type"
-    (define scheme (normalize-scheme #'(∀ (a [b : Type] [c : Word] [d : Copy])
-                                         (→ a b c d (⊗ a b c d)))))
+  (test-case "Schemes preserve explicit kinds and reject bare parameters"
+    (define scheme (normalize-scheme #'(∀ ([a : Word] [b : Type] [c : Copy])
+                                         (→ a b c (⊗ a b c)))))
     (define-values (bindings arrow) (scheme-parts scheme))
-    (check-equal? bindings '([a : Type] [b : Type] [c : Word] [d : Copy]))
-    (check-equal? arrow '(→ (a b c d) (List a b c d)))
+    (check-equal? bindings '([a : Word] [b : Type] [c : Copy]))
+    (check-equal? arrow '(→ (a b c) (List a b c)))
     (check-equal? (instantiate-signature scheme values)
-                  '(→ (Type Type Word Copy) (List Type Type Word Copy))))
+                  '(→ (Word Type Copy) (List Word Type Copy)))
+    (check-exn #rx"missing kind annotation on type parameter a"
+               (λ () (normalize-scheme #'(∀ (a) (→ a a))))))
 
   (test-case "Zero-input signatures are distinct from 1 / (List) single-parameter signatures"
     (check-equal? (normalize-signature #'(→ (EBox i32))) '(→ () (EBox i32)))
