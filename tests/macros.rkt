@@ -250,20 +250,19 @@ SOURCE
 (define-syntax unwrap-or
   (syntax-rules ()
     [(_ expr fallback)
-     (match/values-at expr
-       [(0 v) v]
-       [(1) fallback])]))
+     (match expr
+       [(variant 0 v) v]
+       [(variant 1 _) fallback])]))
 
 (: test-macros (→ i32 i32))
 (define (test-macros v)
-  (let ([s (ann (values-at 1) (⊕ i32 1))])
+  (let ([s (ann (variant 1 (list)) (⊕ i32 (List)))])
     (unwrap-or s (i32+ v 1))))
 
 (: test-absurd (→ (⊕ 0 i32) i32))
 (define (test-absurd s)
-  (match/values-at s
-    [(0 z) (absurd z)]
-    [(1 x) x]))
+  (match s
+    [(variant 1 x) x]))
 SOURCE
        ))
     (check-regexp-match #rx"test-macros" wat)
@@ -274,7 +273,7 @@ SOURCE
       (compile-pre-racket-source
        #<<SOURCE
 #lang pre-racket
-(define-type (Option a) (⊕ a 1))
+(define-type (Option a) (⊕ a (List)))
 (define-syntax alloc-box
   (syntax-rules ()
     [(_ T) ((inst-at ebox 0 T))]))
@@ -282,10 +281,10 @@ SOURCE
 (: probe (→ i32))
 (define (probe)
   (let*-values ([(eb) (alloc-box (Option i32))]
-                [(b) (put eb (values-at 0 42))]
+                [(b) (put eb (variant 0 42))]
                 [(eb2 s) (take b)])
     (debox eb2)
-    (match/values-at s [(0 n) n] [(1) 0])))
+    (match s [(variant 0 n) n] [(variant 1 _) 0])))
 SOURCE
        ))
     (check-regexp-match #rx"probe" wat)
@@ -303,9 +302,9 @@ SOURCE
 (define-syntax if-bool
   (syntax-rules ()
     [(_ b then-e else-e)
-     (match/values b
-       [((false)) else-e]
-       [((true)) then-e])]))
+     (match+ b
+       [(false) else-e]
+       [(true) then-e])]))
 
 (define-syntax with-point
   (syntax-rules ()
@@ -317,7 +316,7 @@ SOURCE
 (define (probe)
   (let ([tmp 100])
     (i32+ tmp
-       (if-bool (ann (values-at 1 (true)) Bool)
+       (if-bool (ann (variant 1 (true)) Bool)
                 (with-point (point 10 20) x (i32+ x 5))
                 0))))
 SOURCE
@@ -338,7 +337,7 @@ SOURCE
 (define-syntax if-bool
   (syntax-rules ()
     [(_ b then-e else-e)
-     (match b
+     (match+ b
        [(false) else-e]
        [(true) then-e])]))
 
@@ -350,7 +349,7 @@ SOURCE
 
 (: make-bool (→ i32 Bool))
 (define (make-bool n)
-  (if (i32!= n 0) (values-at 1 (true)) (values-at 0 (false))))
+  (if (i32!= n 0) (variant 1 (true)) (variant 0 (false))))
 
 (: probe (→ i32))
 (define (probe)
@@ -397,15 +396,15 @@ SOURCE
 (: sum-asym (→ Asym i32))
 (define (sum-asym x)
   (match/box [eb x]
-    [(empty) (debox eb) 0]
-    [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
+    [(variant 0 (empty)) (debox eb) 0]
+    [(variant 1 (quad a b c d)) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))
 
 (: probe (→ i32))
 (define (probe)
   (i32+ (i32+ (outer-val (put (ebox) (point 1 2)))
               (i32+ (eb-named-val (put (ebox) (point 3 4)))
                     (pat-named-val (put (ebox) (point 5 6)))))
-        (sum-asym (put (ebox) (values-at 1 (quad 1 2 3 4))))))
+        (sum-asym (put (ebox) (variant 1 (quad 1 2 3 4))))))
 SOURCE
       )
     (define wat (compile-pre-racket-source src))
@@ -423,7 +422,7 @@ SOURCE
           [_ 0])))
     (define sum-asym-body
       (wasm-func-body
-       (findf (λ (f) (eq? (wasm-func-id f) '$f3)) (wasm-module-functions mod))))
+       (findf (λ (f) (eq? (wasm-func-id f) '$sum-asym)) (wasm-module-functions mod))))
     (check-equal? (count-ops sum-asym-body 'i32.load) 5)
     (check-equal? (count-ops sum-asym-body 'i32.store) 0))
 
@@ -438,7 +437,7 @@ SOURCE
   (syntax-rules ()
     [(_ bp x-id body)
      (match-let*-values ([(eb (point x-id tmp)) (take bp)]
-                         [() (debox eb)])
+                         [(_) (debox eb)])
        (i32+ body tmp))]))
 
 (define-syntax shift-point-sum
@@ -518,7 +517,7 @@ SOURCE
 (define-syntax-rule (add-with-box x body)
   (let ([tmp (put (ebox) x)])
     (match-let*-values ([(eb v) (take tmp)]
-                        [() (debox eb)])
+                        [(_) (debox eb)])
       (i32+ v (double-it body)))))
 
 (define-syntax-rule (double-it y)
@@ -586,7 +585,7 @@ SOURCE
 SOURCE
         )))
     (check-exn
-     #rx"cannot redefine a primitive"
+     #rx"function name conflicts with a nominal operation"
      (λ ()
        (compile-pre-racket-source
         #<<SOURCE

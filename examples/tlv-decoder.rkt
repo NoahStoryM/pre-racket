@@ -1,6 +1,6 @@
 #lang pre-racket
 
-;; Length-prefixed TLV decoder benchmark (Issues #28, #32; PRs #43-#44).
+;; Length-prefixed TLV decoder benchmark.
 ;;
 ;; Highlights:
 ;;   - User-defined hygienic `match/box` macro (2 lines via `define-syntax-rule`)
@@ -14,17 +14,19 @@
 ;; Result triple: (Values status complete-records completed-payload-sum)
 ;;   status = 0 (OK) | 1 (truncated)
 ;;
-;; Run: racket examples/tlv-decoder.rkt
+;; Emit WAT: racket examples/tlv-decoder.rkt
+;; WAT snapshot: examples/wat/tlv-decoder.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct bnil () #:type-name BNil)
 (struct bcons ([byte : i32] [rest : ByteList]) #:type-name BCons)
 (define-type ByteList (Box (⊕ BNil BCons)))
 
-;; User-defined `match/box` sugar: expands to `take` + `match`, which lower.rkt
+;; User-defined `match/box` sugar: expands to `take` + `match+`, which lower.rkt
 ;; fuses into a single tag-first br_table loading only active arm slots.
 (define-syntax-rule (match/box [eb expr] [pat body0 body ...] ...)
   (let-values ([(eb val) (take expr)])
-    (match val
+    (match+ val
       [pat body0 body ...] ...)))
 
 ;; --- Consuming linear decoder ---
@@ -61,17 +63,17 @@
 (define (decode-payload-view xs rem acc recs total)
   (if (i32= rem 0)
       (decode-records-view xs (i32+ recs 1) (i32+ total acc))
-      (match (box-ref xs)
+      (match+ (box-ref xs)
         [(bnil) (values 1 recs total)]
         [(bcons b rest)
          (decode-payload-view rest (i32- rem 1) (i32+ acc b) recs total)])))
 
 (: decode-records-view (→ (View ByteList) i32 i32 (Values i32 i32 i32)))
 (define (decode-records-view xs recs total)
-  (match (box-ref xs)
+  (match+ (box-ref xs)
     [(bnil) (values 0 recs total)]
     [(bcons _tag after-tag)
-     (match (box-ref after-tag)
+     (match+ (box-ref after-tag)
        [(bnil) (values 1 recs total)]
        [(bcons len after-len)
         (decode-payload-view after-len len 0 recs total)])]))
@@ -83,10 +85,10 @@
 ;; --- Helpers & exported test vectors ---
 
 (: make-nil (→ ByteList))
-(define (make-nil) (put (ebox) (values-at 0 (bnil))))
+(define (make-nil) (put (ebox) (variant 0 (bnil))))
 
 (: make-cons (→ i32 ByteList ByteList))
-(define (make-cons b rest) (put (ebox) (values-at 1 (bcons b rest))))
+(define (make-cons b rest) (put (ebox) (variant 1 (bcons b rest))))
 
 (: free-bytes (→ ByteList Void))
 (define (free-bytes xs)
@@ -122,8 +124,9 @@
 ;; Read-only View pass over 01 02 aa bb 02 00, then free => (0, 2, 357)
 (: tlv-ok-view (→ (Values i32 i32 i32)))
 (define (tlv-ok-view)
-  (let* ([xs (make-cons 1 (make-cons 2 (make-cons 170 (make-cons 187
-               (make-cons 2 (make-cons 0 (make-nil)))))))])
-    (let*-values ([(st recs sum) (view (xs) (decode-tlv-view xs))])
-      (free-bytes xs)
-      (values st recs sum))))
+  (define xs
+    (make-cons 1 (make-cons 2 (make-cons 170 (make-cons 187
+      (make-cons 2 (make-cons 0 (make-nil))))))))
+  (define-values (st recs sum) (view (xs) (decode-tlv-view xs)))
+  (free-bytes xs)
+  (values st recs sum))

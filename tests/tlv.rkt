@@ -51,16 +51,16 @@
     (define (decode-payload xs rem acc recs total)
       (if (i32= rem 0)
           (decode-records xs (i32+ recs 1) (i32+ total acc))
-          (let-values ([(eb val) (take xs)]) (match val [(bnil) (debox eb) (values 1 recs total)]
+          (let-values ([(eb val) (take xs)]) (match+ val [(bnil) (debox eb) (values 1 recs total)]
             [(bcons b rest) (debox eb) (decode-payload rest (i32- rem 1) (i32+ acc b) recs total)]))))
 
     ;; $f1: consuming record loop (take + match + debox)
     (: decode-records (→ ByteList i32 i32 (Values i32 i32 i32)))
     (define (decode-records xs recs total)
-      (let-values ([(eb val) (take xs)]) (match val [(bnil) (debox eb) (values 0 recs total)]
+      (let-values ([(eb val) (take xs)]) (match+ val [(bnil) (debox eb) (values 0 recs total)]
         [(bcons _tag after-tag)
          (debox eb)
-         (let-values ([(eb2 val) (take after-tag)]) (match val [(bnil) (debox eb2) (values 1 recs total)]
+         (let-values ([(eb2 val) (take after-tag)]) (match+ val [(bnil) (debox eb2) (values 1 recs total)]
            [(bcons len after-len)
             (debox eb2)
             (decode-payload after-len len 0 recs total)]))])))
@@ -75,17 +75,17 @@
     (define (decode-payload-view xs rem acc recs total)
       (if (i32= rem 0)
           (decode-records-view xs (i32+ recs 1) (i32+ total acc))
-          (match (box-ref xs)
+          (match+ (box-ref xs)
             [(bnil) (values 1 recs total)]
             [(bcons b rest) (decode-payload-view rest (i32- rem 1) (i32+ acc b) recs total)])))
 
     ;; $f4: read-only View record loop (box-ref, zero stores)
     (: decode-records-view (→ (View ByteList) i32 i32 (Values i32 i32 i32)))
     (define (decode-records-view xs recs total)
-      (match (box-ref xs)
+      (match+ (box-ref xs)
         [(bnil) (values 0 recs total)]
         [(bcons _tag after-tag)
-         (match (box-ref after-tag)
+         (match+ (box-ref after-tag)
            [(bnil) (values 1 recs total)]
            [(bcons len after-len)
             (decode-payload-view after-len len 0 recs total)])]))
@@ -97,14 +97,14 @@
 
     ;; $f6: list constructors and cleanup helper
     (: make-nil (→ ByteList))
-    (define (make-nil) (put (ebox) (values-at 0 (bnil))))
+    (define (make-nil) (put (ebox) (variant 0 (bnil))))
 
     (: make-cons (→ i32 ByteList ByteList))
-    (define (make-cons b rest) (put (ebox) (values-at 1 (bcons b rest))))
+    (define (make-cons b rest) (put (ebox) (variant 1 (bcons b rest))))
 
-    (: free-bytes (→ ByteList 1))
+    (: free-bytes (→ ByteList Void))
     (define (free-bytes xs)
-      (let-values ([(eb val) (take xs)]) (match val [(bnil) (debox eb)]
+      (let-values ([(eb val) (take xs)]) (match+ val [(bnil) (debox eb)]
         [(bcons _ rest) (debox eb) (free-bytes rest)])))
 
     ,@(append-map
@@ -162,29 +162,29 @@
     (define (unbox-i32 b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     (: mk-empty (→ Asym))
-    (define (mk-empty) (put (ebox) (values-at 0 (empty))))
+    (define (mk-empty) (put (ebox) (variant 0 (empty))))
     (: mk-quad (→ i32 i32 i32 i32 Asym))
-    (define (mk-quad a b c d) (put (ebox) (values-at 1 (quad a b c d))))
+    (define (mk-quad a b c d) (put (ebox) (variant 1 (quad a b c d))))
     (: mk-lquad (→ i32 (Box i32) i32 i32 LAsym))
-    (define (mk-lquad a b c d) (put (ebox) (values-at 1 (lquad a b c d))))
+    (define (mk-lquad a b c d) (put (ebox) (variant 1 (lquad a b c d))))
     (: mk-beta-quad (→ i32 i32 i32 i32 BetaSum))
-    (define (mk-beta-quad a b c d) (put (ebox) (values-at 1 (beta-quad a b c d))))
+    (define (mk-beta-quad a b c d) (put (ebox) (variant 1 (beta-quad a b c d))))
 
     (: sum-asym (→ Asym i32))
     (define (sum-asym x)
-      (let-values ([(eb val) (take x)]) (match val [(empty) (debox eb) 0]
+      (let-values ([(eb val) (take x)]) (match+ val [(empty) (debox eb) 0]
         [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
     (: sum-asym-view (→ (View Asym) i32))
     (define (sum-asym-view v)
-      (match (box-ref v)
+      (match+ (box-ref v)
         [(empty) 0]
         [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))]))
 
     (: sum-asym-view-let (→ (View Asym) i32))
     (define (sum-asym-view-let v)
       (let ([x (box-ref v)])
-        (match x
+        (match+ x
           [(empty) 0]
           [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))])))
 
@@ -193,34 +193,34 @@
     (define (reuse-shell-probe)
       (let* ([q1 (mk-quad 10 20 30 40)]
              ;; Long -> Short: overwrite eb with empty, still read pre-loaded a,b,c,d
-             [r1 (let-values ([(eb val) (take q1)]) (match val [(empty) (debox eb) 0]
+             [r1 (let-values ([(eb val) (take q1)]) (match+ val [(empty) (debox eb) 0]
                    [(quad a b c d)
-                    (let* ([reused (put eb (values-at 0 (empty)))]
+                    (let* ([reused (put eb (variant 0 (empty)))]
                            [after (sum-asym reused)])
                       (i32+ after (i32+ (i32+ a b) (i32+ c d))))]))]
              ;; Short -> Long: overwrite eb with quad, read back via View and consuming match
              [e1 (mk-empty)]
-             [r2 (let-values ([(eb val) (take e1)]) (match val [(empty)
-                    (let* ([reused (put eb (values-at 1 (quad 1 2 3 4)))]
+             [r2 (let-values ([(eb val) (take e1)]) (match+ val [(empty)
+                    (let* ([reused (put eb (variant 1 (quad 1 2 3 4)))]
                            [vsum (view (reused) (i32+ (sum-asym-view reused)
                                                       (sum-asym-view-let reused)))])
                       (i32+ vsum (sum-asym reused)))]
                    [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))]
              ;; Long -> Long: reverse fields in place on the same shell
              [q2 (mk-quad 5 6 7 8)]
-             [r3 (let-values ([(eb val) (take q2)]) (match val [(empty) (debox eb) 0]
+             [r3 (let-values ([(eb val) (take q2)]) (match+ val [(empty) (debox eb) 0]
                    [(quad a b c d)
-                    (let* ([reused (put eb (values-at 1 (quad d c b a)))])
-                      (let-values ([(eb2 val) (take reused)]) (match val [(empty) (debox eb2) 0]
+                    (let* ([reused (put eb (variant 1 (quad d c b a)))])
+                      (let-values ([(eb2 val) (take reused)]) (match+ val [(empty) (debox eb2) 0]
                         [(quad x0 x1 x2 x3)
                          (debox eb2)
                          (i32+ (i32* x0 1000) (i32+ (i32* x1 100) (i32+ (i32* x2 10) x3)))])))]))]
              ;; Linear payload in long arm: overwrite eb before unboxing linear field b
              [lq (mk-lquad 11 (box-i32 22) 33 44)]
-             [r4 (let-values ([(eb val) (take lq)]) (match val [(lempty) (debox eb) 0]
+             [r4 (let-values ([(eb val) (take lq)]) (match+ val [(lempty) (debox eb) 0]
                    [(lquad a b c d)
-                    (let* ([reused (put eb (values-at 0 (lempty)))]
-                           [empty-res (let-values ([(eb2 val) (take reused)]) (match val [(lempty) (debox eb2) 1]
+                    (let* ([reused (put eb (variant 0 (lempty)))]
+                           [empty-res (let-values ([(eb2 val) (take reused)]) (match+ val [(lempty) (debox eb2) 1]
                                         [(lquad _a lb _c _d) (debox eb2) (unbox-i32 lb)]))])
                       (i32+ empty-res (i32+ (i32+ a (unbox-i32 b)) (i32+ c d))))]))])
         (values r1 r2 r3 r4)))
@@ -229,7 +229,7 @@
     (: release-and-realloc-probe (→ (Values i32 i32)))
     (define (release-and-realloc-probe)
       (let* ([q (mk-quad 100 200 300 400)]
-             [r-long (let-values ([(eb val) (take q)]) (match val [(empty) (debox eb) 0]
+             [r-long (let-values ([(eb val) (take q)]) (match+ val [(empty) (debox eb) 0]
                        [(quad a b c d)
                         (debox eb)
                         ;; Allocate from the same 20-byte bucket (reuses freed slot)
@@ -237,7 +237,7 @@
                                [fresh-sum (sum-asym fresh)])
                           (i32+ fresh-sum (i32+ (i32+ a b) (i32+ c d))))]))]
              [e (mk-empty)]
-             [r-short (let-values ([(eb val) (take e)]) (match val [(empty)
+             [r-short (let-values ([(eb val) (take e)]) (match+ val [(empty)
                          (debox eb)
                          (let* ([fresh (mk-quad 7 8 9 10)])
                            (sum-asym fresh))]
@@ -247,24 +247,24 @@
     ;; 3. Two structurally identical nominal ADTs (AlphaSum vs BetaSum).
     (: sum-alpha (→ AlphaSum i32))
     (define (sum-alpha x)
-      (let-values ([(eb val) (take x)]) (match val [(alpha-nil) (debox eb) 10]
+      (let-values ([(eb val) (take x)]) (match+ val [(alpha-nil) (debox eb) 10]
         [(alpha-quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
     (: sum-beta (→ BetaSum i32))
     (define (sum-beta x)
-      (let-values ([(eb val) (take x)]) (match val [(beta-nil) (debox eb) 20]
+      (let-values ([(eb val) (take x)]) (match+ val [(beta-nil) (debox eb) 20]
         [(beta-quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
     (: sum-beta-view (→ (View BetaSum) i32))
     (define (sum-beta-view v)
-      (match (box-ref v)
+      (match+ (box-ref v)
         [(beta-nil) 20]
         [(beta-quad a b c d) (i32+ (i32+ a b) (i32+ c d))]))
 
     (: nominal-distinct-probe (→ (Values i32 i32 i32)))
     (define (nominal-distinct-probe)
-      (let* ([a1 (sum-alpha (put (ebox) (values-at 0 (alpha-nil))))]
-             [a2 (sum-alpha (put (ebox) (values-at 1 (alpha-quad 1 2 3 4))))]
+      (let* ([a1 (sum-alpha (put (ebox) (variant 0 (alpha-nil))))]
+             [a2 (sum-alpha (put (ebox) (variant 1 (alpha-quad 1 2 3 4))))]
              [b (mk-beta-quad 5 6 7 8)]
              [bv (view (b) (sum-beta-view b))]
              [b1 (sum-beta b)])
@@ -274,20 +274,20 @@
     (: bump-and-wrap (→ (Box i32) LAsym))
     (define (bump-and-wrap counter)
       (let*-values ([(counter old) (swap counter 99)])
-        (put (ebox) (values-at 1 (lquad old counter 3 4)))))
+        (put (ebox) (variant 1 (lquad old counter 3 4)))))
 
     (: id-view (→ (View Asym) (View Asym)))
     (define (id-view v) v)
 
     (: scrutinee-once-probe (→ (Values i32 i32)))
     (define (scrutinee-once-probe)
-      (let* ([r1 (let-values ([(eb val) (take (bump-and-wrap (box-i32 42)))]) (match val [(lempty) (debox eb) 0]
+      (let* ([r1 (let-values ([(eb val) (take (bump-and-wrap (box-i32 42)))]) (match+ val [(lempty) (debox eb) 0]
                    [(lquad old c x y)
                     (debox eb)
                     (i32+ (i32+ old (unbox-i32 c)) (i32+ x y))]))]
              [a (mk-quad 2 3 4 5)]
              [r2 (view (a)
-                   (match (box-ref (id-view a))
+                   (match+ (box-ref (id-view a))
                      [(empty) 0]
                      [(quad p q r s) (i32+ (i32+ p q) (i32+ r s))]))])
         (let ([_ (sum-asym a)])
@@ -296,26 +296,26 @@
     ;; 5. Sparse 0-arm (Box (⊕ 0 Empty Quad)) in both take+match and box-ref.
     (: sparse-probe (→ (Values i32 i32)))
     (define (sparse-probe)
-      (let* ([s (ann (put (ebox) (values-at 2 (quad 10 20 30 40)))
+      (let* ([s (ann (put (ebox) (variant 2 (quad 10 20 30 40)))
                      (Box (⊕ 0 Empty Quad)))]
              [v-res (view (s)
-                      (match (box-ref s)
+                      (match+ (box-ref s)
                         [(empty) 0]
                         [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))]))]
-             [m-res (let-values ([(eb val) (take s)]) (match val [(empty) (debox eb) 0]
+             [m-res (let-values ([(eb val) (take s)]) (match+ val [(empty) (debox eb) 0]
                       [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))]))])
         (values v-res m-res)))
 
     ;; 6. Copy sum where matched value binding IS reused inside an arm (must not fuse unsafely).
     (: copy-val-reuse-probe (→ i32))
     (define (copy-val-reuse-probe)
-      (let ([b (put (ebox) (ann (values-at 1 (quad 1 2 3 4)) (⊕ Empty Quad)))])
+      (let ([b (put (ebox) (ann (variant 1 (quad 1 2 3 4)) (⊕ Empty Quad)))])
         (let-values ([(eb val) (take b)])
-          (match val
+          (match+ val
             [(empty) (debox eb) 0]
             [(quad a b2 c d)
              (debox eb)
-             (let ([again (match val
+             (let ([again (match+ val
                             [(empty) 0]
                             [(quad x y z w) (i32+ (i32+ x y) (i32+ z w))])])
                (i32+ again (i32+ (i32+ a b2) (i32+ c d))))]))))))
@@ -494,14 +494,13 @@
           (define-type BetaSum (Box (⊕ BetaNil BetaQuad)))
           (: take-alpha (→ AlphaSum i32))
           (define (take-alpha x)
-            (let-values ([(eb val) (take x)]) (match val [(alpha-nil) (debox eb) 0]
+            (let-values ([(eb val) (take x)]) (match+ val [(alpha-nil) (debox eb) 0]
               [(alpha-quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
           (: bad (→ i32))
-          (define (bad) (take-alpha (put (ebox) (values-at 0 (beta-nil))))))))))
+          (define (bad) (take-alpha (put (ebox) (variant 0 (beta-nil))))))))))
 
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "tlv Path C checks"))
 
   (when (and wat2wasm wasm-interp)
     (for ([fixture (in-list

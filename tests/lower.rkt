@@ -28,10 +28,10 @@
                   (wasm-global '$bump #t 'i32 '(i32.const 4)))
     ;; IR holds raw unescaped Unicode export string; scalar-only export filter excludes helper.
     (check-equal? (wasm-module-exports mod)
-                  (list (wasm-export "λ-值" 'func '$f0)))
+                  (list (wasm-export "λ-值" 'func '$_-_)))
     ;; Pure WAT serializer handles UTF-8 byte escaping.
     (define wat (wasm-module->wat mod))
-    (check-regexp-match #rx"\\(export \"\\\\ce\\\\bb-\\\\e5\\\\80\\\\bc\" \\(func \\$f0\\)\\)" wat)
+    (check-regexp-match #rx"\\(export \"\\\\ce\\\\bb-\\\\e5\\\\80\\\\bc\" \\(func \\$_-_\\)\\)" wat)
     (check-equal? wat (compile-datums forms)))
 
   (test-case "wasm-module->wat of lower-to-wasm is byte-identical to emit-wat"
@@ -39,16 +39,16 @@
       (check-module
        (parse-module
         (map (λ (form) (datum->syntax #f form))
-             '((: pick (→ (⊕ 1 i32) (⊗ i32 i32)))
+             '((: pick (→ (⊕ 1 i32) (Values i32 i32)))
                (define (pick s)
-                 (match/values-at s
-                   [(0) (values 7 8)]
-                   [(1 x) (values x (i32+ x 1))]))
-               (: probe (→ (⊗ i32 i32)))
-               (define (probe) (pick (values-at 1 19))))))))
+                 (match s
+                   [(variant 0 _) (values 7 8)]
+                   [(variant 1 x) (values x (i32+ x 1))]))
+               (: probe (→ (Values i32 i32)))
+               (define (probe) (pick (variant 1 19))))))))
     (define mod (lower-to-wasm checked))
     (check-true (wasm-module? mod))
-    (check-equal? (wasm-module-exports mod) (list (wasm-export "probe" 'func '$f1)))
+    (check-equal? (wasm-module-exports mod) (list (wasm-export "probe" 'func '$probe)))
     (check-equal? (wasm-module->wat mod) (emit-wat checked))
     ;; Demo and multi-bucket structure programs match across compile-pre-racket and compile-pre-racket-wasm.
     (check-equal? (wasm-module->wat (demo-wasm)) (demo-wat))
@@ -122,23 +122,23 @@
              (tagged-put eb (free-then-nil other) v))))))
 
     ;; Positive cases: target function bodies only (excluding allocator/init).
-    (check-equal? (count-ops (func-body-by-id mod '$f0) 'i32.load) 0)
-    (check-equal? (count-ops (func-body-by-id mod '$f0) 'i32.store) 0)
-    (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.load) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.store) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f2) 'i32.load) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f2) 'i32.store) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f3) 'i32.load) 0)
-    (check-equal? (count-ops (func-body-by-id mod '$f3) 'i32.store) 0)
+    (check-equal? (count-ops (func-body-by-id mod '$roundtrip) 'i32.load) 0)
+    (check-equal? (count-ops (func-body-by-id mod '$roundtrip) 'i32.store) 0)
+    (check-equal? (count-ops (func-body-by-id mod '$bump-x-struct) 'i32.load) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$bump-x-struct) 'i32.store) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$bump-x-take-match) 'i32.load) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$bump-x-take-match) 'i32.store) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$roundtrip-take-match) 'i32.load) 0)
+    (check-equal? (count-ops (func-body-by-id mod '$roundtrip-take-match) 'i32.store) 0)
 
     ;; Negative cases: swaps, reallocs, and side effects are never falsely elided.
-    (check-equal? (count-ops (func-body-by-id mod '$f4) 'i32.load) 2)
-    (check-equal? (count-ops (func-body-by-id mod '$f4) 'i32.store) 2)
-    (check-equal? (count-ops (func-body-by-id mod '$f5) 'i32.load) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f5) 'i32.store) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f7) 'call) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f7) 'i32.load) 1)
-    (check-equal? (count-ops (func-body-by-id mod '$f7) 'i32.store) 1))
+    (check-equal? (count-ops (func-body-by-id mod '$swap-xy) 'i32.load) 2)
+    (check-equal? (count-ops (func-body-by-id mod '$swap-xy) 'i32.store) 2)
+    (check-equal? (count-ops (func-body-by-id mod '$realloc-same-bucket) 'i32.load) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$realloc-same-bucket) 'i32.store) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$side-effect-put) 'call) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$side-effect-put) 'i32.load) 1)
+    (check-equal? (count-ops (func-body-by-id mod '$side-effect-put) 'i32.store) 1))
 
   (test-case "Read-only View traversals (sum-list, get-tail) emit zero i32.store instructions"
     (define (count-ops instrs op)
@@ -159,23 +159,23 @@
     (define mod
       (compile-datums-wasm
        '((struct nil () #:type-name Nil)
-         (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          ;; $f0: sum-list (pure read-only traversal -> 0 i32.store)
          (: sum-list (→ (View (Listof i32)) i32))
          (define (sum-list xs)
-           (match (box-ref xs)
+           (match+ (box-ref xs)
              [(nil) 0]
-             [(cons h t) (i32+ h (sum-list t))]))
+             [(lcons h t) (i32+ h (sum-list t))]))
          ;; $f1: get-tail (returns sub-view -> 0 i32.store)
          (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
          (define (get-tail xs)
-           (match (box-ref xs)
+           (match+ (box-ref xs)
              [(nil) xs]
-             [(cons _ t) t])))))
+             [(lcons _ t) t])))))
 
-    (check-equal? (count-ops (func-body-by-id mod '$f0) 'i32.store) 0)
-    (check-equal? (count-ops (func-body-by-id mod '$f1) 'i32.store) 0))
+    (check-equal? (count-ops (func-body-by-id mod '$sum-list) 'i32.store) 0)
+    (check-equal? (count-ops (func-body-by-id mod '$get-tail) 'i32.store) 0))
 
   (test-case "Asymmetric-sum fusion loads only tag + active arm slots"
     (define (count-ops instrs op)
@@ -220,13 +220,13 @@
          ;; $f0: fused take+match on asymmetric sum (0-slot Empty vs 4-slot Quad)
          (: sum-asym-box (→ Asym i32))
          (define (sum-asym-box x)
-           (let-values ([(eb val) (take x)]) (match val [(empty) (debox eb) 0]
+           (let-values ([(eb val) (take x)]) (match+ val [(empty) (debox eb) 0]
              [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
-         ;; $f1: fused (match (box-ref v) ...) on asymmetric View sum
+         ;; $f1: fused (match+ (box-ref v) ...) on asymmetric View sum
          (: sum-asym-view-direct (→ (View Asym) i32))
          (define (sum-asym-view-direct v)
-           (match (box-ref v)
+           (match+ (box-ref v)
              [(empty) 0]
              [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))]))
 
@@ -234,7 +234,7 @@
          (: sum-asym-view-let (→ (View Asym) i32))
          (define (sum-asym-view-let v)
            (let ([x (box-ref v)])
-             (match x
+             (match+ x
                [(empty) 0]
                [(quad a b c d) (i32+ (i32+ a b) (i32+ c d))])))
 
@@ -242,7 +242,7 @@
          (: sum-asym-sparse (→ (Box (⊕ 0 Empty Quad)) i32))
          (define (sum-asym-sparse x)
            (let-values ([(eb val) (take x)])
-             (match val
+             (match+ val
                [(empty) (debox eb) 0]
                [(quad a b c d) (debox eb) (i32+ (i32+ a b) (i32+ c d))])))
 
@@ -250,12 +250,12 @@
          (: is-quad-box (→ Asym i32))
          (define (is-quad-box x)
            (let-values ([(eb val) (take x)])
-             (match val
+             (match+ val
                [(empty) (debox eb) 0]
                [(quad _a _b _c _d) (debox eb) 1]))))))
 
     ;; Total loads: 1 tag + 0 (Empty) + 4 (Quad) = 5.
-    (for ([fid (in-list '($f0 $f1 $f2 $f3))])
+    (for ([fid (in-list '($sum-asym-box $sum-asym-view-direct $sum-asym-view-let $sum-asym-sparse))])
       (define body (func-body-by-id mod fid))
       (check-equal? (count-ops body 'i32.load) 5
                     (format "~a should emit 1 tag + 4 Quad = 5 loads" fid))
@@ -269,7 +269,7 @@
       (check-equal? (count-ops (second arm-bodies) 'i32.load) 4
                     (format "~a Quad arm must emit 4 payload loads" fid)))
     ;; Tag-only match loads only the tag word (1 load total).
-    (check-equal? (count-ops (func-body-by-id mod '$f4) 'i32.load) 1))
+    (check-equal? (count-ops (func-body-by-id mod '$is-quad-box) 'i32.load) 1))
 
   (test-case "TLV decoder Box (⊕ ...) emits exact load/store/allocator counts; View emits 0 stores"
     (define (count-ops instrs op)
@@ -303,8 +303,8 @@
 
     (define box-mod (compile-datums-wasm tlv-box-program))
 
-    ;; $f0 = decode-payload, $f1 = decode-records.
-    (for ([fid (in-list '($f0 $f1))]
+    ;; decode-payload and decode-records
+    (for ([fid (in-list '($decode-payload $decode-records))]
           [expected-loads (in-list '(3 5))]
           [expected-frees (in-list '(2 4))])
       (define box-body (func-body-by-id box-mod fid))
@@ -313,15 +313,15 @@
       (check-equal? (count-allocator-calls box-body #rx"^\\$free-") expected-frees)
       (check-equal? (count-allocator-calls box-body #rx"^\\$alloc-") 0))
 
-    ;; $f3 = decode-payload-view, $f4 = decode-records-view: 0 stores, 0 alloc/free, exact same loads.
-    (for ([fid (in-list '($f3 $f4))]
+    ;; decode-payload-view and decode-records-view: 0 stores, 0 alloc/free, exact same loads.
+    (for ([fid (in-list '($decode-payload-view $decode-records-view))]
           [expected-loads (in-list '(3 5))])
       (define view-body (func-body-by-id box-mod fid))
       (check-equal? (count-ops view-body 'i32.load) expected-loads)
       (check-equal? (count-ops view-body 'i32.store) 0)
       (check-equal? (count-allocator-calls view-body #rx"^\\$(alloc|free)-") 0)))
 
-  (test-case "Single-inhabited-arm sum niche layout elides tag, br_table, and collapses (Box (⊕ 0 1)) to ZST"
+  (test-case "Single-inhabited-arm sum niche layout elides tag, br_table, and collapses (Box (⊕ 0 (List))) to ZST"
     (define (count-ops instrs op)
       (for/sum ([ins (in-list instrs)])
         (match ins
@@ -348,21 +348,21 @@
     (define (func-by-id mod id)
       (findf (λ (f) (eq? (wasm-func-id f) id)) (wasm-module-functions mod)))
 
-    ;; Part A: ZST collapse for (Box (⊕ 0 1)) -> 0 allocator buckets/calls, 0 loads, 0 stores, 0 br_table.
+    ;; Part A: ZST collapse for (Box (⊕ 0 (List))) -> 0 allocator buckets/calls, 0 loads, 0 stores, 0 br_table.
     (define zst-mod
       (compile-datums-wasm
        '((: zst-sum-box (→ i32))
          (define (zst-sum-box)
-           (let* ([b (put (ann (ebox) (EBox (⊕ 0 1))) (values-at 1))]
-                  [r (view (b) (match/values-at (box-ref b) [(1) 7]))])
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 (List)))) (variant 1 (list)))]
+                  [r (view (b) (match (box-ref b) [(variant 1 _) 7]))])
              (let*-values ([(eb v) (take b)])
                (debox eb)
-               (match/values-at v [(1) r])))))))
+               (match v [(variant 1 _) r])))))))
     (define zst-wat (wasm-module->wat zst-mod))
     (check-false (regexp-match? #rx"[$]alloc-|[$]free-" zst-wat))
-    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'br_table) 0)
-    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'i32.load) 0)
-    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$f0)) 'i32.store) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$zst-sum-box)) 'br_table) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$zst-sum-box)) 'i32.load) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id zst-mod '$zst-sum-box)) 'i32.store) 0)
 
     ;; Part B: Slot widths, 4-byte bucket for (Box (⊕ 0 i32)), 2-load offset 0/4 for (Box (⊕ 0 Point)),
     ;; struct field layout, and nested sum layout.
@@ -373,69 +373,69 @@
          ;; $f0: (⊕ 0 i32) -> 1 param slot, 1 result slot, 0 br_table, no tag i32.const 1
          (: unwrap-i32 (→ (⊕ 0 i32) i32))
          (define (unwrap-i32 s)
-           (match/values-at s [(1 x) x]))
+           (match s [(variant 1 x) x]))
          ;; $f1: construct (⊕ 0 i32) -> 1 result slot, no tag i32.const 1
          (: mk-i32 (→ i32 (⊕ 0 i32)))
-         (define (mk-i32 n) (values-at 1 n))
+         (define (mk-i32 n) (variant 1 n))
          ;; $f2: (⊕ 0 Point 0) -> 2 param slots, 1 result slot, 0 br_table
          (: unwrap-point (→ (⊕ 0 Point 0) i32))
          (define (unwrap-point s)
-           (match/values-at s [(1 (point x y)) (i32+ x y)]))
-         ;; $f3: (⊕ 0 1) -> 0 param slots, 0 result slots, 0 br_table
-         (: id-unit-sum (→ (⊕ 0 1) (⊕ 0 1)))
+           (match s [(variant 1 (point x y)) (i32+ x y)]))
+         ;; $f3: (⊕ 0 (List)) -> 0 param slots, 0 result slots, 0 br_table
+         (: id-unit-sum (→ (⊕ 0 (List)) (⊕ 0 (List))))
          (define (id-unit-sum s)
-           (match/values-at s [(1) (values-at 1)]))
+           (match s [(variant 1 u) (variant 1 u)]))
          ;; $f4: (Box (⊕ 0 i32)) uses $alloc-4 / $free-4 (not 8-byte)
          (: box-i32-sum (→ i32))
          (define (box-i32-sum)
-           (let* ([b (put (ann (ebox) (EBox (⊕ 0 i32))) (values-at 1 42))])
+           (let* ([b (put (ann (ebox) (EBox (⊕ 0 i32))) (variant 1 42))])
              (let*-values ([(eb v) (take b)])
                (debox eb)
-               (match v [x x]))))
+               (match+ v [x x]))))
          ;; $f5: (Box (⊕ 0 Point)) via take+match -> 2 loads (offset=0, offset=4), 0 br_table
          (: take-point-sum (→ (Box (⊕ 0 Point)) i32))
          (define (take-point-sum b)
            (let-values ([(eb v) (take b)])
-             (match v
+             (match+ v
                [(point x y) (debox eb) (i32+ x y)])))
          ;; $f6: (View (Box (⊕ 0 Point))) via box-ref -> 2 loads (offset=0, offset=4), 0 stores, 0 br_table
          (: view-point-sum (→ (View (Box (⊕ 0 Point))) i32))
          (define (view-point-sum v)
-           (match (box-ref v)
+           (match+ (box-ref v)
              [(point x y) (i32+ x y)]))
          ;; $f7: Wrap([s : (⊕ 0 i32)] [y : i32]) -> 2 param slots
          (: unwrap-wrap (→ Wrap i32))
          (define (unwrap-wrap w)
            (match w
-             [(wrap s y) (i32+ (match s [x x]) y)]))
+             [(wrap s y) (i32+ (match+ s [x x]) y)]))
          ;; $f8: Nested (⊕ (⊕ 0 i32) (Box i32)) -> 2 param slots (1 tag + 1 payload)
          (: unwrap-nested (→ (⊕ (⊕ 0 i32) (Box i32)) i32))
          (define (unwrap-nested s)
-           (match/values-at s
-             [(0 inner) (match inner [x x])]
-             [(1 b) (let*-values ([(eb x) (take b)]) (debox eb) x)])))))
+           (match s
+             [(variant 0 inner) (match+ inner [x x])]
+             [(variant 1 b) (let*-values ([(eb x) (take b)]) (debox eb) x)])))))
 
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f0))) 1)
-    (check-equal? (length (wasm-func-results (func-by-id mod '$f0))) 1)
-    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$f0)) 'br_table) 0)
+    (check-equal? (length (wasm-func-params (func-by-id mod '$unwrap-i32))) 1)
+    (check-equal? (length (wasm-func-results (func-by-id mod '$unwrap-i32))) 1)
+    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$unwrap-i32)) 'br_table) 0)
 
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f1))) 1)
-    (check-equal? (length (wasm-func-results (func-by-id mod '$f1))) 1)
-    (check-equal? (wasm-func-body (func-by-id mod '$f1)) '((local.get $v0)))
+    (check-equal? (length (wasm-func-params (func-by-id mod '$mk-i32))) 1)
+    (check-equal? (length (wasm-func-results (func-by-id mod '$mk-i32))) 1)
+    (check-equal? (wasm-func-body (func-by-id mod '$mk-i32)) '((local.get $v0)))
 
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f2))) 2)
-    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$f2)) 'br_table) 0)
+    (check-equal? (length (wasm-func-params (func-by-id mod '$unwrap-point))) 2)
+    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$unwrap-point)) 'br_table) 0)
 
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f3))) 0)
-    (check-equal? (length (wasm-func-results (func-by-id mod '$f3))) 0)
-    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$f3)) 'br_table) 0)
+    (check-equal? (length (wasm-func-params (func-by-id mod '$id-unit-sum))) 0)
+    (check-equal? (length (wasm-func-results (func-by-id mod '$id-unit-sum))) 0)
+    (check-equal? (count-ops (wasm-func-body (func-by-id mod '$id-unit-sum)) 'br_table) 0)
 
-    (define f4-body (wasm-func-body (func-by-id mod '$f4)))
+    (define f4-body (wasm-func-body (func-by-id mod '$box-i32-sum)))
     (check-equal? (count-allocator-calls f4-body #rx"^[$]alloc-4$") 1)
     (check-equal? (count-allocator-calls f4-body #rx"^[$]free-4$") 1)
     (check-equal? (count-allocator-calls f4-body #rx"^[$](alloc|free)-8$") 0)
 
-    (for ([fid (in-list '($f5 $f6))])
+    (for ([fid (in-list '($take-point-sum $view-point-sum))])
       (define body (wasm-func-body (func-by-id mod fid)))
       (check-equal? (count-ops body 'i32.load) 2 (format "~a must emit 2 loads" fid))
       (check-equal? (count-ops body 'i32.store) 0 (format "~a must emit 0 stores" fid))
@@ -445,8 +445,8 @@
       (check-regexp-match #rx"i32[.]load offset=4" body-str)
       (check-false (regexp-match? #rx"i32[.]load offset=8" body-str)))
 
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f7))) 2)
-    (check-equal? (length (wasm-func-params (func-by-id mod '$f8))) 2))
+    (check-equal? (length (wasm-func-params (func-by-id mod '$unwrap-wrap))) 2)
+    (check-equal? (length (wasm-func-params (func-by-id mod '$unwrap-nested))) 2))
   (test-case "Headerless Vectorof lowering: zero bounds checks, zero header loads, zero stores on vector-ref, zero alloc for ZST/cap=0"
     (define (count-ops instrs op)
       (for/sum ([ins (in-list instrs)])
@@ -492,37 +492,37 @@
          (: zst-and-zero-cap (→ i32))
          (define (zst-and-zero-cap)
            (let* ([v0 (ann (empty-vector) (Empty-Vectorof Void 2147483647))]
-                  [v1 (vector-push v0 0)]
-                  [v2 (vector-pop v1 1)]
-                  [vz (ann (empty-vector) (Empty-Vectorof i32 0))])
-             (begin
-               (drop-empty-vector v2)
-               (drop-empty-vector vz)
-               1))))))
+                  [v1 (vector-push v0 0 (void))])
+             (let*-values ([(v2 _) (vector-pop v1 1)]
+                           [(vz) (ann (empty-vector) (Empty-Vectorof i32 0))])
+               (begin
+                 (drop-empty-vector v2)
+                 (drop-empty-vector vz)
+                 1)))))))
 
-    ;; $f0: dynamic vector-ref -> 1 load, 0 stores, 0 branches
-    (define f0 (func-body-by-id mod '$f0))
+    ;; dyn-ref: dynamic vector-ref -> 1 load, 0 stores, 0 branches
+    (define f0 (func-body-by-id mod '$dyn-ref))
     (check-equal? (count-ops f0 'i32.load) 1)
     (check-equal? (count-ops f0 'i32.store) 0)
     (check-equal? (count-ops f0 'if) 0)
     (check-equal? (count-ops f0 'br_if) 0)
     (check-equal? (count-ops f0 'br_table) 0)
 
-    ;; $f1: constant vector-ref at index 2 -> 1 load with offset=8, 0 mul/add/store/branches
-    (define f1 (func-body-by-id mod '$f1))
+    ;; const-ref: constant vector-ref at index 2 -> 1 load with offset=8, 0 mul/add/store/branches
+    (define f1 (func-body-by-id mod '$const-ref))
     (check-equal? (count-ops f1 'i32.load) 1)
     (check-equal? (count-ops f1 'i32.mul) 0)
     (check-equal? (count-ops f1 'i32.add) 0)
     (check-equal? (count-ops f1 'i32.store) 0)
     (check-regexp-match #rx"i32[.]load offset=8" (format "~s" f1))
 
-    ;; $f2: headerless 4 x i32 = 16 bytes -> $alloc-16 and $free-16
-    (define f2 (func-body-by-id mod '$f2))
+    ;; headerless-alloc: headerless 4 x i32 = 16 bytes -> $alloc-16 and $free-16
+    (define f2 (func-body-by-id mod '$headerless-alloc))
     (check-equal? (count-allocator-calls f2 #rx"^[$]alloc-16$") 1)
     (check-equal? (count-allocator-calls f2 #rx"^[$]free-16$") 1)
 
-    ;; $f3: ZST + cap=0 -> 0 allocator calls, 0 loads, 0 stores
-    (define f3 (func-body-by-id mod '$f3))
+    ;; zst-and-zero-cap: ZST + cap=0 -> 0 allocator calls, 0 loads, 0 stores
+    (define f3 (func-body-by-id mod '$zst-and-zero-cap))
     (check-equal? (count-allocator-calls f3 #rx"^[$](alloc|free)-") 0)
     (check-equal? (count-ops f3 'i32.load) 0)
     (check-equal? (count-ops f3 'i32.store) 0)
@@ -547,8 +547,62 @@
          (define (split-and-rejoin-zst v)
            (let-values ([(l r) (vector-split-at v 2)])
              (vector-append l r))))))
-    (for ([fid (in-list '($f0 $f1 $f2))])
+    (for ([fid (in-list '($split-and-rejoin-const $split-and-rejoin-dyn $split-and-rejoin-zst))])
       (define fn (func-body-by-id mod-stage3 fid))
       (check-equal? (count-allocator-calls fn #rx"^[$](alloc|free)-") 0)
       (check-equal? (count-ops fn 'i32.load) 0)
-      (check-equal? (count-ops fn 'i32.store) 0))))
+      (check-equal? (count-ops fn 'i32.store) 0)))
+
+  (test-case "Readable Wasm function identifiers sanitize Unicode and disambiguate collisions against allocator helpers"
+    (define mod
+      (compile-datums-wasm
+       '((: alloc-4 (→ i32))
+         (define (alloc-4)
+           (let*-values ([(b) (put (ebox) 7)]
+                         [(eb v) (take b)])
+             (debox eb)
+             v))
+         (: free-4 (→ i32))
+         (define (free-4) 1)
+         (: foo-α (→ i32))
+         (define (foo-α) 2)
+         (: foo-β (→ i32))
+         (define (foo-β) 3)
+         (: inc-box! (→ i32 i32))
+         (define (inc-box! x) (i32+ x 1))
+         (: valid? (→ i32 Boolean))
+         (define (valid? x) (i32= x 0)))))
+    (define ids (map wasm-func-id (wasm-module-functions mod)))
+    (check-equal? (length ids) (length (remove-duplicates ids eq?)))
+    (check-true (and (memq '$alloc-4 ids) #t))
+    (check-true (and (memq '$free-4 ids) #t))
+    (check-true (and (memq '$alloc-4-1 ids) #t))
+    (check-true (and (memq '$free-4-1 ids) #t))
+    (check-true (and (memq '$foo-_ ids) #t))
+    (check-true (and (memq '$foo-_-1 ids) #t))
+    (check-true (and (memq '$inc-box! ids) #t))
+    (check-true (and (memq '$valid? ids) #t)))
+
+  (test-case "Pure stack-only modules omit unused (memory ...) and $bump while memory-using modules keep them"
+    (define pure-mod
+      (compile-datums-wasm
+       '((: add1 (→ i32 i32))
+         (define (add1 x) (i32+ x 1))
+         (: main (→ i32))
+         (define (main) (add1 41)))))
+    (check-false (wasm-module-memory pure-mod))
+    (check-equal? (wasm-module-globals pure-mod) '())
+    (define pure-wat (wasm-module->wat pure-mod))
+    (check-false (regexp-match? #rx"[(]memory" pure-wat))
+    (check-false (regexp-match? #rx"[$]bump" pure-wat))
+
+    (define mem-mod
+      (compile-datums-wasm
+       '((: read-box (→ (Box i32) i32))
+         (define (read-box b)
+           (let*-values ([(eb v) (take b)])
+             (debox eb)
+             v)))))
+    (check-equal? (wasm-module-memory mem-mod) (wasm-memory 1 1))
+    (check-equal? (car (wasm-module-globals mem-mod))
+                  (wasm-global '$bump #t 'i32 '(i32.const 4)))))

@@ -17,7 +17,7 @@
 (struct wasm-global (id mutable? type init) #:transparent)
 
 ;; Structured Wasm function:
-;;   id      : symbol (e.g. '$f0 or '$alloc-4)
+;;   id      : symbol (e.g. '$inc-box or '$alloc-4)
 ;;   params  : (listof (list/c symbol? symbol?))
 ;;   results : (listof symbol?)
 ;;   locals  : (listof (list/c symbol? symbol?))
@@ -30,4 +30,5 @@
 
 ;; Shared lowered Wasm module representation consumed by WAT serialization
 ;; and future in-Racket execution without re-lowering or reparsing WAT.
+;; `memory` is a `wasm-memory` or `#f` for pure stack-only modules.
 (struct wasm-module (memory globals functions exports) #:transparent)

@@ -1,22 +1,25 @@
 #lang pre-racket
 
-;; Zero-copy linear vector slices, provenance, and in-place checkout (Issue #21 Stage 3).
+;; Zero-copy linear vector slices, provenance, and in-place checkout.
 ;;
 ;; Highlights:
 ;;   - Erased `Prov` sort (`Root` + `[p : Prov]` quantifiers + generative `(Left κ P)` / `(Right κ P)`)
 ;;   - `(Slice P A filled empty)` with `(Vectorof A f e)` ≡ `(Slice Root A f e)`
 ;;   - `vector-split-at` & `vector-append`: zero memory loads/stores, zero allocator calls
-;;   - Linear `(Box i32)` in-place checkout via `split(i+1) -> pop -> mutate -> push -> append`
+;;   - Linear `(Box i32)` in-place checkout via `split(i+1) -> pop! -> mutate! -> push! -> append`
 ;;   - Sibling read-only `(View (Slice ...))` while mutating the disjoint sibling slice
 ;;   - Recursive slice traversal with rigid `[p : Prov]` (distinct splits on the call stack)
 ;;
 ;; Static safety boundaries (rejected at compile time):
 ;;   - Escaping a split child slice `(Left κ P)` / `(Right κ P)` out of its `let-values` scope
 ;;   - Swapping or mismatching child slices in `vector-append` (`(append r l)` or cross-split)
-;;   - Calling `drop-empty-vector` on a non-`Root` slice
+;;   - Calling `drop-empty-vector!` on a non-`Root` slice
 ;;   - Joining two slices when neither `eL = 0` nor `fR = 0` (would create an internal hole)
+;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Run: racket examples/vector-slices.rkt
+;; Emit WAT: racket examples/vector-slices.rkt
+;; WAT snapshot: examples/wat/vector-slices.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (define-type (Full-Slice [p : Prov] a [n : Nat]) (Slice p a n 0))
 
@@ -30,12 +33,12 @@
          i32
          (Slice p (Box i32) f e))))
 (define (add-to-box-at v ki delta)
-  (let*-values ([(l r) (vector-split-at v (i32+ ki 1))]
-                [(l-popped b) (vector-pop l (i32+ ki 1))]
-                [(eb x) (take b)]
-                [(b2) (put eb (i32+ x delta))]
-                [(l2) (vector-push l-popped ki b2)])
-    (vector-append l2 r)))
+  (define-values (l r) (vector-split-at v (i32+ ki 1)))
+  (define b (vector-pop! l (i32+ ki 1)))
+  (define x (take! b))
+  (put! b (i32+ x delta))
+  (vector-push! l ki b)
+  (vector-append l r))
 
 ;; Recursive in-place increment over every `i32` element in a full slice `[0, n)`:
 ;; each recursive frame opens a fresh split `κ` at index 1 while `[p : Prov]` stays rigid.
@@ -47,11 +50,12 @@
          (Full-Slice p i32 n))))
 (define (bump-all s len delta)
   (if (s32> len 0)
-      (let*-values ([(head tail) (vector-split-at s 1)]
-                    [(head0 x) (vector-pop head 1)]
-                    [(head1) (vector-push head0 0 (i32+ x delta))]
-                    [(tail1) (bump-all tail (i32- len 1) delta)])
-        (vector-append head1 tail1))
+      (begin
+        (define-values (head tail) (vector-split-at s 1))
+        (define x (vector-pop! head 1))
+        (vector-push! head 0 (i32+ x delta))
+        (define tail1 (bump-all tail (i32- len 1) delta))
+        (vector-append head tail1))
       s))
 
 ;; Demonstrates sibling disjointness: borrow the left half read-only via `view`
@@ -60,47 +64,42 @@
    (∀ ([p : Prov])
       (→ (Full-Slice p i32 4) (Full-Slice p i32 4))))
 (define (add-left0-into-right0 v)
-  (let-values ([(l r) (vector-split-at v 2)])
-    (let ([r2 (view (l)
-                (let-values ([(r1 old) (vector-swap r 0 0)])
-                  (let-values ([(r2 _z) (vector-swap r1 0 (i32+ old (vector-ref l 0)))])
-                    r2)))])
-      (vector-append l r2))))
+  (define-values (l r) (vector-split-at v 2))
+  (view (l)
+    (define old (vector-swap! r 0 0))
+    (vector-set! r 0 (i32+ old (vector-ref l 0))))
+  (vector-append l r))
 
+;; Expected output: (10 120 30)
 (: slice-box-demo (→ (Values i32 i32 i32)))
 (define (slice-box-demo)
-  (let*-values ([(b0) (put (ebox) 10)]
-                [(b1) (put (ebox) 20)]
-                [(b2) (put (ebox) 30)]
-                [(v0) (ann (empty-vector) (Empty-Vectorof (Box i32) 3))]
-                [(v1) (vector-push v0 0 b0)]
-                [(v2) (vector-push v1 1 b1)]
-                [(v3) (vector-push v2 2 b2)]
-                [(v4) ((inst-at add-to-box-at 3 1) v3 1 100)]
-                [(v5 c) (vector-pop v4 3)]
-                [(v6 b) (vector-pop v5 2)]
-                [(v7 a) (vector-pop v6 1)]
-                [(ea x) (take a)]
-                [(eb y) (take b)]
-                [(ec z) (take c)])
-    (debox ea)
-    (debox eb)
-    (debox ec)
-    (drop-empty-vector v7)
-    (values x y z)))
+  (define v
+    (for/vector #:length 3 ([i (in-range 3)])
+      (put (ebox) (i32* (i32+ i 1) 10))))
+  (set! v ((inst-at add-to-box-at 3 1) v 1 100))
+  (define c (vector-pop! v 3))
+  (define b (vector-pop! v 2))
+  (define a (vector-pop! v 1))
+  (define x (take! a))
+  (define y (take! b))
+  (define z (take! c))
+  (debox! a)
+  (debox! b)
+  (debox! c)
+  (drop-empty-vector! v)
+  (values x y z))
 
+;; Expected output: (11 12 24 14)
 (: slice-recursive-and-sibling-demo (→ (Values i32 i32 i32 i32)))
 (define (slice-recursive-and-sibling-demo)
-  (let*-values ([(v0) (ann (empty-vector) (Empty-Vectorof i32 4))]
-                [(v1) (vector-push v0 0 1)]
-                [(v2) (vector-push v1 1 2)]
-                [(v3) (vector-push v2 2 3)]
-                [(v4) (vector-push v3 3 4)]
-                [(v5) (bump-all v4 4 10)]
-                [(v6) (add-left0-into-right0 v5)]
-                [(v7 d) (vector-pop v6 4)]
-                [(v8 c) (vector-pop v7 3)]
-                [(v9 b) (vector-pop v8 2)]
-                [(v10 a) (vector-pop v9 1)])
-    (drop-empty-vector v10)
-    (values a b c d)))
+  (define v
+    (for/vector #:length 4 ([i (in-range 4)])
+      (i32+ i 1)))
+  (set! v (bump-all v 4 10))
+  (set! v (add-left0-into-right0 v))
+  (define d (vector-pop! v 4))
+  (define c (vector-pop! v 3))
+  (define b (vector-pop! v 2))
+  (define a (vector-pop! v 1))
+  (drop-empty-vector! v)
+  (values a b c d))

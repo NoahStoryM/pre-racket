@@ -3,12 +3,14 @@
 ;; Irreducible `pre-racket/kernel` core tier (no base macros, no define-type).
 ;;
 ;; Highlights:
-;;   - Explicit single-clause `let-values`, `values`, `values-at`, `match/values-at`, `if`, `ann`
+;;   - Explicit single-clause `let-values`, `values`, `variant`, `match`, `if`, `ann`
 ;;   - Positional type instantiation with `inst-at`
 ;;   - Kernel `view` + `box-ref`
 ;;   - Explicit signed (`s32*`) vs unsigned (`u32*`) trap-free 32-bit primitives
 ;;
-;; Run: racket examples/kernel-core.rkt
+;; Emit WAT: racket examples/kernel-core.rkt
+;; WAT snapshot: examples/wat/kernel-core.wat
+;; Verified via: raco pre-racket-examples --check (+ wat2wasm / wasm-validate)
 
 (struct pair-box ([left : (Box i32)] [right : (Box i32)]) #:type-name PairBox)
 
@@ -32,10 +34,9 @@
       (let-values ([(doubled) (view (b1) (read-twice b1))])
         (let-values ([(s-lt u-lt) (signed-vs-unsigned -1)])
           (let-values ([(pb) (pair-box b1 b2)])
-            (match/values-at pb
-              [(0 (pair-box l r))
-               (let-values ([(eb1 v1) (take l)])
-                 (let-values ([(eb2 v2) (take r)])
-                   (let-values ([() (debox eb1)])
-                     (let-values ([() (debox eb2)])
-                       (values doubled s-lt u-lt (i32+ v1 v2))))))])))))))
+            (let-values ([(l r) (pair-box->values pb)])
+              (let-values ([(eb1 v1) (take l)])
+                (let-values ([(eb2 v2) (take r)])
+                  (let-values ([(_) (debox eb1)])
+                    (let-values ([(_) (debox eb2)])
+                      (values doubled s-lt u-lt (i32+ v1 v2)))))))))))))

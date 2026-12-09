@@ -16,11 +16,13 @@ This repository is the concrete implementation sandbox for the design discussion
 ## Run the prototype
 
 Run these commands from the repository root. The core and macro suites need only
-Racket and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
-`wasm-interp` are on `PATH`.
+Racket and RackUnit. The Path C Wasm checks run when WABT's `wat2wasm`,
+`wasm-validate`, and `wasm-interp` are on `PATH` (set `PRE_RACKET_REQUIRE_WABT=1`
+to fail instead of skipping if any WABT tool is missing).
 
 ```sh
 raco test tests/
+PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 tests/
 ```
 
 Link the package to use `#lang pre-racket`, then run the example to emit its WAT.
@@ -30,6 +32,13 @@ raco pkg install --auto --link "$(pwd)"
 racket examples/demo.rkt > /tmp/pre-racket-demo.wat
 wat2wasm /tmp/pre-racket-demo.wat -o /tmp/pre-racket-demo.wasm
 wasm-interp /tmp/pre-racket-demo.wasm --run-all-exports
+```
+
+Optimized (`#:opt? #t`) WAT snapshots for every example live in `examples/wat/*.wat` and are kept in sync by the `raco pre-racket-examples` subcommand (also verified by `raco test tests/`):
+
+```sh
+raco pre-racket-examples         # regenerate examples/wat/*.wat (and prune stale snapshots)
+raco pre-racket-examples --check # verify examples/wat/*.wat are up to date without writing
 ```
 
 Requiring a `#lang pre-racket`, `#lang pre-racket/base`, or `#lang pre-racket/kernel` module from
@@ -67,6 +76,13 @@ Each file below can replace `examples/demo.rkt` in the commands above.
 | [In-place reuse](examples/in-place-reuse-and-macros.rkt) | Allocation-free list reversal, writeback elision, and a hygienic macro |
 | [Niche layouts and zero-size values](examples/niche-and-zst.rkt) | Tag elision, zero-size boxes, and logical arity |
 | [TLV decoder](examples/tlv-decoder.rkt) | Consuming and read-only decoders for valid and truncated input |
+| [Scalar refinements](examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
+| [Vectors and TLV](examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
+| [Vector slices](examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
+| [Linear pipeline](examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
+| [Patterns and defines](examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
+| [Slices and ranges](examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
+| [List operations](examples/list-ops.rkt) | Static heterogeneous `List` `cons`, `split-at`, `append`/`append*`, parametric `flatten`, and `c[ad]{1,4}r` on owned and `View` lists |
 
 ## Core Model (v0.1.0)
 
@@ -198,7 +214,8 @@ counts wrap `mod 32` and all comparisons return `Boolean`:
 | Category | Primitives | Type | Wasm Lowering |
 | :--- | :--- | :--- | :--- |
 | **Sign-agnostic arithmetic** | `i32+`, `i32-`, `i32*` | `(→ i32 i32 i32)` | `i32.add`, `i32.sub`, `i32.mul` (32-bit wrapping) |
-| **Sign-agnostic bitwise** | `i32and`, `i32or`, `i32xor`, `i32shl` | `(→ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl` (`mod 32`) |
+| **Sign-agnostic bitwise & rotate** | `i32and`, `i32or`, `i32xor`, `i32shl`, `i32rotl`, `i32rotr` | `(→ i32 i32 i32)` | `i32.and`, `i32.or`, `i32.xor`, `i32.shl`, `i32.rotl`, `i32.rotr` (`mod 32`) |
+| **Sign-agnostic bit counts** | `i32clz`, `i32ctz`, `i32popcnt` | `(→ i32 i32)` | `i32.clz`, `i32.ctz`, `i32.popcnt` |
 | **Sign-agnostic equality** | `i32=`, `i32!=` | `(→ i32 i32 Boolean)` | `i32.eq`, `i32.ne` |
 | **Signed shift & compare** | `s32shr`; `s32<`, `s32<=`, `s32>`, `s32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_s` (sign-extending); `i32.lt_s`, `i32.le_s`, `i32.gt_s`, `i32.ge_s` |
 | **Unsigned shift & compare** | `u32shr`; `u32<`, `u32<=`, `u32>`, `u32>=` | `(→ i32 i32 i32)`; `(→ i32 i32 Boolean)` | `i32.shr_u` (zero-filling); `i32.lt_u`, `i32.le_u`, `i32.gt_u`, `i32.ge_u` |
@@ -222,7 +239,7 @@ as hygienic `syntax-rules` prelude macros.
   takes `else`); both branches must agree on PreRacket result types and incoming linear
   consumption (dead branches merge vacuously with live branches).
 - `(ann expr type)` constrains a single-value expression to `type` (e.g.,
-  `(ann (ebox) (Empty-Boxof i32))` or `(ann (values-at 0 7) (⊕ i32 Void))`).
+  `(ann (ebox) (Empty-Boxof i32))` or `(ann (variant 0 7) (⊕ i32 Void))`).
 - `(view (x ...+) body ...+)` lexically freezes one or more outer bindings
   `x ...` (owned boxes, linear stack structs/sums, or existing `View`s) by
   binding identity, binds them read-only as `(View T)` inside `body`, requires
@@ -241,33 +258,76 @@ as hygienic `syntax-rules` prelude macros.
   Works on user `∀`/`All` functions, `ebox`/`debox` (any static-layout object type),
   `put`/`take`/`swap`/`peek` (any stack-passable type; copyable for `peek`),
   and polymorphic `struct` operations (e.g. `((inst-at pair 0 i32))`).
-- `(values-at k e ...)` constructs arm `k` (a static non-negative integer literal)
-  of an unboxed sum against a known expected type (from return signature, call
-  argument, `ann`, or sibling branch; unannotated `values-at` is rejected rather
-  than degrading to `values`).
-- `(match/values-at expr [(k pat ...) body ...+] ...)` eliminates an unboxed sum
-  via Wasm `br_table` (`n ≥ 2`), a 1-arm channel with no tag (`n = 1`), or
-  additive zero `0`/`Nothing` with 0 branches (`unreachable`). Uninhabited arms (`0`,
-  `zero-factor?` products, or all-`0` sums) may be omitted and route directly
+- `(variant k expr)` constructs arm `k` (a static non-negative integer literal)
+  of an unboxed sum with a single `Value` payload `expr` against a known
+  expected type (from return signature, call argument, `ann`, or sibling branch;
+  unannotated `variant` is rejected rather than degrading to `values`).
+- `(match expr [(variant k id) body ...+] ...)` in `pre-racket/kernel` eliminates
+  an unboxed sum via Wasm `br_table` (`n ≥ 2`), a tagless 1-arm wrapper (`n = 1`),
+  or additive zero `0`/`Nothing` with 0 branches (`unreachable`). Clauses targeting
+  uninhabited `0` arms are rejected statically; omitted `0` arms route directly
   to `unreachable` in `br_table`, enabling sparse custom tag layouts such as
-  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings. Each `pat` is either a
-  variable binder or an arbitrarily nested irrefutable `struct` pattern
-  `(ctor pat ...)` (for example `[(0 (nil)) ...]` or `[(1 (cons h t)) ...]`).
-- `(match/values expr [(pat ...) body ...+] ...)` (`pre-racket/base` and `pre-racket`) is
-  type-directed untagged matching: for a sum with `K` inhabited arms out of `N`
-  total arms, supplying `K` branches automatically maps them in order to the `K`
-  inhabited tags (skipping all uninhabited `0` padding arms), while supplying
-  all `N` branches remains accepted for generic macros; `match`,
-  `match-let*`, and `match-let*-values` automatically inherit this behavior.
+  `(⊕ Nothing 0 i32 0 0 (Box i32))` without dummy bindings.
 
-**Prelude Macros** (`pre-racket/base` and `pre-racket`, expanded hygienically via `syntax-rules` before type checking):
-- `(begin e ...+)` evaluates one or more expressions in order and returns the
-  final expression's results; every earlier expression must return `1` / `Void`.
-- `(let ([id rhs]) body)` is single-value sugar for `(let-values ([(id) rhs]) body)`.
-- `(let* ([id rhs] ...) body ...+)` is single-value sequential sugar with an
-  implicit `begin` body.
-- `(let*-values ([(id ...) rhs] ...) body ...+)` evaluates zero or more
-  multi-value bindings in order with an implicit `begin` body.
+**Prelude Forms & Macros** (`pre-racket/base` and `pre-racket`):
+- `(tag n)` constructs finite-arm unit `(variant n (list))`, and `[(tag n) body ...]`
+  matches `(variant n (list))` in `match`.
+- `(match expr [pat body ...+] ...)` compiles single-value nested patterns (`_`, `id`,
+  integer/boolean literals, `(variant k pat)`, `(tag k)`, `(list pat ... [. rest])`,
+  and `(ctor pat ...)`) down to kernel eliminators (`let-values`, `list->values`,
+  `<ctor>->values`, flat `match`, `if`).
+- `(match+ expr [pat body ...+] ...)` matches `expr`'s inhabited (non-`0`) `⊕` arms
+  in order (skipping `0` arms; 0 clauses on `0` = `absurd`), delegating to `match`.
+- `(match* (e ...) [(pat ...) body ...+] ...)` and
+  `(define/match (name arg ...) [(pat ...) body ...+] ...)` provide Racket-style
+  multi-scrutinee and definition-head pattern matching (with `define/match` header
+  parameters restricted to plain identifiers).
+- `(match/values expr [(pat ...) body ...+] ...)` packs the return channel via
+  `let-values` and forwards to `match` (supporting `. rest`).
+- `(begin e ...+)` desugars via `(let-values ([_ e1]) (begin e2 ...))`, allowing any
+  `Copy` value or channel to be discarded while rejecting dropped linear bindings.
+- `(let-values ([(id ... [. rest]) rhs] ...) body ...+)`, `let*-values`, and
+  `(define (f arg ... . rest) ...)` pack trailing channel values/arguments into
+  a static `(List Tk ... Tn)`, while `(apply f arg ... xs)` unpacks `xs : (List ...)`
+  with zero runtime overhead. `define` in `base` also supports irrefutable
+  parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
+- **Static heterogeneous `List` operations** (`base`/`main` only; type-directed front-end elaboration onto kernel `let-values` / `list->values` / `list` with zero runtime overhead; see `examples/list-ops.rkt`):
+  - `(cons x xs)`: prepends `x : A` onto `xs : (List T1 ... Tn)` → `(List A T1 ... Tn)` (left-to-right, purely linear).
+  - `(split-at xs k)`: splits `xs : (List T1 ... Tn)` or `(View (List T1 ... Tn))` at compile-time integer constant `0 <= k <= n` into `(Values (List T1 ... Tk) (List Tk+1 ... Tn))` (or the corresponding `(View ...)` pair).
+  - `(append xs ...)` and `(append* xs ... xss)`: concatenate 0+ owned `List`s left-to-right (`append*` requires at least 1 argument and flattens one level of its trailing `List` of `List`s).
+  - `(flatten x)`: recursively flattens nested `List`s left-to-right without recursing into `struct`, `Box`, `⊕`, `Slice`, or uninstantiated type variables `a` (preserving parametricity).
+  - `c[ad]{1,4}r` (`car`, `cdr`, `caar`, `cadr`, ..., `cddddr`): all 30 standard 1-to-4-step accessors composing right-to-left. On owned `List`s, every discarded element at each step must be `Copy` (otherwise rejected with a linearity error suggesting `match` or `split-at`); on `(View (List ...))`, unconditionally allowed since every projected element is unrestricted.
+- **Sequential internal definitions** (`define`, `define-values`, and `match-define` in
+  `base`/`main`; `define` and `define-values` in `kernel`): any sequential expression
+  body (`define`, `let`/`let*`/`let*-values`, `match`/`match+`/`match*`/`match/values`
+  arms, `view`, `cond` clauses, `begin`) supports `let*`-style local definitions
+  `(define id rhs)`, `(define id : T rhs)` / `(: id T) (define id rhs)` (`base`/`main`, desugaring to `(define id (ann rhs T))`), `(define-values formals [: T] rhs)` (including `. rest`; `: T` in `base`/`main` desugars to `(ann rhs T)`), and
+  `(match-define pat rhs)` (exhaustive over `rhs`'s type). Each `rhs` evaluates in the
+  prior scope, duplicate definition names within the same body block are statically
+  rejected, bodies cannot end with a definition, and local function definitions
+  `(define (f ...) ...)` are rejected.
+- `(let ([id [: T] rhs]) body ...+)` is single-value sugar for `(let-values ([(id) rhs]) (begin body ...+))` (with optional `: T` desugaring to `(ann rhs T)`).
+- **Local `Nat`-polymorphic tail loops** (`named-let` in `kernel`/`base`/`main`, and Typed Racket style named `let` in `base`/`main`):
+  - `(named-let name ([n : Nat] ...) ([x : T init] ...) : ReturnType body ...+)`
+  - `(let name : ReturnType ([x : T init] ...) body ...+)` and `(let name #:forall ([n : Nat] ...) : ReturnType ([x : T init] ...) body ...+)`
+  - Evaluates `init ...` once left-to-right, enforces strict tail-position self-calls `(name arg ...)` (rejecting non-tail calls, cross-`view`/cross-loop calls, and implicit capture of outer owned linear bindings), and lowers directly to Wasm `(block $exit (loop $loop ... (br $loop)))` with $O(1)$ stack space under both `#:opt? #f` and `#:opt? #t`.
+- **Structured iteration (`for/fold`, `for/foldr`, `for/vector`)** (`base`/`main` only; type-directed elaboration onto `named-let` for $O(1)$ stack space):
+  - `(for/fold ([acc-pat init] ...) [#:length len] ([seq-pat seq] ...+) body ...+)` and `(for/foldr ...)`: support `[acc-id : T init]` type annotations (desugaring to `(ann init T)`), irrefutable `match` patterns in both accumulator and sequence clauses, parallel accumulator updates, sequential internal definitions, `set!`, and `!` inside `body ...+`.
+  - `(for/vector [#:length cap] ([seq-pat seq] ...+) body ...+)`: requires a compile-time non-negative integer constant capacity (from `#:length` or a constant-length sequence) and builds a `(Vectorof ElemType cap 0)` (supporting linear elements such as `Box`).
+  - Sequences (all outer expressions and `#:length` evaluated once left-to-right, with static lockstep length equality across parallel sequences):
+    - `(in-range n)`, `(in-range start end)`, and `(in-range start end step)` (constant non-zero `step` with overflow-free bounds proof), refining loop indices in `Γ`.
+    - Read-only `(View (Slice p A n e))` via `[pat vec]`, `(in-vector vec)`, or sub-range `(in-vector vec start stop)` (requiring provable `0 <= start <= stop <= n`).
+    - Owned `(Slice p A n e)` in **`for/foldr` only**: pops elements right-to-left via `vector-pop`, transfers linear element ownership `A` to `pat`, and returns `(Values empty-v1 ... empty-vk acc ...)` with each `empty-vi : (Slice p_i A_i 0 (+ n e_i))` (rejected in `for/fold` and `for/vector`).
+- **Unified `set!` & compile-time typestate-rebinding `!` primitives**:
+  - `(set! id rhs)` (`kernel`/`base`/`main`): evaluates `rhs` once left-to-right, verifies in post-RHS state that local lexical variable `id` is `Copy` or already `consumed` (never overwriting a live linear handle), rebinds `id` to a fresh SSA value version with `rhs`'s type/refinement, and returns `Void`. Prior snapshots and relational/boolean facts remain tied to the previous version. Rejects top-level names, `named-let` loop names, `_`, frozen `view` owners, and outer bindings captured across a `named-let` boundary; prevents `View` or split-slice provenance escape via post-`Γ` exit scans; and joins mutated binder states across `if`/`match`/`match+` branches.
+  - **10 `!` container primitives** (`base`/`main` only; first argument must be a local lexical variable identifier acquired before evaluating remaining arguments):
+    - Box: `(put! eb val)` (`EBox A → Box A`, returns `Void`), `(take! b)` (`Box A → EBox A`, returns `A`), `(swap! b val)` (`Box A → Box A`, returns old `A`), `(box-set! b val)` (`Copy`-element specialization of `swap!`, returns `Void` with zero dead loads), `(debox! eb)` (consumes `EBox A`, returns `Void`).
+    - Vector / Slice: `(vector-push! vec idx val)` (`Slice p A f (+ e 1) → Slice p A (+ f 1) e`, returns `Void`), `(vector-pop! vec len)` (`Slice p A (+ f 1) e → Slice p A f (+ e 1)`, returns `A`), `(vector-swap! vec idx val)` (`Slice p A f e → Slice p A f e`, returns old `A`), `(vector-set! vec idx val)` (`Copy`-element specialization of `vector-swap!`, returns `Void` with zero dead loads), `(drop-empty-vector! vec)` (consumes empty `Root` vector, returns `Void`).
+    - Multi-value `set!-values` (`base`/`main` only): `(set!-values (id ...) expr)` evaluates `expr` once with exact arity checking, requires distinct local lexical targets that are `Copy` or already `consumed` in post-RHS state, rebinds each target to a fresh SSA version, and returns `Void` (primarily intended for simultaneous multi-value local state updates and library/macro authors).
+    - Generated struct `!` ops (`base`/`main` only): for each `(struct ctor ([field : T] ...))`, `(<ctor>-put! eb f1 ...)` (`EBox S → Box S`, returns `Void`), `(<ctor>-take! b)` (`Box S → EBox S`, returns `(Values f1 ...)`, single `f1`, or `Void`), `(<ctor>-swap-<field>! b val)` (`Box S → Box S`, returns old field), and `(set-<ctor>-<field>! b val)` (`Copy` fields only, direct field-offset store with zero dead loads, returns `Void`).
+    - **`!` naming & semantics rule**: Unmarked linear operations (`put`, `take`, `debox`, `drop-empty-vector`, `<ctor>-put`, `<ctor>-set-<field>`, etc.) are pure expression-level linear morphisms that accept arbitrary expressions without rebinding lexical variables—under exclusive linear ownership, even `debox` and `drop-empty-vector` have no observable aliasing side effects. `!`-suffixed forms perform compile-time **lexical typestate rebinding** and require their first argument to be a local lexical variable identifier (acquired before remaining arguments are evaluated). For structs, `set-<ctor>-<field>!` intentionally follows Racket's `#:mutable` struct mutator convention (e.g., `set-point-x!`), whereas PreRacket-specific linear heap operations append `!` to the pure form (`<ctor>-put!`, `<ctor>-take!`, `<ctor>-swap-<field>!`).
+- `(let* ([id [: T] rhs] ...) body ...+)` and `(let*-values ([formals [: T] rhs] ...) body ...+)` are sequential binding sugar with an
+  implicit `begin` body (allowing mixed annotated `[... : T rhs]` and unannotated `[... rhs]` clauses).
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.
@@ -275,25 +335,22 @@ as hygienic `syntax-rules` prelude macros.
   disjunction over `Boolean` (`(and)` → `#t`, `(or)` → `#f`, single-operand
   `(and e)` / `(or e)` checks `(ann e Boolean)` with zero runtime overhead;
   short-circuiting respects branch linearity).
-- `(absurd e)` expands to `(match/values-at e)`, eliminating a value of type `0` / `Nothing`.
-- `(match expr [pat body ...+] ...)` expands to `(match/values expr [(pat) body ...+] ...)`,
-  matching a single stack value (`0`, `Word`, `struct`, or unboxed `⊕` sum whose arms each carry 1 logical value).
+- `(absurd e)` expands to `(match e)`, eliminating a value of type `0` / `Nothing`.
 - **Fused boxed-sum matching**: `(let-values ([(eb v) (take expr)]) (match v ...))`
   (and `(match (box-ref expr) ...)` on `View (Box (⊕ ...))`) automatically lower in
   `private/lower.rkt` to fused tag-first `br_table` dispatch that loads only the tag at
   offset `0` and the active arm's payload slots before the arm body runs. Users who prefer
   shorthand can define a 2-line hygienic `define-syntax-rule` expanding to `let-values` +
   `take` + `match` and receive the exact same fused lowering.
-- `(match-let* ([pat rhs] ...) body ...+)` sequentially binds single-value irrefutable
-  patterns (variables or nested `struct` patterns) via `match` with an implicit `begin` body.
-- `(match-let*-values ([(pat ...) rhs] ...) body ...+)` sequentially binds multi-value
-  irrefutable patterns via `match/values` with an implicit `begin` body—for example,
+- `(match-let* ([pat rhs] ...) body ...+)` and `(match-let*-values ([(pat ...) rhs] ...) body ...+)`
+  sequentially bind irrefutable patterns via `match` / `match/values` with an implicit
+  `begin` body—for example,
   `(match-let*-values ([(eb (point x y)) (take p)]) (debox eb) (i32+ x y))`.
 
 Function arguments and `values` components evaluate left to right. Arithmetic
 wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 `s32*` vs `u32*` primitives. Multi-expression `define`, `match`,
-`match/values`, and `match/values-at` bodies desugar like `begin`.
+`match/values`, and `match` bodies desugar like `begin`.
 
 ### Scalar Refinement Types (`Refine`)
 
@@ -302,7 +359,7 @@ PreRacket supports erased scalar refinement types `(Refine [x : i32] P)` in `pre
 - **Predicate grammar**: exact integer literals, `x`, immutable in-scope `i32`/`Refine` local variables (in `ann`), `+`, `-`, constant-factor `*`, comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`), and boolean connectives (`and`, `or`, `not`, `#t`, `#f`).
 - **Erased representation & ABI red line**: `(Refine [x : i32] P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine [x : i32] #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine [x : i32] #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
 - **Sound 3-valued solver (`private/refine.rkt`)**: checks obligations using intervals, difference constraints (`x - y <= c`), and known-equality substitution, returning `'proved`, `'refuted`, or `'unknown`. Only `'proved` passes statically; both `'refuted` and `'unknown` are rejected with distinct diagnostics.
-- **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `values-at`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
+- **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `variant`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
 
 ```racket
 (define-type ASCII (Refine [c : i32] (and (>= c 0) (< c 128))))
@@ -349,10 +406,17 @@ traversals without lifetime annotations:
   instantiate `Word`/`Copy` (or alias `Type`) quantifiers, cannot be written into owned
   `Box`/`EBox`/`struct` containers, cannot cross host exports, and cannot escape
   a `(view ...)` exit boundary.
-- **Lowering & Path A**: `view` is zero-cost in Wasm and `box-ref` emits only
-  read-only `i32.load`s (zero `i32.store`s); Path A independently tracks a fresh
-  per-`view` borrow token `ρ` and verifies cell state and generation without
-  advancing generation.
+- **Struct field projection (`<ctor>-<field>-ref`)**: in `pre-racket/base` and
+  `pre-racket`, every field of `(struct ctor ([field : T] ...))` (both `Copy` and
+  linear) automatically gets `<ctor>-<field>-ref : (∀ <binders> (→ (View (Box S)) (View T)))`,
+  symmetric with `box-ref` and `vector-ref`. `Copy` fields normalize directly to `T`
+  while linear fields return `(View T)` for zero-copy chained borrowing (e.g.
+  `(view (p) (box-ref (pair-second-ref p)))`), emitting only targeted `i32.load`s
+  for that field's slots (and zero loads for ZST fields).
+- **Lowering & Path A**: `view` is zero-cost in Wasm and `box-ref` /
+  `<ctor>-<field>-ref` emit only read-only `i32.load`s (zero `i32.store`s); Path A
+  independently tracks a fresh per-`view` borrow token `ρ` and verifies cell state
+  and generation without advancing generation.
 
 ```racket
 (: sum-list (→ (View (Listof i32)) i32))
@@ -362,37 +426,37 @@ traversals without lifetime annotations:
     [(cons h t) (i32+ h (sum-list t))]))
 
 ;; Inside caller:
-(let*-values ([(s1 s2) (view (xs) (values (sum-list xs) (sum-list xs)))]
-              [(s3)    (free-list xs)])
-  (values s1 s2 s3))
+(define-values (s1 s2) (view (xs) (values (sum-list xs) (sum-list xs))))
+(define s3 (free-list xs))
+(values s1 s2 s3)
 ```
 
 ### Unboxed Disjoint Unions (`⊕` / `⊎` / `U`) and Additive Zero (`0` / `Nothing`)
 
 - `0` (also written `Nothing` or `(⊕)`) is the uninhabited additive zero (0 Wasm slots, no
   constructor, distinct from `1` / `Void` / `(values)`). Eliminating `e : 0` via
-  `(match/values-at e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
+  `(match e)` or `(absurd e)` evaluates `e` once and emits `unreachable`,
   marking the continuation `Dead` so remaining outer linear bindings are
   vacuously satisfied on that path. `0` / `Nothing` (and any `zero-factor?` type
   such as `(⊗ 0 i32)`) is valid in function return types and `⊕` sum arms, and
   disallowed in user function parameter positions (alongside `Box`/`EBox`/`struct` fields).
-- `(⊕ T)` (also written `(⊎ T)` or `(U T)`) normalizes to `T` (tagless 1-ary sum).
-- Unlike Typed Racket's untagged set union `∪`, `(U A B ...)` is a **tagged disjoint union** (`⊕` / `⊎`): `(U i32 i32)` has two distinct arms (tags `0` and `1`), `(U A B)` is distinct from `(U B A)`, and `(U 1 1)` normalizes to `2`.
-- `(⊕ T0 T1 ... Tn-1)` (`n ≥ 2`) is **non-flattening** (nested sums like
+- `(⊕ T)` (also written `(⊎ T)` or `(U T)`) preserves its 1-arm sum wrapper rather than collapsing to `T` (mixing `(⊕ T)` and `T` is a type error; construct with `(variant 0 e)` and eliminate with `match`). The backend still applies the single-inhabited-arm optimization, so `(⊕ T)` occupies 0 tag slots (the same Wasm layout as `T`).
+- Unlike Typed Racket's untagged set union `∪`, `(U A B ...)` is a **tagged disjoint union** (`⊕` / `⊎`): `(U i32 i32)` has two distinct arms (tags `0` and `1`), `(U A B)` is distinct from `(U B A)`, and `(U (List) (List))` normalizes to `2`.
+- `(⊕ T0 T1 ... Tn-1)` (`n ≥ 1`) is **non-flattening** (nested sums like
   `(⊕ (⊕ A B) C)` preserve distinct outer and inner tags) and never drops or
   reorders `0` arms—so `0` / `Nothing` acts as uninhabited tag padding for sparse custom tag
   layouts (e.g., `(define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))` places `i32`
-  at tag `2` and `Box i32` at tag `5`, while `match/values-at` and `match`
-  omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `⊗` tuple, `0`, or a
-  nested `⊕`. On Wasm, it occupies `1 + max_i slots(Ti)` `i32` slots: tag
+  at tag `2` and `Box i32` at tag `5`, while `match` and `match+`
+  omit the `0` arms). Each arm `Ti` may be `1`, a `Word`, a `List`/`⊗` tuple, `0`, or a
+  nested `⊕`. On Wasm, when at least two arms are inhabited it occupies `1 + max_i slots(Ti)` `i32` slots: tag
   followed by active payload slots and zero padding.
 - **Finite type literals (`Fin n`)**: An exact nonnegative integer `n` in type
-  position is the canonical form of the `n`-way sum of `1`s (`0` is empty sum,
-  `1` is unit, and `(⊕ 1 ... 1)` with `n ≥ 2` arms normalizes to the integer `n`
+  position is the canonical form of the `n`-way sum of `(List)`s (`0 = (⊕)` is the empty sum,
+  `1 = (⊕ (List))` is the 0-slot unit sum, and `(⊕ (List) ... (List))` with `n` arms normalizes to the integer `n`
   directly in $O(1)$ space rather than expanding). For `n ≥ 2`, it occupies 1
   `i32` tag slot and 0 payload slots. Usable in signatures, `define-type`, `ann`,
-  `inst-at`, and `Box`/`EBox` payloads; construct with `(values-at k)` and
-  eliminate with `match/values-at`.
+  `inst-at`, and `Box`/`EBox` payloads; construct with `(tag k)` (or `(variant k (list))`) and
+  eliminate with `match`.
 
 ```racket
 #lang pre-racket/base
@@ -417,7 +481,7 @@ traversals without lifetime annotations:
   (let-values ([(eb v) (take xs)])
     (match v
       [(nil)      (debox eb) acc]
-      [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+      [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
 ```
 
 ### Parameterized Type Aliases (`define-type`)
@@ -459,9 +523,8 @@ phase 1):
 
 (: inc-twice (-> (Boxof i32) (Boxof i32)))
 (define (inc-twice b)
-  (let* ([b (update-box b v (i32+ v 1))]
-         [b (update-box b v (i32+ v 1))])
-    b))
+  (define b1 (update-box b v (i32+ v 1)))
+  (update-box b1 v (i32+ v 1)))
 ```
 
 ### Stack representation and heap layout
@@ -501,6 +564,7 @@ Each constructor `s` generates these operations for its declared type `S`:
 | `s->values` | Unpack a stack value of type `S` into `(Values F0 ... Fn-1)` (or `Void` for 0 fields) |
 | `s-put` | Consume `EBox S` and the fields, then return `Box S` |
 | `s-take` | Consume `Box S` and return `EBox S` followed by all fields |
+| `s-field-ref` | Borrow `(View (Box S))` and project field as `(View T)` (`T` for `Copy` fields, `(View T)` for linear fields; zero-store targeted `i32.load`s) |
 | `s-swap-field` | Consume the box and a replacement value, then return the box and the old field |
 | `s-field` | Return the box and a copy of the field |
 | `s-set-field` | Overwrite the field and return the box |
@@ -517,7 +581,7 @@ bytes: tag at offset `0` and canonical zero-padded payload slots at `4, 8, ...` 
 arms are inhabited, or tag-elided payload-only slots when exactly one arm is inhabited),
 and nominal structures. Zero-slot payloads (`1` / `Void`, 0-slot nominal
 `struct`s such as `Nil`/`False`/`True`, 0-slot products, and single-inhabited 0-slot sums
-such as `(⊕ 0 1)` or `(⊕ 0 Unit)`) have a zero-byte heap payload and require **zero heap
+such as `(⊕ 0 (List))` or `(⊕ 0 Unit)`) have a zero-byte heap payload and require **zero heap
 allocation and zero memory traffic**: in Path C, `ebox` emits the 1-Word
 sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
 the sentinel handle through with zero loads or stores—supporting unlimited live ZST
@@ -553,7 +617,7 @@ Out-of-space allocation traps.
 Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
 unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
 multi-inhabited boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))`
-(or via a 2-line user `define-syntax-rule` macro expanding to it), `private/lower.rkt`
+(or via a 2-line user `define-syntax-rule` expanding to it), `private/lower.rkt`
 fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only
 the tag at offset `0`, dispatches, and loads only the active arm's payload slots
 before the arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.
@@ -561,7 +625,7 @@ The same tag-first fusion applies to read-only `(match (box-ref xs) ...)` over
 `(View (Box (⊕ ...)))` with zero `i32.store` instructions. When a sum has only a
 single inhabited arm (such as `(⊕ 0 A)`), both the runtime tag and `br_table`
 are elided completely, loading payload slots directly from offset `0` (or
-collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 1))`).
+collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 (List)))`).
 
 ```racket
 #lang pre-racket
@@ -575,7 +639,7 @@ collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 1
   (let-values ([(eb v) (take xs)])
     (match v
       [(nil)      (debox eb) acc]
-      [(cons h t) (rev-onto t (put eb (values-at 1 (cons h acc))))])))
+      [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
 
 (: free-list (All ([a : Copy]) (-> (Listof a) Void)))
 (define (free-list xs)
@@ -599,40 +663,39 @@ and freeing the input's `Nil` shell.
 
 (: point-sum (-> (Boxof Point) i32))
 (define (point-sum p)
-  (let-values ([(eb v) (take p)])
-    (match v
-      [(point x y)
-       (debox eb)
-       (i32+ x y)])))
+  (match-define (point x y) (take! p))
+  (debox! p)
+  (i32+ x y))
 
 (: point-demo (-> (Values i32 i32)))
 (define (point-demo)
-  (let*-values ([(p) (point-put (ebox) 3 4)]
-                [(p old) (point-swap-x p 5)]
-                [(p x) (point-x p)]
-                [(p) (point-set-x p 6)]
-                [(eb final-x y) (point-take p)])
-    (debox eb)
-    (values x final-x)))
+  (define p (point-put (ebox) 3 4))
+  (define-values (p2 _old) (point-swap-x p 5))
+  (define-values (p3 x) (point-x p2))
+  (define p4 (point-set-x p3 6))
+  (define-values (eb final-x _y) (point-take p4))
+  (debox! eb)
+  (values x final-x))
 
 (: box (All (t) (-> t (Boxof t))))
 (define (box v) (put (ebox) v))
 
 (: unbox (All ([t : Word]) (-> (Boxof t) t)))
 (define (unbox b)
-  (let*-values ([(eb v) (take b)])
-    (debox eb)
-    v))
+  (define v (take! b))
+  (debox! b)
+  v)
 
 (: set-box (All ([t : Copy]) (-> (Boxof t) t (Boxof t))))
 (define (set-box b v)
-  (let-values ([(b2 _old) (swap b v)])
-    b2))
+  (box-set! b v)
+  b)
 
 (: inc-box (-> (Boxof i32) (Boxof i32)))
 (define (inc-box b)
-  (let-values ([(eb v) (take b)])
-    (put eb (i32+ v 1))))
+  (define v (take! b))
+  (put! b (i32+ v 1))
+  b)
 
 (: in-range? (-> i32 i32 i32 Boolean))
 (define (in-range? x lo hi)
@@ -640,12 +703,12 @@ and freeing the input's `Nil` shell.
 
 (: classify-point (-> (Boxof Point) i32))
 (define (classify-point bp)
-  (match-let*-values ([(eb (point x y)) (take bp)]
-                      [() (debox eb)])
-    (cond
-      [(or (s32< x 0) (s32< y 0)) -1]
-      [(and (in-range? x 0 10) (not (i32= y 0))) (i32+ x y)]
-      [else 0])))
+  (match-define (point x y) (take! bp))
+  (debox! bp)
+  (cond
+    [(or (s32< x 0) (s32< y 0)) -1]
+    [(and (in-range? x 0 10) (not (i32= y 0))) (i32+ x y)]
+    [else 0]))
 
 (: put-abs (-> (Empty-Boxof i32) i32 (Boxof i32)))
 (define (put-abs eb x)
@@ -655,10 +718,10 @@ and freeing the input's `Nil` shell.
 
 (: replace-inner (-> (Boxof (Boxof i32)) (Boxof i32) (Boxof (Boxof i32))))
 (define (replace-inner outer new-inner)
-  (let*-values ([(outer2 old-inner) (swap outer new-inner)]
-                [(eb _v) (take old-inner)])
-    (debox eb)
-    outer2))
+  (define old-inner (swap! outer new-inner))
+  (take! old-inner)
+  (debox! old-inner)
+  outer)
 
 (: nested-demo (-> i32))
 (define (nested-demo)
@@ -669,7 +732,7 @@ and freeing the input's `Nil` shell.
 
 1. **In-place update (`inc-box`)**: Transform a boxed value via `take` → compute → `put` without `Option` sentinels or reallocation, lowering to a single `load` + `store`.
 2. **Branch-consistent environments (`put-abs`)**: Verify that both arms of `if` consume the exact same set of linear handles.
-3. **Nested linear ownership (`replace-inner`)**: Swap a `Box i32` inside a `Box (Box i32)` and explicitly `take` + `debox` the displaced inner box, ensuring nested linear resources cannot be silently overwritten or leaked.
+3. **Nested linear ownership (`replace-inner`)**: Swap a `Box i32` inside a `Box (Box i32)` and explicitly `take!` + `debox!` the displaced inner box, ensuring nested linear resources cannot be silently overwritten or leaked.
 4. **Compile-time rejection suite**: Reject deboxing a full `Box`, reading an `EBox`, peeking a non-`Copy` (linear) `Box (Box i32)`, leaking a handle, aliasing the same `Box` in `swap`, and mismatched branch consumption.
 
 ## Explicit Non-Goals for v0.1

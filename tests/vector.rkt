@@ -100,21 +100,21 @@
                             (⊕ (Buf 2) (Buf n)))))
         (define (expect-two v k)
           (if (i32= k 2)
-              (values-at 0 v)
-              (values-at 1 v)))
+              (variant 0 v)
+              (variant 1 v)))
         (: run (→ i32))
         (define (run)
           (let* ([v0 (ann (empty-vector) (Empty-Vectorof i32 2))]
                  [v2 (push-two v0 0 10 20)]
                  [res (expect-two v2 2)])
-            (match/values-at res
-              [(0 v)
+            (match res
+              [(variant 0 v)
                (let ([sum (view (v) (i32+ (vector-ref v 0) (vector-ref v 1)))])
                  (let*-values ([(v1 x1) (vector-pop v 2)]
                                [(v0b x0) (vector-pop v1 1)])
                    (drop-empty-vector v0b)
                    (i32+ sum (i32+ x0 x1))))]
-              [(1 v)
+              [(variant 1 v)
                (let*-values ([(v1 _x1) (vector-pop v 2)]
                              [(v0b _x0) (vector-pop v1 1)])
                  (drop-empty-vector v0b)
@@ -184,9 +184,9 @@
       (compile-datums-checked '((: f (→ i32))
                                 (define (f)
                                   (let* ([v0 (ann (empty-vector) (Empty-Vectorof Void 2147483647))]
-                                         [v1 (vector-push v0 0)]
-                                         [v2 (vector-pop v1 1)])
-                                    (begin (drop-empty-vector v2) 7))))))
+                                         [v1 (vector-push v0 0 (void))])
+                                    (let-values ([(v2 _) (vector-pop v1 1)])
+                                      (begin (drop-empty-vector v2) 7)))))))
     (check-equal? (eval-pre-racket-export ok-zst 'f) (eval-ok '(7)))
     ;; ZST over S32-MAX = 2147483648
     (check-rejects '((: f (→ i32))
@@ -250,7 +250,7 @@
                    (let-values ([(r) (view (v1) (vector-ref v1 0))])
                      (let-values ([(v1s old) (vector-swap v1 0 77)])
                        (let-values ([(v0b x) (vector-pop v1s 1)])
-                         (let-values ([() (drop-empty-vector v0b)])
+                         (let-values ([(_) (drop-empty-vector v0b)])
                            (i32+ r (i32+ old x))))))))))))
     (define kprog (compile-pre-racket-checked kforms #:tier 'kernel))
     (check-equal? (eval-pre-racket-export kprog 'run) (eval-ok '(187))))
@@ -290,9 +290,9 @@
     ;; 1. Vector leak (not freed with drop-empty-vector)
     (let* ([v (binding 'v #f)]
            [mk (expression '(call empty-vector ()) #f)]
-           [body (expression `(let-values (,v) ,mk ,(expression '(const 0) #f)) #f)]
+           [body (expression `(let-values (,v) #f ,mk ,(expression '(const 0) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
-           [mod (checked-module (list (definition 'leak '() scheme0 body #f))
+           [mod (checked-module (list (definition 'leak '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'leak) (eval-trap 'leak)))
 
@@ -305,12 +305,12 @@
                                                   ,(expression '(const 11) #f))) #f)]
            ;; Illegally reuse retired v0!
            [reuse (expression `(call drop-empty-vector (,(expression `(var ,v0) #f))) #f)]
-           [body (expression `(let-values (,v0) ,mk
-                                ,(expression `(let-values (,v1) ,push1
-                                                ,(expression `(let-values () ,reuse
+           [body (expression `(let-values (,v0) #f ,mk
+                                ,(expression `(let-values (,v1) #f ,push1
+                                                ,(expression `(let-values () #f ,reuse
                                                                 ,(expression '(const 0) #f)) #f)) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
-           [mod (checked-module (list (definition 'retired '() scheme0 body #f))
+           [mod (checked-module (list (definition 'retired '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'retired) (eval-trap 'ownership)))
 
@@ -330,13 +330,13 @@
                                           ,(expression `(call vector-ref (,(expression `(var ,vv) #f)
                                                                           ,(expression '(const 0) #f))) #f)) #f)]
            [use-after (expression `(call box-ref (,(expression `(var ,escaped) #f))) #f)]
-           [body (expression `(let-values (,b) ,mk-b
-                                ,(expression `(let-values (,v0) ,mk-v
-                                                ,(expression `(let-values (,v1) ,push-b
-                                                                ,(expression `(let-values (,escaped) ,ref-inside
+           [body (expression `(let-values (,b) #f ,mk-b
+                                ,(expression `(let-values (,v0) #f ,mk-v
+                                                ,(expression `(let-values (,v1) #f ,push-b
+                                                                ,(expression `(let-values (,escaped) #f ,ref-inside
                                                                                 ,use-after) #f)) #f)) #f)) #f)]
            [results (hasheq mk-v (list empty-box-vec-ty))]
-           [mod (checked-module (list (definition 'expired-borrow '() scheme0 body #f))
+           [mod (checked-module (list (definition 'expired-borrow '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'expired-borrow) (eval-trap 'ownership))))
 
@@ -975,10 +975,10 @@ SOURCE
            [r (binding 'r #f)]
            [mk (expression '(call empty-vector ()) #f)]
            [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
-           [body (expression `(let-values (,v) ,mk
-                                ,(expression `(let-values (,l ,r) ,sp ,(expression '(const 0) #f)) #f)) #f)]
+           [body (expression `(let-values (,v) #f ,mk
+                                ,(expression `(let-values (,l ,r) #f ,sp ,(expression '(const 0) #f)) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
-           [mod (checked-module (list (definition 'slice-leak '() scheme0 body #f))
+           [mod (checked-module (list (definition 'slice-leak '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'slice-leak) (eval-trap 'leak)))
 
@@ -989,11 +989,11 @@ SOURCE
            [mk (expression '(call empty-vector ()) #f)]
            [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
            [bad-drop (expression `(call drop-empty-vector (,(expression `(var ,v) #f))) #f)]
-           [body (expression `(let-values (,v) ,mk
-                                ,(expression `(let-values (,l ,r) ,sp
-                                                ,(expression `(let-values () ,bad-drop ,(expression '(const 0) #f)) #f)) #f)) #f)]
+           [body (expression `(let-values (,v) #f ,mk
+                                ,(expression `(let-values (,l ,r) #f ,sp
+                                                ,(expression `(let-values () #f ,bad-drop ,(expression '(const 0) #f)) #f)) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
-           [mod (checked-module (list (definition 'retired-parent '() scheme0 body #f))
+           [mod (checked-module (list (definition 'retired-parent '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'retired-parent) (eval-trap 'ownership)))
 
@@ -1006,12 +1006,12 @@ SOURCE
            [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
            [ap (expression `(call vector-append (,(expression `(var ,l) #f) ,(expression `(var ,r) #f))) #f)]
            [bad-push (expression `(call vector-push (,(expression `(var ,l) #f) ,(expression '(const 0) #f) ,(expression '(const 1) #f))) #f)]
-           [body (expression `(let-values (,v) ,mk
-                                ,(expression `(let-values (,l ,r) ,sp
-                                                ,(expression `(let-values (,v2) ,ap
-                                                                ,(expression `(let-values () ,bad-push ,(expression '(const 0) #f)) #f)) #f)) #f)) #f)]
+           [body (expression `(let-values (,v) #f ,mk
+                                ,(expression `(let-values (,l ,r) #f ,sp
+                                                ,(expression `(let-values (,v2) #f ,ap
+                                                                ,(expression `(let-values () #f ,bad-push ,(expression '(const 0) #f)) #f)) #f)) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
-           [mod (checked-module (list (definition 'retired-child '() scheme0 body #f))
+           [mod (checked-module (list (definition 'retired-child '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'retired-child) (eval-trap 'ownership)))
 
@@ -1024,11 +1024,11 @@ SOURCE
            [sp (expression `(call vector-split-at (,(expression `(var ,v) #f) ,(expression '(const 1) #f))) #f)]
            [bad-ap (expression `(call vector-append (,(expression `(var ,l) #f) ,(expression `(var ,r) #f))) #f)]
            [in-view (expression `(view ((,vl . ,l)) ,bad-ap) #f)]
-           [body (expression `(let-values (,v) ,mk
-                                ,(expression `(let-values (,l ,r) ,sp
-                                                ,(expression `(let-values () ,in-view ,(expression '(const 0) #f)) #f)) #f)) #f)]
+           [body (expression `(let-values (,v) #f ,mk
+                                ,(expression `(let-values (,l ,r) #f ,sp
+                                                ,(expression `(let-values () #f ,in-view ,(expression '(const 0) #f)) #f)) #f)) #f)]
            [results (hasheq mk (list empty-vec-ty))]
-           [mod (checked-module (list (definition 'consume-frozen-slice '() scheme0 body #f))
+           [mod (checked-module (list (definition 'consume-frozen-slice '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'consume-frozen-slice) (eval-trap 'ownership)))
 
@@ -1048,15 +1048,15 @@ SOURCE
            [drop-eb (expression `(call debox (,(expression `(var ,eb) #f))) #f)]
            [in-view
             (expression `(view ((,vb . ,b))
-                           ,(expression `(let-values (,pv) ,proj
-                                           ,(expression `(let-values (,eb ,v-out) ,tk
-                                                           ,(expression `(let-values () ,drop-v
-                                                                           ,(expression `(let-values () ,drop-eb
+                           ,(expression `(let-values (,pv) #f ,proj
+                                           ,(expression `(let-values (,eb ,v-out) #f ,tk
+                                                           ,(expression `(let-values () #f ,drop-v
+                                                                           ,(expression `(let-values () #f ,drop-eb
                                                                                            ,(expression '(const 42) #f)) #f)) #f)) #f)) #f)) #f)]
-           [body (expression `(let-values (,v) ,mk-v
-                                ,(expression `(let-values (,b) ,mk-b ,in-view) #f)) #f)]
+           [body (expression `(let-values (,v) #f ,mk-v
+                                ,(expression `(let-values (,b) #f ,mk-b ,in-view) #f)) #f)]
            [results (hasheq mk-v (list empty0-ty))]
-           [mod (checked-module (list (definition 'consume-projected-slice '() scheme0 body #f))
+           [mod (checked-module (list (definition 'consume-projected-slice '() #f scheme0 body #f))
                                 (hasheq) results (hasheq) (hasheq) (hasheq))])
       (check-equal? (eval-pre-racket-export mod 'consume-projected-slice) (eval-trap 'ownership)))
 

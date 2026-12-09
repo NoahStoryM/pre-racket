@@ -10,7 +10,8 @@
          "../main.rkt"
          "../wasm-ir.rkt"
          "../eval.rkt"
-         "../wat.rkt")
+         "../wat.rkt"
+         (only-in "support.rkt" require-or-find-wabt))
 
 (define-runtime-path repo-root "..")
 
@@ -64,25 +65,25 @@
 
 (: bool->i32 (→ (⊕ False True) i32))
 (define (bool->i32 b)
-  (match/values-at b
-    [(0 (false)) 0]
-    [(1 (true)) 1]))
+  (match b
+    [(variant 0 f) (let-values ([() (false->values f)]) 0)]
+    [(variant 1 t) (let-values ([() (true->values t)]) 1)]))
 
 (: unwrap-sparse (-> (⊕ Nothing 0 i32) i32))
 (define (unwrap-sparse s)
-  (match/values-at s
-    [(2 n) n]))
+  (match s
+    [(variant 2 n) n]))
 
-(: kernel-probe (→ (⊗ i32 i32 i32)))
+(: kernel-probe (→ (Values i32 i32 i32)))
 (define (kernel-probe)
   (let-values ([(eb) (ann (ebox) (EBox Point))])
     (let-values ([(b) (put eb (point 19 23))])
       (let-values ([(eb2 p) (take b)])
-        (let-values ([() (debox eb2)])
+        (let-values ([(_) (debox eb2)])
           (let-values ([(x y) (point->values p)])
             (values (i32+ x y)
-                    (if (s32< -1 0) (bool->i32 (values-at 1 (true))) 0)
-                    (unwrap-sparse (values-at 2 7)))))))))
+                    (if (s32< -1 0) (bool->i32 (variant 1 (true))) 0)
+                    (unwrap-sparse (variant 2 7)))))))))
 SOURCE
   )
 
@@ -101,16 +102,16 @@ SOURCE
 
 (: bool->i32 (→ Bool i32))
 (define (bool->i32 b)
-  (match b
+  (match+ b
     [(false) 0]
     [(true) 1]))
 
 (: fin->i32 (→ 3 i32))
 (define (fin->i32 t)
-  (match/values t
-    [() 10]
-    [() 20]
-    [() 30]))
+  (match+ t
+    [u 10]
+    [u 20]
+    [u 30]))
 
 (: sum-boxed-point (→ (Box Point) i32))
 (define (sum-boxed-point bp)
@@ -122,21 +123,21 @@ SOURCE
 (: sum-via-match-let (→ (Box Point) i32))
 (define (sum-via-match-let bp)
   (match-let*-values ([(eb (point x y)) (take bp)]
-                      [() (debox eb)])
+                      [(_) (debox eb)])
     (match-let* ([(point a b) (point x y)])
       (cond
         [(or (s32< a 0) (not (and (i32= a 19) (s32> b 0)))) 0]
         [(and (i32= a 19) (i32= b 23)) (i32+ a b)]
         [else 999]))))
 
-(: base-probe (→ (⊗ i32 i32 i32 i32 i32)))
+(: base-probe (→ (Values i32 i32 i32 i32 i32)))
 (define (base-probe)
   (let*-values ([(p) (point-put (ebox) 3 4)]
                 [(p old-x) (point-swap-x p 10)]
                 [(p cur-x) (point-x p)]
                 [(p) (point-set-y p 20)]
                 [(eb fx fy) (point-take p)]
-                [() (debox eb)]
+                [(_) (debox eb)]
                 [(b) (inc-box (put (ebox) 41))]
                 [(b v1) (peek b)]
                 [(b v2) (swap b 99)]
@@ -145,8 +146,8 @@ SOURCE
     (debox eb2)
     (values (i32+ (i32+ old-x cur-x) (i32+ fx fy))
             (i32+ v1 (i32+ v2 v3))
-            (i32+ (bool->i32 (values-at 1 (true)))
-               (fin->i32 (values-at 2)))
+            (i32+ (bool->i32 (variant 1 (true)))
+               (fin->i32 (variant 2 (list))))
             (sum-boxed-point (put (ebox) (point 11 21)))
             (sum-via-match-let (put (ebox) (point 19 23))))))
 SOURCE
@@ -162,17 +163,16 @@ SOURCE
 
 (: main-probe (→ i32))
 (define (main-probe)
-  (let-values ([(eb v) (take (ann (put (ebox) (values-at 1 (some 42))) (Option i32)))])
-    (match v
+  (let-values ([(eb v) (take (ann (put (ebox) (variant 1 (some 42))) (Option i32)))])
+    (match+ v
       [(none) (debox eb) 0]
       [(some x) (debox eb) x])))
 SOURCE
   )
 
 (module+ test
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "layers Path C checks"))
 
   (test-case "#lang pre-racket/kernel compiles pure kernel programs and runs via WABT when available"
     (define wat (eval-lang-module kernel-source))
@@ -198,8 +198,7 @@ SOURCE
                    "#lang pre-racket/kernel\n(: f (→ i32))\n(define (f) (begin (values) 1))")
     (reject-kernel "cond in kernel" #rx"cond is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ i32))\n(define (f) (cond [else 1]))")
-    (reject-kernel "void in kernel" #rx"void is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ Void))\n(define (f) (void))")
+    ;; void and void->values are kernel primitives in v0.3
     (reject-kernel "not in kernel" #rx"not is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(: f (→ Boolean))\n(define (f) (not #f))")
     (reject-kernel "and in kernel" #rx"and is not available in pre-racket/kernel"
@@ -209,26 +208,26 @@ SOURCE
     (reject-kernel "define-syntax-rule in kernel" #rx"define-syntax-rule is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(define-syntax-rule (m x) x)\n(: f (→ i32))\n(define (f) 1)")
     (reject-kernel "absurd in kernel" #rx"absurd is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ (⊕ 0 i32) i32))\n(define (f s) (match/values-at s [(0 z) (absurd z)] [(1 x) x]))")
+                   "#lang pre-racket/kernel\n(: f (→ (⊕ 0 i32) i32))\n(define (f s) (match s [(variant 0 z) (absurd z)] [(variant 1 x) x]))")
     (reject-kernel "match/values in kernel" #rx"match/values is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ (⊕ i32 1) i32))\n(define (f s) (match/values s [(x) x] [() 0]))")
+                   "#lang pre-racket/kernel\n(: f (→ (⊕ i32 1) i32))\n(define (f s) (match/values s [(x) x] [(u) 0]))")
     (reject-kernel "define-syntax in kernel" #rx"define-syntax is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(define-syntax m (syntax-rules () [(_) 1]))\n(: f (→ i32))\n(define (f) 1)")
     (reject-kernel "define-type in kernel" #rx"define-type is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(define-type Int i32)\n(: f (→ Int))\n(define (f) 1)")
     (reject-kernel "finite type literal in kernel" #rx"finite type literal 2 is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ 2))\n(define (f) (values-at 0))")
+                   "#lang pre-racket/kernel\n(: f (→ 2))\n(define (f) (variant 0 (list)))")
     (reject-kernel "swap in kernel" #rx"swap is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ (Box i32) (⊗ (Box i32) i32)))\n(define (f b) (swap b 1))")
+                   "#lang pre-racket/kernel\n(: f (→ (Box i32) (Values (Box i32) i32)))\n(define (f b) (swap b 1))")
     (reject-kernel "peek in kernel" #rx"peek is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(: f (→ (Box i32) (⊗ (Box i32) i32)))\n(define (f b) (peek b))")
+                   "#lang pre-racket/kernel\n(: f (→ (Box i32) (Values (Box i32) i32)))\n(define (f b) (peek b))")
     (reject-kernel "struct-put in kernel" #rx"point-put is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point)))\n(define (f) (point-put (ebox) 1 2))")
     (reject-kernel "struct field read in kernel" #rx"point-x is not available in pre-racket/kernel"
-                   "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) (⊗ (Box Point) i32)))\n(define (f p) (point-x p))")
+                   "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: f (→ (Box Point) (Values (Box Point) i32)))\n(define (f p) (point-x p))")
     (reject-kernel "struct field name collision is enforced in kernel for source compatibility" #rx"function name conflicts with a nominal operation"
                    "#lang pre-racket/kernel\n(struct point ([x : i32] [y : i32]) #:type-name Point)\n(: point-x (→ Point i32))\n(define (point-x p) (let-values ([(x y) (point->values p)]) x))")
-    (reject-kernel "match in kernel" #rx"match is not available in pre-racket/kernel"
+    (reject-kernel "match in kernel" #rx"in pre-racket/kernel, match clauses must be"
                    "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f v) (match v [(p x) x]))")
     (reject-kernel "match-let* in kernel" #rx"match-let[*] is not available in pre-racket/kernel"
                    "#lang pre-racket/kernel\n(struct p ([x : i32]))\n(: f (→ p i32))\n(define (f v) (match-let* ([(p x) v]) x))")
@@ -284,4 +283,38 @@ SOURCE
                   (i32+ x y)))))
        #:tier 'kernel))
     (check-true (wasm-module? kernel-wasm))
-    (check-regexp-match #rx"export \"probe\"" (wasm-module->wat kernel-wasm))))
+    (check-regexp-match #rx"export \"probe\"" (wasm-module->wat kernel-wasm)))
+
+  (test-case "#lang pre-racket/kernel accepts i32 bit-manipulation primitives and reserves their names"
+    (define kernel-bits-source
+      #<<SOURCE
+#lang pre-racket/kernel
+
+(: kernel-bits-probe (→ (Values i32 i32 i32 i32 i32)))
+(define (kernel-bits-probe)
+  (values (i32clz 1)
+          (i32ctz -2147483648)
+          (i32popcnt -1)
+          (i32rotl 1 -1)
+          (i32rotr -2147483648 -1)))
+SOURCE
+      )
+    (define wat (eval-lang-module kernel-bits-source))
+    (for ([op (in-list '("i32.clz" "i32.ctz" "i32.popcnt" "i32.rotl" "i32.rotr"))])
+      (check-true (string-contains? wat op) (format "expected ~a in kernel WAT" op)))
+    (when (and wat2wasm wasm-interp)
+      (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
+                    '("kernel-bits-probe() => i32:31, i32:31, i32:32, i32:2147483648, i32:1")))
+    (for ([reserved (in-list '(i32clz i32ctz i32popcnt i32rotl i32rotr))])
+      (check-exn #rx"cannot redefine a primitive"
+                 (λ ()
+                   (eval-lang-module
+                    (format "#lang pre-racket/kernel\n(: ~a (→ i32))\n(define (~a) 0)"
+                            reserved reserved)))
+                 (format "kernel rejects defining reserved primitive ~a" reserved))
+      (check-exn #rx"reserved structure identifier"
+                 (λ ()
+                   (eval-lang-module
+                    (format "#lang pre-racket/kernel\n(struct ~a ([x : i32]))\n(: f (→ i32))\n(define (f) 0)"
+                            reserved)))
+                 (format "kernel rejects struct named ~a" reserved)))))

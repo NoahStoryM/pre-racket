@@ -25,7 +25,7 @@
              #' (struct ascii ([code : i32]) #:type-name ASCII)
              #' (struct owner ([ptr : (Box i32)]) #:type-name Owner)
              #' (struct point ([x : i32] [y : i32]) #:type-name Point)
-             #' (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment))))
+             #' (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment))))
     (define False (list (hash-ref nominals 'False)))
     (define True (list (hash-ref nominals 'True)))
     (define Nil (list (hash-ref nominals 'Nil)))
@@ -79,9 +79,9 @@
          (define-type Bool (⊕ False True))
          (: bool->i32 (→ Bool i32))
          (define (bool->i32 b)
-           (match/values-at b
-             [(0 _f) 0]
-             [(1 _t) 1]))
+           (match b
+             [(variant 0 _f) 0]
+             [(variant 1 _t) 1]))
          (: box-nil-probe (→ i32))
          (define (box-nil-probe)
            (let*-values ([(b1) (nil-put (ebox))]
@@ -89,7 +89,7 @@
                          [(b2) (put eb1 n1)]
                          [(eb2) (nil-take b2)])
              (debox eb2)
-             (bool->i32 (values-at 1 (true))))))))
+             (bool->i32 (variant 1 (true))))))))
     (check-regexp-match #rx"[(]i32[.]const 1[)]" wat)
     (check-regexp-match #rx"[(]drop[)]" wat)
     (check-false (regexp-match? #rx"[$]alloc-|[$]free-|[$]free-head-" wat)))
@@ -101,10 +101,10 @@
             (: bad (→ True))
             (define (bad) (false))))
 
-  (reject "0-field struct Nil is distinct from unit 1"
-          #rx"bad return: expected 0 value[(]s[)], got 1"
+  (reject "0-field struct Nil is distinct from unit (List)"
+          #rx"bad return: expected [(]List[)], got Nil"
           '((struct nil () #:type-name Nil)
-            (: bad (→ 1))
+            (: bad (→ (List)))
             (define (bad) (nil))))
 
   (reject "Bool=(⊕ False True) does not normalize to finite type 2"
@@ -128,7 +128,7 @@
       (compile-datums-wasm
        '((struct ascii ([code : i32]) #:type-name ASCII)
          (struct owner ([ptr : (Box i32)]) #:type-name Owner)
-         (: keep-copy (∀ ([t : Copy]) (→ t (⊗ t t))))
+         (: keep-copy (∀ ([t : Copy]) (→ t (Values t t))))
          (define (keep-copy x) (values x x))
          (: keep-word (∀ (t) (→ t t)))
          (define (keep-word x) x)
@@ -173,7 +173,7 @@
   (reject "Owner(Box i32) cannot be duplicated"
           #rx"linear binding already consumed: o"
           '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
-            (: bad (→ Owner (⊗ Owner Owner)))
+            (: bad (→ Owner (Values Owner Owner)))
             (define (bad o) (values o o))))
 
   (reject "Finite type 2 remains non-Word (not equated with type-slots = 1)"
@@ -222,14 +222,14 @@
      (λ ()
        (compile-datums
         '((struct nil () #:type-name Nil)
-          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
           (: mk-nil (∀ (a) (→ (Listof a))))
           (define (mk-nil)
-            (put (ebox) (values-at 0 (nil))))
+            (put (ebox) (variant 0 (nil))))
           (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
           (define (mk-cons x xs)
-            (put (ebox) (values-at 1 (cons x xs)))))))))
+            (put (ebox) (variant 1 (lcons x xs)))))))))
 
   ;; --- Sol review regressions for Issue #22 Stage 1 ---
 
@@ -260,7 +260,7 @@
           (: unwrap-dw (∀ (a) (→ (DoubleWrap a) a)))
           (define (unwrap-dw d)
             (wrap->values (wrap->values (double-wrap->values d))))
-          (: copy-dcw (∀ ([a : Copy]) (→ (Box (DoubleCWrap a)) (⊗ (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
+          (: copy-dcw (∀ ([a : Copy]) (→ (Box (DoubleCWrap a)) (Values (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
           (define (copy-dcw b) (double-cwrap-v b))
           (: probe (→ i32))
           (define (probe)
@@ -273,13 +273,20 @@
             (struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
             (struct (a) bad-wrap ([v : (CWrap (Wrap a))]) #:type-name BadWrap)))
 
-  (reject "Direct tensor field in struct is rejected"
-          #rx"struct field must be a single-value type, got [(]⊗ i32 i32[)]"
-          '((struct bundle ([components : (⊗ i32 i32)]) #:type-name Bundle)))
+  (reject "Values channel field in struct is rejected"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((struct bundle ([components : (Values i32 i32)]) #:type-name Bundle)))
 
-  (reject "Direct unit 1 field in struct is rejected"
-          #rx"struct field must be a single-value type, got 1"
-          '((struct marker ([u : 1]) #:type-name Marker)))
+  (test-case "First-class Vector (⊗) and unit 1 fields are valid single-value struct fields"
+    (check-not-exn
+     (λ ()
+       (compile-datums
+        '((struct bundle ([components : (⊗ i32 i32)] [u : 1]) #:type-name Bundle)
+          (: probe (→ i32))
+          (define (probe)
+            (let*-values ([(p _u) (bundle->values (bundle (list 19 23) (tag 0)))]
+                          [(a b) (list->values p)])
+              (i32+ a b))))))))
 
   (test-case "Unboxed sum fields containing 1 and ⊗ arms remain valid single-value struct fields"
     (check-not-exn
@@ -288,9 +295,9 @@
         '((struct holder ([s : (⊕ 1 (⊗ i32 i32))]) #:type-name Holder)
           (: probe (→ i32))
           (define (probe)
-            (match/values-at (holder->values (holder (values-at 1 19 23)))
-              [(0) 0]
-              [(1 a b) (i32+ a b)])))))))
+            (match (holder->values (holder (variant 1 (list 19 23))))
+              [(variant 0 _) 0]
+              [(variant 1 p) (let-values ([(a b) (list->values p)]) (i32+ a b))])))))))
 
   (reject "Struct field validates Box inhabitedness even inside an unused alias argument"
           #rx"Box and EBox cannot contain uninhabited type 0"
@@ -323,13 +330,13 @@
        (compile-datums
         '((struct nil () #:type-name Nil)
           (struct point ([x : i32] [y : i32]) #:type-name Point)
-          (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+          (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
           (struct owner ([ptr : (Box i32)]) #:type-name Owner)
           (define-syntax match-seg
             (syntax-rules ()
               [(_ seg-expr out-x body)
-               (match/values-at seg-expr
-                 [(0 (segment (nil) (point out-x y) (point z w)))
+               (match seg-expr
+                 [(segment (nil) (point out-x y) (point z w))
                   (i32+ body (i32+ y (i32+ z w)))])]))
           (: sum-seg (→ Segment i32))
           (define (sum-seg s)
@@ -337,68 +344,68 @@
               (i32+ y (match-seg s x x))))
           (: unwrap-owner-sum (→ (⊕ Owner Nil) i32))
           (define (unwrap-owner-sum u)
-            (match/values-at u
-              [(0 (owner b))
+            (match u
+              [(variant 0 (owner b))
                (let*-values ([(eb v) (take b)])
                  (debox eb)
                  v)]
-              [(1 (nil)) 0])))))))
+              [(variant 1 (nil)) 0])))))))
 
   (reject "Nested struct pattern rejects unknown constructor"
-          #rx"match/values-at pattern bogus is not a declared struct constructor"
+          #rx"match pattern bogus does not match struct type Point"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (→ Point i32))
-            (define (bad p) (match/values-at p [(0 (bogus x y)) (i32+ x y)]))))
+            (define (bad p) (match p [(bogus x y) (i32+ x y)]))))
 
 (reject "Nested struct pattern rejects mismatched struct constructor"
-          #rx"match/values-at pattern true: expected True, got False"
+          #rx"match pattern true does not match struct type False"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
             (: bad (→ Bool i32))
             (define (bad b)
-              (match/values-at b
-                [(0 (true)) 0]
-                [(1 (true)) 1]))))
+              (match b
+                [(variant 0 (true)) 0]
+                [(variant 1 (true)) 1]))))
 
   (reject "Nested struct pattern rejects non-struct scrutinee type"
-          #rx"match/values-at pattern point: expected Point, got i32"
+          #rx"expected integer literal, _, or variable in i32 match"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (→ i32 i32))
-            (define (bad n) (match/values-at n [(0 (point x y)) (i32+ x y)]))))
+            (define (bad n) (match n [(point x y) (i32+ x y)]))))
 
   (reject "Nested struct pattern checks field arity"
           #rx"struct pattern point requires 2 field[(]s[)], got 1"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (→ Point i32))
-            (define (bad p) (match/values-at p [(0 (point x)) x]))))
+            (define (bad p) (match p [(point x) x]))))
 
   (reject "Nested struct pattern rejects duplicate leaf binders across sub-patterns"
           #rx"duplicate binding: x"
           '((struct nil () #:type-name Nil)
             (struct point ([x : i32] [y : i32]) #:type-name Point)
-            (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+            (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
             (: bad (→ Segment i32))
             (define (bad s)
-              (match/values-at s [(0 (segment (nil) (point x y) (point x z))) x]))))
+              (match s [(segment (nil) (point x y) (point x z)) x]))))
 
   (reject "Nested struct pattern rejects non-identifier leaf"
-          #rx"expected a pattern identifier or [(]ctor pattern ...[)]"
+          #rx"expected a pattern identifier|list pattern requires"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: bad (→ Point i32))
-            (define (bad p) (match/values-at p [(0 (point 1 y)) y]))))
+            (define (bad p) (match p [(point "bad" y) y]))))
 
   (reject "Nested struct pattern enforces linear consumption of leaf binders"
           #rx"unused linear binding: b"
           '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
             (: bad (→ Owner i32))
-            (define (bad o) (match/values-at o [(0 (owner b)) 0]))))
+            (define (bad o) (match o [(owner b) 0]))))
 
   (reject "Nested struct pattern forbids duplicating a linear leaf binder"
           #rx"linear binding already consumed: b"
           '((struct owner ([ptr : (Box i32)]) #:type-name Owner)
-            (: bad (→ Owner (⊗ (Box i32) (Box i32))))
-            (define (bad o) (match/values-at o [(0 (owner b)) (values b b)]))))
+            (: bad (→ Owner (Values (Box i32) (Box i32))))
+            (define (bad o) (match o [(owner b) (values b b)]))))
   (test-case "Struct patterns contribute type constraints via unification regardless of arm order"
     (check-not-exn
      (λ ()
@@ -407,48 +414,48 @@
           (struct (a) mark ([serial : i32]) #:type-name Mark)
           (struct (a) wrap ([val : a]) #:type-name Wrap)
           (: select (∀ (a) (→ (Mark a) (⊕ (Mark a) a))))
-          (define (select m) (values-at 0 m))
+          (define (select m) (variant 0 m))
           (: order-0-1 (→ i32))
           (define (order-0-1)
-            (match/values-at (select (mark 42))
-              [(0 m) (mark->values (ann m (Mark Cell)))]
-              [(1 (cell n)) n]))
+            (match (select (mark 42))
+              [(variant 0 m) (mark->values (ann m (Mark Cell)))]
+              [(variant 1 (cell n)) n]))
           (: order-1-0 (→ i32))
           (define (order-1-0)
-            (match/values-at (select (mark 42))
-              [(1 (cell n)) n]
-              [(0 m) (mark->values (ann m (Mark Cell)))]))
+            (match (select (mark 42))
+              [(variant 1 (cell n)) n]
+              [(variant 0 m) (mark->values (ann m (Mark Cell)))]))
           (: inferred-from-pattern (→ i32))
           (define (inferred-from-pattern)
-            (match/values-at (select (mark 42))
-              [(1 (cell n)) n]
-              [(0 m) (mark->values m)]))
+            (match (select (mark 42))
+              [(variant 1 (cell n)) n]
+              [(variant 0 m) (mark->values m)]))
           (: nested-poly-pattern (→ i32))
           (define (nested-poly-pattern)
-            (match/values-at (select (mark 7))
-              [(1 (wrap (cell n))) n]
-              [(0 m) (mark->values m)])))))))
+            (match (select (mark 7))
+              [(variant 1 (wrap (cell n))) n]
+              [(variant 0 m) (mark->values m)])))))))
 
   (reject "Struct pattern still rejects rigid type parameter"
-          #rx"match/values-at pattern cell: expected Cell, got a"
+          #rx"cannot destructure type a in match"
           '((struct cell ([n : i32]) #:type-name Cell)
             (: bad (∀ (a) (→ a i32)))
-            (define (bad x) (match/values-at x [(0 (cell n)) n]))))
+            (define (bad x) (match x [(cell n) n]))))
 
   (reject "Polymorphic struct pattern checks constructor kind bounds on inferred arguments"
-          #rx"cwrap: type parameter requires a Copy type, got [(]Box i32[)]"
+          #rx"cwrap(->values)?: type parameter requires a Copy type, got [(]Box i32[)]"
           '((struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
             (struct (a) mark ([serial : i32]) #:type-name Mark)
             (: select (∀ (a) (→ (Mark a) (⊕ (Mark a) a))))
-            (define (select m) (values-at 0 m))
+            (define (select m) (variant 0 m))
             (: bad (→ i32))
             (define (bad)
-              (match/values-at (select (mark 1))
-                [(1 (cwrap b))
+              (match (select (mark 1))
+                [(variant 1 (cwrap b))
                  (let*-values ([(eb n) (take b)])
                    (debox eb)
                    n)]
-                [(0 m) (mark->values m)]))))
+                [(variant 0 m) (mark->values m)]))))
 
   ;; --- Sequential match/values desugaring to match/values-at ---
 
@@ -461,19 +468,18 @@
           (define-type Bool (⊕ False True))
           (struct nil () #:type-name Nil)
           (struct point ([x : i32] [y : i32]) #:type-name Point)
-          (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
-          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+          (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
           (: zero-elim (→ (⊕ 0 i32) i32))
           (define (zero-elim s)
-            (match/values s
-              [(z) (match/values z)]
-              [(n) n]))
+            (match+ s
+              [n n]))
           (: bool->i32 (→ Bool i32))
           (define (bool->i32 b)
-            (match/values b
-              [((false)) 0]
-              [((true)) 1]))
+            (match+ b
+              [(false) 0]
+              [(true) 1]))
           (: seg-sum (→ Segment i32))
           (define (seg-sum seg)
             (match/values seg
@@ -482,32 +488,32 @@
           (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
           (define (rev-onto xs acc)
             (let-values ([(eb node) (take xs)])
-              (match/values node
-                [((nil)) (debox eb) acc]
-                [((cons h t))
-                 (rev-onto t (put eb (values-at 1 (cons h acc))))]))))))))
+              (match+ node
+                [(nil) (debox eb) acc]
+                [(lcons h t)
+                 (rev-onto t (put eb (variant 1 (lcons h acc))))]))))))))
 
   (reject "match/values rejects explicit integer tags in arm patterns"
-          #rx"expected a pattern identifier or [(]ctor pattern ...[)]"
+          #rx"expected a pattern identifier|list pattern requires"
           '((: bad (→ (⊕ i32 1) i32))
             (define (bad s)
-              (match/values s
+              (match s
                 [(0 x) x]
                 [(1) 0]))))
 
   (reject "match/values-at still rejects untagged arms"
-          #rx"match/values-at tag must be a non-negative integer literal"
+          #rx"expected a pattern identifier"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
             (: bad (→ Bool i32))
             (define (bad b)
-              (match/values-at b
+              (match b
                 [((false)) 0]
                 [((true)) 1]))))
 
   (reject "match/values rejects non-exhaustive arms"
-          #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
+          #rx"expected variant or tag pattern"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -526,7 +532,7 @@
                 [((seg2 (point x y) (point x z))) x]))))
 
   (reject "match/values requires at least one body expression per branch"
-          #rx"match/values branch requires at least one body expression"
+          #rx"bad syntax"
           '((: bad (→ i32 i32))
             (define (bad n)
               (match/values n [(x)]))))
@@ -542,14 +548,13 @@
        (define-type Bool (⊕ False True))
        (struct point ([x : i32] [y : i32]) #:type-name Point)
        (struct nil () #:type-name Nil)
-       (struct (a) cons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
+       (struct (a) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
        (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
        (: from-zero (→ (⊕ 0 i32) i32))
        (define (from-zero s)
-         (match/values-at s
-           [(0 z) (match z)]
-           [(1 n) n]))
+         (match s
+           [(variant 1 n) n]))
 
        (: inc-scalar (→ i32 i32))
        (define (inc-scalar n)
@@ -562,30 +567,30 @@
 
        (: make-bool (→ i32 Bool))
        (define (make-bool n)
-         (if (i32!= n 0) (values-at 1 (true)) (values-at 0 (false))))
+         (if (i32!= n 0) (variant 1 (true)) (variant 0 (false))))
 
        (: bool->i32 (→ i32 i32))
        (define (bool->i32 n)
-         (match (make-bool n)
+         (match+ (make-bool n)
            [(false) 0]
            [(true) 1]))
 
        (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
        (define (rev-onto xs acc)
          (let*-values ([(eb node) (take xs)])
-           (match node
+           (match+ node
              [(nil) (debox eb) acc]
-             [(cons h t)
-              (rev-onto t (put eb (values-at 1 (cons h acc))))]))))))))
+             [(lcons h t)
+              (rev-onto t (put eb (variant 1 (lcons h acc))))]))))))))
 
 (reject "match rejects multi-value scrutinees"
-          #rx"match/values-at tag 0 requires 2 field binding[(]s[)], got 1"
+          #rx"match requires a single-value scrutinee, got 2 value[(]s[)]"
           '((: bad (→ i32))
             (define (bad)
               (match (values 1 2) [x x]))))
 
   (reject "match rejects empty () pattern"
-          #rx"expected a pattern identifier or [(]ctor pattern ...[)]"
+          #rx"expected a pattern identifier|list pattern requires"
           '((: bad (→ 2 i32))
             (define (bad b)
               (match b [() 0] [() 1]))))
@@ -600,7 +605,7 @@
                 [(seg2 (point x y) (point x z)) x]))))
 
   (reject "match requires at least one body expression per branch"
-          #rx"bad syntax"
+          #rx"match branch requires at least one body expression"
           '((: bad (→ i32 i32))
             (define (bad n)
               (match n [x]))))
@@ -613,13 +618,13 @@
        (compile-datums
         '((struct nil () #:type-name Nil)
           (struct point ([x : i32] [y : i32]) #:type-name Point)
-          (struct segment ([tag : Nil] [start : Point] [end : Point]) #:type-name Segment)
+          (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
           (struct owner ([ptr : (Box i32)]) #:type-name Owner)
 
           (: empty-clauses (→ i32))
           (define (empty-clauses)
             (match-let* ()
-              (values)
+              (void)
               42))
 
           (: nested-and-sequential (→ Segment Owner i32))
@@ -627,7 +632,7 @@
             (match-let* ([(segment (nil) (point x y) end) seg]
                          [(point ex ey) end]
                          [(owner b) own])
-              (values)
+              (void)
               (let*-values ([(eb v) (take b)])
                 (debox eb)
                 (i32+ (i32+ x y) (i32+ (i32+ ex ey) v))))))))))
@@ -640,12 +645,12 @@
           (: box-point-sum (→ (Box Point) i32))
           (define (box-point-sum p)
             (match-let*-values ([(eb (point x y)) (take p)]
-                                [() (debox eb)]
+                                [(_) (debox eb)]
                                 [(sum diff) (values (i32+ x y) (i32- y x))])
               (i32+ sum diff))))))))
 
   (reject "match-let* rejects refutable multi-arm ⊕ as non-exhaustive"
-          #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
+          #rx"expected variant or tag pattern for sum type"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -654,7 +659,7 @@
               (match-let* ([(false) b]) 0))))
 
   (reject "match-let*-values rejects refutable multi-arm ⊕ as non-exhaustive"
-          #rx"non-exhaustive match/values: 2-arm sum [(]⊕ False True[)] requires 2 branch[(]es[)], got 1"
+          #rx"expected variant or tag pattern for sum type"
           '((struct false () #:type-name False)
             (struct true () #:type-name True)
             (define-type Bool (⊕ False True))
@@ -663,7 +668,7 @@
               (match-let*-values ([((false)) b]) 0))))
 
   (reject "match-let* rejects wrong struct constructor"
-          #rx"match/values-at pattern other: expected Other, got Point"
+          #rx"match pattern other does not match struct type Point"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (struct other ([a : i32] [b : i32]) #:type-name Other)
             (: bad (→ Point i32))
@@ -709,10 +714,10 @@
 
   (test-case "uninhabited-type? identifies 0, zero-factor products, and all-0 sums"
     (check-true (uninhabited-type? '0))
-    (check-true (uninhabited-type? '(⊗ 0 i32)))
+    (check-true (uninhabited-type? '(List 0 i32)))
     (check-true (uninhabited-type? '(⊕ 0 0)))
-    (check-true (uninhabited-type? '(⊕ 0 (⊗ 0 i32))))
-    (check-false (uninhabited-type? '1))
+    (check-true (uninhabited-type? '(⊕ 0 (List 0 i32))))
+    (check-false (uninhabited-type? '(List)))
     (check-false (uninhabited-type? 2))
     (check-false (uninhabited-type? 'i32))
     (check-false (uninhabited-type? '(⊕ 0 i32)))
@@ -725,15 +730,15 @@
        '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
          (: eval-at (→ Sparse i32))
          (define (eval-at s)
-           (match/values-at s
-             [(2 n) n]
-             [(5 b)
+           (match s
+             [(variant 2 n) n]
+             [(variant 5 b)
               (match-let*-values ([(eb v) (take b)])
                 (debox eb)
                 v)]))
          (: eval-match (→ Sparse i32))
          (define (eval-match s)
-           (match s
+           (match+ s
              [n n]
              [b
               (match-let*-values ([(eb v) (take b)])
@@ -748,45 +753,44 @@
        '((define-type (Result ok err) (⊕ err ok))
          (: unwrap-at (→ (Result i32 0) i32))
          (define (unwrap-at r)
-           (match/values-at r [(1 v) v]))
+           (match r [(variant 1 v) v]))
          (: unwrap-match (→ (Result i32 0) i32))
          (define (unwrap-match r)
-           (match r [v v]))
+           (match+ r [v v]))
          (: unwrap-match-let (→ (Result i32 0) i32))
          (define (unwrap-match-let r)
-           (match-let* ([v r]) (i32+ v 1)))
+           (match-let* ([(variant 1 v) r]) (i32+ v 1)))
          (: unwrap-generic-2arm (→ (Result i32 0) i32))
          (define (unwrap-generic-2arm r)
-           (match r
-             [e (absurd e)]
+           (match+ r
              [v v]))
          (: omit-zero-factor-at (→ (⊕ (⊗ 0 i32) i32) i32))
          (define (omit-zero-factor-at s)
-           (match/values-at s [(1 n) n]))
+           (match s [(variant 1 n) n]))
          (: omit-zero-factor-match (→ (⊕ (⊗ 0 i32) i32) i32))
          (define (omit-zero-factor-match s)
-           (match s [n n]))
+           (match+ s [n n]))
          (: all-dead-at (→ (⊕ 0 0) (Box i32) i32))
          (define (all-dead-at s b)
-           (match/values-at s))
+           (match s))
          (: all-dead-match (→ (⊕ 0 0) (Box i32) i32))
          (define (all-dead-match s b)
            (match s)))))
     (check-regexp-match #rx"unreachable" wat))
 
   (reject "Omitting an inhabited arm in match/values-at still fails non-exhaustive check"
-          #rx"non-exhaustive match/values-at; missing tag[(]s[)]: 5"
+          #rx"non-exhaustive match; missing tag 5"
           '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
             (: bad (→ Sparse i32))
             (define (bad s)
-              (match/values-at s [(2 n) n]))))
+              (match s [(variant 2 n) n]))))
 
-  (reject "Wrong arm count in match/values on sparse sum (neither K nor N) is rejected clearly"
-          #rx"match/values on 6-arm sum [(]⊕ 0 0 i32 0 0 [(]Box i32[)][)] requires 2 inhabited branch[(]es[)] [(]or all 6[)], got 3"
+  (reject "Wrong arm count in match+ on sparse sum is rejected clearly"
+          #rx"match[+] on [(]⊕ 0 0 i32 0 0 [(]Box i32[)][)] requires 2 active branch[(]es[)], got 3"
           '((define-type Sparse (⊕ 0 0 i32 0 0 (Box i32)))
             (: bad (→ Sparse i32))
             (define (bad s)
-              (match s
+              (match+ s
                 [a 0]
                 [b 1]
                 [c 2]))))
@@ -802,10 +806,11 @@
     (define Nil (list (hash-ref nominals 'Nil)))
     (define PairNil (list (hash-ref nominals 'PairNil)))
     (define Point (list (hash-ref nominals 'Point)))
-    (check-true (zero-slot-object? '1))
+    (check-true (zero-slot-object? '(List)))
+    (check-true (zero-slot-object? void-type))
     (check-true (zero-slot-object? Nil))
     (check-true (zero-slot-object? PairNil))
-    (check-true (zero-slot-object? `(⊗ ,Nil ,Nil)))
+    (check-true (zero-slot-object? `(List ,Nil ,Nil)))
     (check-false (zero-slot-object? 'i32))
     (check-false (zero-slot-object? 2))
     (check-false (zero-slot-object? Point))
@@ -822,17 +827,17 @@
          (define (id x) x)
          (: zst-poly-probe (→ i32))
          (define (zst-poly-probe)
-           (let*-values ([(b1) (id (put (ann (ebox) (EBox 1))))]
-                         [(eb1) (id (take b1))]
-                         [() (debox eb1)]
+           (let*-values ([(b1) (id (put (ann (ebox) (EBox (List))) (list)))]
+                         [(eb1 _u) (take b1)]
+                         [(_) (debox (id eb1))]
                          [(bn) (id (put (ebox) (nil)))]
                          [(ebn _n) (take bn)]
-                         [() (debox ebn)]
+                         [(_) (debox ebn)]
                          [(bp) (id (pair-nil-put (ebox) (nil) (nil)))]
                          [(bp _a) (pair-nil-a bp)]
                          [(bp) (pair-nil-set-b bp (nil))]
                          [(ebp _a2 _b2) (pair-nil-take bp)]
-                         [() (debox ebp)]
+                         [(_) (debox ebp)]
                          [(bu) (id (put (ebox) (unit)))])
              (let-values ([(ebu uv) (take bu)])
                (match uv
@@ -860,7 +865,7 @@
        '((struct flag ([active : Boolean] [code : i32]) #:type-name Flag)
          (: keep-word (∀ (t) (→ t t)))
          (define (keep-word x) x)
-         (: dup-copy (∀ ([t : Copy]) (→ t (⊗ t t))))
+         (: dup-copy (∀ ([t : Copy]) (→ t (Values t t))))
          (define (dup-copy x) (values x x))
          (: bool-id (→ Boolean Boolean))
          (define (bool-id b)
@@ -871,7 +876,7 @@
            (let*-values ([(bb) (put (ebox) (bool-id #t))]
                          [(bb p) (peek bb)]
                          [(eb v) (take bb)]
-                         [() (debox eb)]
+                         [(_) (debox eb)]
                          [(f) (flag p 40)]
                          [(act c) (flag->values f)])
              (cond
@@ -971,17 +976,19 @@
   ;; --- Typed Racket–aligned arrows (→ / ->), built-in type aliases, and not/and/or ---
 
   (test-case "Typed Racket–aligned aliases normalize to canonical internal types and interoperate seamlessly"
-    (check-equal? (normalize-stack-type #'Void) '1)
+    (check-equal? (normalize-stack-type #'Void) void-type)
     (check-equal? (normalize-stack-type #'Nothing) '0)
-    (check-equal? (normalize-stack-type #'(Values)) '1)
-    (check-equal? (normalize-stack-type #'(Values i32)) 'i32)
-    (check-equal? (normalize-stack-type #'(Values i32 Boolean)) '(⊗ i32 Boolean))
+    (check-equal? (normalize-stack-type #'1) 1)
+    (check-equal? (normalize-signature #'(→ (Values))) '(→ () (Values)))
+    (check-equal? (normalize-signature #'(→ (Values i32))) '(→ () i32))
+    (check-equal? (normalize-signature #'(→ (Values i32 Boolean))) '(→ () (Values i32 Boolean)))
+    (check-equal? (normalize-stack-type #'(⊗ i32 Boolean)) '(List i32 Boolean))
     (check-equal? (normalize-stack-type #'(U)) '0)
     (check-equal? (normalize-stack-type #'(⊎)) '0)
-    (check-equal? (normalize-stack-type #'(U i32)) 'i32)
-    (check-equal? (normalize-stack-type #'(⊎ i32)) 'i32)
-    (check-equal? (normalize-stack-type #'(U 1 1)) 2)
-    (check-equal? (normalize-stack-type #'(⊎ 1 1)) 2)
+    (check-equal? (normalize-stack-type #'(U i32)) '(⊕ i32))
+    (check-equal? (normalize-stack-type #'(⊎ i32)) '(⊕ i32))
+    (check-equal? (normalize-stack-type #'(U (List) (List))) 2)
+    (check-equal? (normalize-stack-type #'(⊎ (List) (List))) 2)
     (check-equal? (normalize-stack-type #'(U i32 i32)) '(⊕ i32 i32))
     (check-equal? (normalize-stack-type #'(⊎ i32 Boolean)) '(⊕ i32 Boolean))
     (check-equal? (normalize-stack-type #'(U (U i32 1) i32)) '(⊕ (⊕ i32 1) i32))
@@ -990,11 +997,11 @@
     (check-equal? (normalize-scheme #'(All (t) (-> t (Boxof t))))
                   (normalize-scheme #'(∀ (t) (→ t (Box t)))))
     (check-equal? (normalize-signature #'(-> (Empty-Boxof Void) Void))
-                  (normalize-signature #'(→ (EBox 1) 1)))
+                  (normalize-signature #'(→ (EBox Void) Void)))
     (check-equal? (normalize-signature #'(-> (U Nothing i32) (Values i32 i32)))
-                  (normalize-signature #'(→ (⊕ 0 i32) (⊗ i32 i32))))
+                  (normalize-signature #'(→ (⊕ 0 i32) (Values i32 i32))))
     (check-equal? (normalize-signature #'(-> (⊎ Nothing i32) (Values i32 i32)))
-                  (normalize-signature #'(→ (⊕ 0 i32) (⊗ i32 i32))))
+                  (normalize-signature #'(→ (⊕ 0 i32) (Values i32 i32))))
 
     (define wat
       (compile-datums
@@ -1009,12 +1016,12 @@
              v))
          (: unwrap-live (-> (U Nothing i32) i32))
          (define (unwrap-live s)
-           (match s [n n]))
+           (match+ s [n n]))
          (: tr-probe (-> (Values i32 i32)))
          (define (tr-probe)
            (let ([b (mk-box 42)])
              (values (unwrap b)
-                     (unwrap-live (values-at 1 7))))))))
+                     (unwrap-live (variant 1 7))))))))
     (check-regexp-match #rx"export \"tr-probe\"" wat))
 
   (reject "Linear arrow ⊸ is reserved and rejected in v0.1 top-level signatures"
