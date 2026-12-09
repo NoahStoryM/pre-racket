@@ -283,4 +283,38 @@ SOURCE
                   (i32+ x y)))))
        #:tier 'kernel))
     (check-true (wasm-module? kernel-wasm))
-    (check-regexp-match #rx"export \"probe\"" (wasm-module->wat kernel-wasm))))
+    (check-regexp-match #rx"export \"probe\"" (wasm-module->wat kernel-wasm)))
+
+  (test-case "#lang pre-racket/kernel accepts i32 bit-manipulation primitives and reserves their names"
+    (define kernel-bits-source
+      #<<SOURCE
+#lang pre-racket/kernel
+
+(: kernel-bits-probe (→ (Values i32 i32 i32 i32 i32)))
+(define (kernel-bits-probe)
+  (values (i32clz 1)
+          (i32ctz -2147483648)
+          (i32popcnt -1)
+          (i32rotl 1 -1)
+          (i32rotr -2147483648 -1)))
+SOURCE
+      )
+    (define wat (eval-lang-module kernel-bits-source))
+    (for ([op (in-list '("i32.clz" "i32.ctz" "i32.popcnt" "i32.rotl" "i32.rotr"))])
+      (check-true (string-contains? wat op) (format "expected ~a in kernel WAT" op)))
+    (when (and wat2wasm wasm-interp)
+      (check-equal? (compile-and-run wat2wasm wasm-validate wasm-interp wat)
+                    '("kernel-bits-probe() => i32:31, i32:31, i32:32, i32:2147483648, i32:1")))
+    (for ([reserved (in-list '(i32clz i32ctz i32popcnt i32rotl i32rotr))])
+      (check-exn #rx"cannot redefine a primitive"
+                 (λ ()
+                   (eval-lang-module
+                    (format "#lang pre-racket/kernel\n(: ~a (→ i32))\n(define (~a) 0)"
+                            reserved reserved)))
+                 (format "kernel rejects defining reserved primitive ~a" reserved))
+      (check-exn #rx"reserved structure identifier"
+                 (λ ()
+                   (eval-lang-module
+                    (format "#lang pre-racket/kernel\n(struct ~a ([x : i32]))\n(: f (→ i32))\n(define (f) 0)"
+                            reserved)))
+                 (format "kernel rejects struct named ~a" reserved)))))
