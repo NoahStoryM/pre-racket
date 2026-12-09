@@ -27,7 +27,7 @@
 (: replace-inner (→ (Box (Box i32)) (Box i32) (Box (Box i32))))
 (define (replace-inner outer new-inner)
   (define old-inner (swap! outer new-inner))
-  (define _v (take! old-inner))
+  (take! old-inner)
   (debox! old-inner)
   outer)
 

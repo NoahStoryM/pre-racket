@@ -112,7 +112,7 @@
       (put (ebox) 44)))
   (define r0 (view (bv) (box-ref (vector-ref bv 0))))
   (define oldb (vector-swap! bv 0 (put (ebox) 55)))
-  (define _ov (take! oldb))
+  (take! oldb)
   (debox! oldb)
   (define newb (vector-pop! bv 1))
   (define nv (take! newb))
