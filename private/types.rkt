@@ -238,7 +238,7 @@
                    → -> ⊸ ∀ All Type Word Copy Nat Prov Root void void->values not ebox debox put take swap peek box-ref
                    empty-vector drop-empty-vector vector-push vector-pop vector-swap vector-ref
                    vector-split-at vector-append
-                   i32+ i32- i32* i32and i32or i32xor i32shl i32= i32!=
+                   i32+ i32- i32* i32and i32or i32xor i32shl i32rotl i32rotr i32clz i32ctz i32popcnt i32= i32!=
                    s32shr s32< s32<= s32> s32>=
                    u32shr u32< u32<= u32> u32>=))))
 

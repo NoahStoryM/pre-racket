@@ -691,4 +691,19 @@ SOURCE
                        (u32shr -1 1)
                        (i32shl 1 33))))))
        (check-exports (compile-and-run (compile-datums bool-prims-program))
-                      '("bool-prims-probe() => i32:0, i32:1, i32:1, i32:4294967295, i32:2147483647, i32:2")))))
+                      '("bool-prims-probe() => i32:0, i32:1, i32:1, i32:4294967295, i32:2147483647, i32:2")))
+
+     (test-case "Trap-free i32 bit-count and rotation primitives emit Wasm MVP ops and run"
+       (define bit-ops-program
+         '((: bit-ops-probe (→ (Values i32 i32 i32 i32 i32)))
+           (define (bit-ops-probe)
+             (values (i32clz 0)
+                     (i32ctz 8)
+                     (i32popcnt 1431655765)
+                     (i32rotl -2147483648 1)
+                     (i32rotr 1 1)))))
+       (define wat (compile-datums bit-ops-program))
+       (for ([op (in-list '("i32.clz" "i32.ctz" "i32.popcnt" "i32.rotl" "i32.rotr"))])
+         (check-true (string-contains? wat op) (format "expected ~a in WAT" op)))
+       (check-exports (compile-and-run wat)
+                      '("bit-ops-probe() => i32:32, i32:3, i32:16, i32:1, i32:2147483648")))))
