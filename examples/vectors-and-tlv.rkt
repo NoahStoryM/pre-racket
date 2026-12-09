@@ -84,10 +84,9 @@
 (: vector-tlv-demo (→ (Values i32 i32 i32 i32 i32 i32)))
 (define (vector-tlv-demo)
   ;; 1. Build, view-sum, update in place, and drain a 4-element i32 vector.
-  (define v
-    (ann (for/vector #:length 4 ([i (in-range 4)])
-           (i32* (i32+ i 1) 10))
-         (Full-Vec i32 4)))
+  (define v : (Full-Vec i32 4)
+    (for/vector #:length 4 ([i (in-range 4)])
+      (i32* (i32+ i 1) 10)))
   (define s1 (view (v) (sum-vec v 4)))
   (vector-set! v 1 110)
   (define s2 (view (v) (sum-vec v 4)))

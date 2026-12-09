@@ -284,7 +284,7 @@ as hygienic `syntax-rules` prelude macros.
   `base`/`main`; `define` and `define-values` in `kernel`): any sequential expression
   body (`define`, `let`/`let*`/`let*-values`, `match`/`match+`/`match*`/`match/values`
   arms, `view`, `cond` clauses, `begin`) supports `let*`-style local definitions
-  `(define id rhs)`, `(define id : T rhs)` / `(: id T) (define id rhs)` (`base`/`main`, desugaring to `(define id (ann rhs T))`), `(define-values formals rhs)` (including `. rest`), and
+  `(define id rhs)`, `(define id : T rhs)` / `(: id T) (define id rhs)` (`base`/`main`, desugaring to `(define id (ann rhs T))`), `(define-values formals [: T] rhs)` (including `. rest`; `: T` in `base`/`main` desugars to `(ann rhs T)`), and
   `(match-define pat rhs)` (exhaustive over `rhs`'s type). Each `rhs` evaluates in the
   prior scope, duplicate definition names within the same body block are statically
   rejected, bodies cannot end with a definition, and local function definitions
@@ -306,8 +306,8 @@ as hygienic `syntax-rules` prelude macros.
   - **10 `!` container primitives** (`base`/`main` only; first argument must be a local lexical variable identifier acquired before evaluating remaining arguments):
     - Box: `(put! eb val)` (`EBox A → Box A`, returns `Void`), `(take! b)` (`Box A → EBox A`, returns `A`), `(swap! b val)` (`Box A → Box A`, returns old `A`), `(box-set! b val)` (`Copy`-element specialization of `swap!`, returns `Void` with zero dead loads), `(debox! eb)` (consumes `EBox A`, returns `Void`).
     - Vector / Slice: `(vector-push! vec idx val)` (`Slice p A f (+ e 1) → Slice p A (+ f 1) e`, returns `Void`), `(vector-pop! vec len)` (`Slice p A (+ f 1) e → Slice p A f (+ e 1)`, returns `A`), `(vector-swap! vec idx val)` (`Slice p A f e → Slice p A f e`, returns old `A`), `(vector-set! vec idx val)` (`Copy`-element specialization of `vector-swap!`, returns `Void` with zero dead loads), `(drop-empty-vector! vec)` (consumes empty `Root` vector, returns `Void`).
-- `(let* ([id [: T] rhs] ...) body ...+)` is single-value sequential sugar with an
-  implicit `begin` body (allowing mixed annotated `[id : T rhs]` and unannotated `[id rhs]` bindings).
+- `(let* ([id [: T] rhs] ...) body ...+)` and `(let*-values ([formals [: T] rhs] ...) body ...+)` are sequential binding sugar with an
+  implicit `begin` body (allowing mixed annotated `[... : T rhs]` and unannotated `[... rhs]` clauses).
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
   over `Boolean` tests with an implicit `begin` per clause and a mandatory final
   `else` clause.
@@ -320,7 +320,7 @@ as hygienic `syntax-rules` prelude macros.
   (and `(match (box-ref expr) ...)` on `View (Box (⊕ ...))`) automatically lower in
   `private/lower.rkt` to fused tag-first `br_table` dispatch that loads only the tag at
   offset `0` and the active arm's payload slots before the arm body runs. Users who prefer
-  shorthand can define a 2-line hygienic `define-syntax-rule` macro expanding to `let-values` +
+  shorthand can define a 2-line hygienic `define-syntax-rule` expanding to `let-values` +
   `take` + `match` and receive the exact same fused lowering.
 - `(match-let* ([pat rhs] ...) body ...+)` and `(match-let*-values ([(pat ...) rhs] ...) body ...+)`
   sequentially bind irrefutable patterns via `match` / `match/values` with an implicit
@@ -589,7 +589,7 @@ Out-of-space allocation traps.
 Recursive algebraic data types are built by combining 0+ field nominal `struct`s,
 unboxed sums (`⊕` / `U`), and explicit `Box` / `EBox` handles. When matching a
 multi-inhabited boxed sum via `(let-values ([(eb v) (take xs)]) (match v ...))`
-(or via a 2-line user `define-syntax-rule` macro expanding to it), `private/lower.rkt`
+(or via a 2-line user `define-syntax-rule` expanding to it), `private/lower.rkt`
 fuses `take` and `match` into a single tag-first `br_table` dispatch: it loads only
 the tag at offset `0`, dispatches, and loads only the active arm's payload slots
 before the arm body can reuse (`put eb ...`) or release (`debox eb`) the shell.

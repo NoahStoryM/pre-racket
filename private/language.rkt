@@ -45,9 +45,12 @@
 
 (define-syntax let*-values
   (pre-racket-rule
-   (syntax-rules ()
+   (syntax-rules (:)
      [(_ () body1 body ...)
       (begin body1 body ...)]
+     [(_ ([formal : ty rhs] rest ...) body1 body ...)
+      (let-values ([formal (ann rhs ty)])
+        (let*-values (rest ...) body1 body ...))]
      [(_ ([formal rhs] rest ...) body1 body ...)
       (let-values ([formal rhs])
         (let*-values (rest ...) body1 body ...))])))

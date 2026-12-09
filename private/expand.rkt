@@ -421,6 +421,37 @@
             [_ (raise-syntax-error 'pre-racket "expected (define id expr) or (define id : Type expr)" site)])]
          [(local-def-head? 'define-values)
           (syntax-parse first
+            #:datum-literals (:)
+            [(_ formals : ty rhs)
+             (when (eq? tier 'kernel)
+               (raise-syntax-error 'pre-racket
+                                   "inline (define-values formals : Type expr) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                   site))
+             (when (null? rest)
+               (raise-syntax-error 'pre-racket
+                                   "body cannot end with a definition; a final expression is required"
+                                   site))
+             (define-values (fixed-raw rest-raw) (parse-let-values-formals #'formals call))
+             (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
+             (check-body-duplicates! all-raw seen call)
+             (define ann-rhs
+               (datum->syntax first
+                              (list (datum->syntax first 'ann site) #'rhs #'ty)
+                              site))
+             (define rhs* (walk ann-rhs ctx call))
+             (define child (syntax-local-make-definition-context ctx))
+             (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
+             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+             (define pending-in (scope-pending child pending-annots))
+             (define all* (bind-group! all-in child call))
+             (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
+             (define seen* (append all-in seen-in))
+             (datum->syntax first
+                            (list #'let-values
+                                  (list (list pat* rhs*))
+                                  (walk-body rest-in child call seen* pending-in))
+                            site)]
             [(_ formals rhs)
              (when (null? rest)
                (raise-syntax-error 'pre-racket
@@ -443,7 +474,7 @@
                                   (list (list pat* rhs*))
                                   (walk-body rest-in child call seen* pending-in))
                             site)]
-            [_ (raise-syntax-error 'pre-racket "expected (define-values formals expr)" site)])]
+            [_ (raise-syntax-error 'pre-racket "expected (define-values formals expr) or (define-values formals : Type expr)" site)])]
          [(local-def-head? 'match-define)
           (when (eq? tier 'kernel)
             (raise-syntax-error 'pre-racket
@@ -623,7 +654,7 @@
                                      "internal (: id Type) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                      site)
                  (raise-syntax-error 'pre-racket
-                                     "internal (: id Type) is only allowed immediately before (define id expr) in a body"
+                                     "internal (: id Type) is only allowed before (define id expr) in a body"
                                      site))]
             [(define . _)
              (raise-syntax-error 'pre-racket

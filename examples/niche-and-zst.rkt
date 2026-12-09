@@ -59,13 +59,15 @@
   (define v-i32 (unwrap-niche-i32 (variant 1 42)))
   (define v-unit (unwrap-niche-unit (variant 1 (list))))
   ;; (Box (⊕ 0 (List))) collapses to a 0-slot ZST box (0 allocator calls).
-  (define bz (put (ann (ebox) (Empty-Boxof (⊕ 0 (List)))) (variant 1 (list))))
+  (define bz : (Empty-Boxof (⊕ 0 (List))) (ebox))
+  (put! bz (variant 1 (list)))
   (define bz-view (view (bz) (match+ (box-ref bz) [_ 5])))
   (define vz (take! bz))
   (debox! bz)
   (define v-zst (i32+ bz-view (match+ vz [_ 6])))
   ;; (Box (⊕ 0 Point)): 2 payload loads at offset 0/4, no tag or br_table.
-  (define bp (put (ann (ebox) (Empty-Boxof (⊕ 0 Point))) (variant 1 (point 10 20))))
+  (define bp : (Empty-Boxof (⊕ 0 Point)) (ebox))
+  (put! bp (variant 1 (point 10 20)))
   (match-define (variant 1 (point px py)) (take! bp))
   (put! bp (variant 1 (point (i32+ px 3) py)))
   (match-define (variant 1 (point px2 py2)) (take! bp))

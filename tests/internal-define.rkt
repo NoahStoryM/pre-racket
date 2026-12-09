@@ -494,14 +494,22 @@
           (define-values (d cnt)
             (for/fold ([sum : i32 0] [cnt 0]) ([i (in-range 1 4)])
               (values (i32+ sum i) (i32+ cnt 1))))
-          (i32+ (i32+ a b) (i32+ c (i32+ d cnt))))
+          (define-values (ebv) : (EBox i32) (ebox))
+          (put! ebv 2)
+          (define e-val (take! ebv))
+          (debox! ebv)
+          (define lv-val
+            (let*-values ([(opt-v) : OptI32 (variant 1 3)]
+                          [(k1 k2) (values 4 1)])
+              (i32+ (match opt-v [(variant 0 _) 0] [(variant 1 z) z]) (i32+ k1 k2))))
+          (i32+ (i32+ (i32+ a b) (i32+ c (i32+ d cnt))) (i32+ e-val lv-val)))
 
         (: run (→ (Values i32 i32 i32)))
         (define (run)
           (values (test-local-colon-and-inline 10)
                   (test-grouped-annotations 7)
                   (test-let-and-let-star-and-fold)))))
-    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(33 19 32))))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(33 19 42))))))
 
   (reject "dangling internal (: id T) at tail of body is rejected"
           #rx"dangling internal type annotation"
@@ -557,4 +565,19 @@
               (define x : i32 1)
               x))
           #:tier 'kernel)
+
+  (reject "inline (define-values formals : T expr) is rejected in pre-racket/kernel"
+          #rx"not available in pre-racket/kernel"
+          '((: bad (→ i32))
+            (define (bad)
+              (define-values (x) : i32 1)
+              x))
+          #:tier 'kernel)
+
+  (reject "inline (define-values (x y) : (Values ...) ...) inherits ann Values restriction"
+          #rx"Values is only allowed in top-level return-channel positions"
+          '((: bad (→ i32))
+            (define (bad)
+              (define-values (x y) : (Values i32 i32) (values 1 2))
+              (i32+ x y))))
 )
