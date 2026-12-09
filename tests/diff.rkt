@@ -1657,12 +1657,10 @@ SOURCE
 
   ;; --- Full A ↔ C Differential Suite (when WABT is available) ---
 
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "A ↔ C WABT differential checks"))
 
-  (cond
-    [(and wat2wasm wasm-interp)
+  (when (and wat2wasm wasm-validate wasm-interp)
      (define diff-fixtures
        (list (cons "examples/demo.rkt" (demo-checked))
              (cons "polymorphic-program" (compile-datums-checked polymorphic-program))
@@ -1799,6 +1797,4 @@ SOURCE
        (check-equal? (run-path-c-module wat2wasm wasm-validate wasm-interp budget-mod
                                         #:use-run-export? #f)
                      `(("alloc-12-probe" . ,(eval-ok '(12)))
-                       ("alloc-8-probe" . ,(eval-ok '(8))))))]
-    [else
-     (eprintf "Skipping A ↔ C WABT differential checks: wat2wasm and wasm-interp are required.\n")]))
+                       ("alloc-8-probe" . ,(eval-ok '(8))))))))

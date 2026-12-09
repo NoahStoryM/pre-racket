@@ -9,7 +9,8 @@
          rackunit
          "../main.rkt"
          "../eval.rkt"
-         "../private/examples-wat.rkt")
+         "../private/examples-wat.rkt"
+         "support.rkt")
 
 (define-runtime-path ex-linear-pipeline "../examples/linear-pipeline.rkt")
 (define-runtime-path ex-pattern-and-defines "../examples/pattern-and-defines.rkt")
@@ -26,9 +27,7 @@
 (define-runtime-path ex-vectors-and-tlv "../examples/vectors-and-tlv.rkt")
 (define-runtime-path ex-views-and-borrowing "../examples/views-and-borrowing.rkt")
 
-(define wat2wasm (find-executable-path "wat2wasm"))
-(define wasm-validate (find-executable-path "wasm-validate"))
-(define wasm-interp (find-executable-path "wasm-interp"))
+(define current-wabt-tools (make-parameter '(#f #f #f)))
 
 (define (read-example-forms path)
   (call-with-input-file path
@@ -73,6 +72,7 @@
     (match-define (cons fn-name want) entry)
     (check-equal? (cdr (assoc fn-name actual-a)) want
                   (format "~a: Path A mismatch for ~a" label fn-name)))
+  (match-define (list wat2wasm wasm-validate wasm-interp) (current-wabt-tools))
   (when (and wat2wasm wasm-validate wasm-interp)
     (for ([opt? (in-list '(#f #t))])
       (define wat (compile-pre-racket forms #:tier tier #:opt? opt?))
@@ -100,6 +100,10 @@
         (λ () (delete-directory/files tmp-dir))))))
 
 (module+ test
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "examples Path C WABT checks"))
+  (current-wabt-tools (list wat2wasm wasm-validate wasm-interp))
+
   (test-case "examples/linear-pipeline.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!
      "examples/linear-pipeline.rkt"
@@ -196,5 +200,4 @@
     (check-equal? existing-wat-names expected-names
                   "examples/wat/*.wat must match examples/*.rkt (no missing or stale .wat files); run `raco pre-racket-examples`")
     (define-values (ok? issues) (check-examples-wat))
-    (check-true ok? (string-join (append issues '("Run `raco pre-racket-examples` to regenerate.")) "
-"))))
+    (check-true ok? (string-join (append issues '("Run `raco pre-racket-examples` to regenerate.")) "\n"))))

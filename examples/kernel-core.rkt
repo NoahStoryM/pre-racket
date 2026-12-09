@@ -8,7 +8,9 @@
 ;;   - Kernel `view` + `box-ref`
 ;;   - Explicit signed (`s32*`) vs unsigned (`u32*`) trap-free 32-bit primitives
 ;;
-;; Run: racket examples/kernel-core.rkt
+;; Emit WAT: racket examples/kernel-core.rkt
+;; WAT snapshot: examples/wat/kernel-core.wat
+;; Verified via: raco pre-racket-examples --check (+ wat2wasm / wasm-validate)
 
 (struct pair-box ([left : (Box i32)] [right : (Box i32)]) #:type-name PairBox)
 

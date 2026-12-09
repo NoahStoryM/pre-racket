@@ -3,10 +3,44 @@
 (require racket/list
          racket/port
          racket/runtime-path
+         racket/string
+         rackunit
          "../main.rkt")
 
 (provide compile-datums compile-datums-wasm compile-datums-checked demo-wat demo-wasm demo-checked polymorphic-program climb-program
-         copy-operations copy-kind-program structure-program struct-match-program)
+         copy-operations copy-kind-program structure-program struct-match-program
+         wabt-required? require-or-find-wabt)
+
+(define (wabt-required?)
+  (define val (getenv "PRE_RACKET_REQUIRE_WABT"))
+  (and (string? val)
+       (not (string=? val ""))
+       (not (string=? val "0"))))
+
+(define (require-or-find-wabt suite-label)
+  (define wat2wasm (find-executable-path "wat2wasm"))
+  (define wasm-validate (find-executable-path "wasm-validate"))
+  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define missing
+    (for/list ([entry (in-list (list (cons "wat2wasm" wat2wasm)
+                                     (cons "wasm-validate" wasm-validate)
+                                     (cons "wasm-interp" wasm-interp)))]
+               #:unless (cdr entry))
+      (car entry)))
+  (cond
+    [(null? missing)
+     (values wat2wasm wasm-validate wasm-interp)]
+    [(wabt-required?)
+     (fail-check
+      (format "~a: PRE_RACKET_REQUIRE_WABT is set, but required WABT tool(s) are missing from PATH: ~a"
+              suite-label
+              (string-join missing ", ")))
+     (values #f #f #f)]
+    [else
+     (eprintf "Skipping ~a: missing WABT tool(s) on PATH: ~a (set PRE_RACKET_REQUIRE_WABT=1 to fail instead of skipping).\n"
+              suite-label
+              (string-join missing ", "))
+     (values #f #f #f)]))
 
 (define (compile-datums forms)
   (compile-pre-racket (map (λ (form) (datum->syntax #f form)) forms)))

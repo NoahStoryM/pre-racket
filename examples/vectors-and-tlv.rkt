@@ -18,8 +18,11 @@
 ;;   - Out-of-bounds `vector-ref` / `vector-swap!` indices or wrong cursor witnesses fail `Refine`
 ;;   - Static capacity exceeding 65532 bytes (stride > 0) or 2147483647 (ZST) is rejected
 ;;   - `(Vectorof ...)` is linear and not eligible for direct Wasm host export
+;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Run: racket examples/vectors-and-tlv.rkt
+;; Emit WAT: racket examples/vectors-and-tlv.rkt
+;; WAT snapshot: examples/wat/vectors-and-tlv.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (define-type (Full-Vec a [n : Nat]) (Vectorof a n 0))
 

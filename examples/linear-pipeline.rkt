@@ -8,7 +8,9 @@
 ;;   - `named-let` + `set!` / `box-set!` / `vector-set!` for in-place updates
 ;;   - `for/foldr` draining and consuming every linear `Box` before `drop-empty-vector!`
 ;;
-;; Run: racket examples/linear-pipeline.rkt
+;; Emit WAT: racket examples/linear-pipeline.rkt
+;; WAT snapshot: examples/wat/linear-pipeline.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 ;; Read-only sum over a borrowed vector of linear `(Box i32)`.
 (: sum-boxed-view

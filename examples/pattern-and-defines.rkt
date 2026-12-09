@@ -10,7 +10,9 @@
 ;;   - Multi-branch `cond`
 ;;   - Variadic `. rest` parameters and `apply`
 ;;
-;; Run: racket examples/pattern-and-defines.rkt
+;; Emit WAT: racket examples/pattern-and-defines.rkt
+;; WAT snapshot: examples/wat/pattern-and-defines.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct Item ([unit-price : i32] [qty : i32]))
 

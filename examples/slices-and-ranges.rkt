@@ -9,7 +9,9 @@
 ;;   - `(in-range start end)` refined indices with zero-assertion `vector-ref`
 ;;   - `for/foldr` with `[pat init]` / `[pat seq]` to drain and release the vector
 ;;
-;; Run: racket examples/slices-and-ranges.rkt
+;; Emit WAT: racket examples/slices-and-ranges.rkt
+;; WAT snapshot: examples/wat/slices-and-ranges.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct Sample ([val : i32] [weight : i32]))
 

@@ -74,12 +74,10 @@
     (define (zero-demo) (if #f (values 1 2) (values 3 4)))))
 
 (module+ test
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "PreRacket Wasm tests"))
 
-  (cond
-    [(and wat2wasm wasm-interp)
+  (when (and wat2wasm wasm-validate wasm-interp)
      (define (compile-and-run wat)
        (define dir (make-temporary-file "pre-racket-wasm-~a" 'directory))
        (define text-path (build-path dir "program.wat"))
@@ -693,5 +691,4 @@ SOURCE
                        (u32shr -1 1)
                        (i32shl 1 33))))))
        (check-exports (compile-and-run (compile-datums bool-prims-program))
-                      '("bool-prims-probe() => i32:0, i32:1, i32:1, i32:4294967295, i32:2147483647, i32:2")))]
-    [else (eprintf "Skipping PreRacket Wasm tests: wat2wasm and wasm-interp are required.\n")]))
+                      '("bool-prims-probe() => i32:0, i32:1, i32:1, i32:4294967295, i32:2147483647, i32:2")))))

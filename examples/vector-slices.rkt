@@ -15,8 +15,11 @@
 ;;   - Swapping or mismatching child slices in `vector-append` (`(append r l)` or cross-split)
 ;;   - Calling `drop-empty-vector!` on a non-`Root` slice
 ;;   - Joining two slices when neither `eL = 0` nor `fR = 0` (would create an internal hole)
+;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Run: racket examples/vector-slices.rkt
+;; Emit WAT: racket examples/vector-slices.rkt
+;; WAT snapshot: examples/wat/vector-slices.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (define-type (Full-Slice [p : Prov] a [n : Nat]) (Slice p a n 0))
 

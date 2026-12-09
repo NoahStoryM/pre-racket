@@ -9,7 +9,9 @@
 ;;   - Asymmetric sum (`Empty` 0-slot vs `Quad` 4-slot) with immediate shell reuse
 ;;   - Hygienic `define-syntax-rule` macro safe even when caller binds `val`
 ;;
-;; Run: racket examples/in-place-reuse-and-macros.rkt
+;; Emit WAT: racket examples/in-place-reuse-and-macros.rkt
+;; WAT snapshot: examples/wat/in-place-reuse-and-macros.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct nil () #:type-name Nil)
 (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)

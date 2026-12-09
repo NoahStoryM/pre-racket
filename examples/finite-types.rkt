@@ -2,7 +2,9 @@
 
 ;; The type 3 is Fin 3 = (⊕ (List) (List) (List)). Each value carries only
 ;; its tag. Here tags 0, 1, and 2 represent red, green, and yellow.
-;; Run: racket examples/finite-types.rkt
+;; Emit WAT: racket examples/finite-types.rkt
+;; WAT snapshot: examples/wat/finite-types.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (define-type Phase 3)
 
