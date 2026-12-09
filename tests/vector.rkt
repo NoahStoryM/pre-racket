@@ -373,7 +373,7 @@
                      (define (run) ((inst-at witness 0 (⊕ 1 1)))))
                    #rx"Nat")
     ;; 4. Type binder still rejects Nat expressions (including on box-ref / put)
-    (check-rejects '((: id (∀ (t) (→ t t)))
+    (check-rejects '((: id (∀ ([t : Word]) (→ t t)))
                      (define (id x) x)
                      (: f (∀ ([n : Nat]) (→ i32 i32)))
                      (define (f x) ((inst-at id 0 n) x)))
@@ -801,7 +801,7 @@ SOURCE
                                    0))))))))
                    #rx"cannot escape")
     ;; Negative 6: escaping slice hidden in struct field rejected
-    (check-rejects '((struct (a) wrap ([x : a]) #:type-name Wrap)
+    (check-rejects '((struct ([a : Word]) wrap ([x : a]) #:type-name Wrap)
                      (: bad (→ (Vectorof i32 2 0) i32))
                      (define (bad v)
                        (let ([eb (ebox)])
