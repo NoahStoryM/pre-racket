@@ -1478,7 +1478,77 @@
                      (for/list ([off (in-list slot-offs)] [val (in-list new-vals)])
                        `((local.get ,ep) (local.get ,val) ,(memory-instruction 'i32.store off))))
                   ,@(map (λ (old) `(local.get ,old)) old-vals))])])])]
-      [else '((unreachable))]))
+      [else
+       (match (hash-ref operations op #f)
+         [(nominal-operation _ action storage offset _field-index _variant-name field-slots)
+          (define (norm-off off) (and (not (zero? off)) off))
+          (case action
+            [(put!)
+             (define offsets (map norm-off (layout-offsets storage)))
+             (define-values (val-code dead?) (lower-operands args env facts))
+             (cond
+               [(or dead? (not new-ver)) val-code]
+               [else
+                (hash-set! version-locals new-ver ptr-locs)
+                (cond
+                  [(null? offsets) val-code]
+                  [(= (length offsets) 1)
+                   `((local.get ,ptr) ,@val-code ,(memory-instruction 'i32.store (car offsets)))]
+                  [else
+                   (define val-locs (map (λ (_) (new-local!)) offsets))
+                   `(,@val-code
+                     ,@(local-sets val-locs)
+                     ,@(append*
+                        (for/list ([off (in-list offsets)] [vl (in-list val-locs)])
+                          `((local.get ,ptr) (local.get ,vl) ,(memory-instruction 'i32.store off)))))])])]
+            [(take!)
+             (define offsets (map norm-off (layout-offsets storage)))
+             (hash-set! version-locals new-ver ptr-locs)
+             (append-map (λ (off) `((local.get ,ptr) ,(memory-instruction 'i32.load off)))
+                         offsets)]
+            [(set!)
+             (define offsets (map norm-off (field-slot-offsets offset field-slots)))
+             (define val-arg (car args))
+             (define val-code (lower val-arg env facts))
+             (cond
+               [(or (dead-expr? val-arg) (not new-ver)) val-code]
+               [else
+                (hash-set! version-locals new-ver ptr-locs)
+                (cond
+                  [(null? offsets) val-code]
+                  [(= (length offsets) 1)
+                   `((local.get ,ptr) ,@val-code ,(memory-instruction 'i32.store (car offsets)))]
+                  [else
+                   (define val-locs (map (λ (_) (new-local!)) offsets))
+                   `(,@val-code
+                     ,@(local-sets val-locs)
+                     ,@(append*
+                        (for/list ([off (in-list offsets)] [vl (in-list val-locs)])
+                          `((local.get ,ptr) (local.get ,vl) ,(memory-instruction 'i32.store off)))))])])]
+            [(swap!)
+             (define offsets (map norm-off (field-slot-offsets offset field-slots)))
+             (define val-arg (car args))
+             (define val-code (lower val-arg env facts))
+             (cond
+               [(or (dead-expr? val-arg) (not new-ver)) val-code]
+               [else
+                (hash-set! version-locals new-ver ptr-locs)
+                (cond
+                  [(null? offsets) val-code]
+                  [else
+                   (define val-locs (map (λ (_) (new-local!)) offsets))
+                   (define old-locs (map (λ (_) (new-local!)) offsets))
+                   `(,@val-code
+                     ,@(local-sets val-locs)
+                     ,@(append*
+                        (for/list ([off (in-list offsets)] [old (in-list old-locs)])
+                          `((local.get ,ptr) ,(memory-instruction 'i32.load off) (local.set ,old))))
+                     ,@(append*
+                        (for/list ([off (in-list offsets)] [val (in-list val-locs)])
+                          `((local.get ,ptr) (local.get ,val) ,(memory-instruction 'i32.store off))))
+                     ,@(map (λ (old) `(local.get ,old)) old-locs))])])]
+            [else '((unreachable))])]
+         [#f '((unreachable))])]))
 
   (define (lower-call callee expr args)
     (match (hash-ref operations callee #f)

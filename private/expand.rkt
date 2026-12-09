@@ -54,7 +54,33 @@
       [_ (void)]))
   table)
 
-(define (expand-definition def top-level-names sig-erased-ids tier)
+(define (collect-struct-bang-ops forms)
+  (define ops (make-hasheq))
+  (define (record-struct! ctor fields)
+    (when (and (symbol? ctor) (list? fields))
+      (define fnames
+        (for/list ([f (in-list fields)]
+                   #:when (and (list? f) (>= (length f) 1) (symbol? (car f))))
+          (car f)))
+      (hash-set! ops (string->symbol (format "~a-put!" ctor)) (+ 1 (length fields)))
+      (hash-set! ops (string->symbol (format "~a-take!" ctor)) 1)
+      (for ([fn (in-list fnames)])
+        (hash-set! ops (string->symbol (format "~a-swap-~a!" ctor fn)) 2)
+        (hash-set! ops (string->symbol (format "set-~a-~a!" ctor fn)) 2))))
+  (for ([form (in-list forms)])
+    (match (syntax->datum form)
+      [`(struct ,(? symbol? ctor) ,(? list? fields))
+       (record-struct! ctor fields)]
+      [`(struct ,(? symbol? ctor) ,(? list? fields) #:type-name ,(? symbol?))
+       (record-struct! ctor fields)]
+      [`(struct ,(? list?) ,(? symbol? ctor) ,(? list? fields))
+       (record-struct! ctor fields)]
+      [`(struct ,(? list?) ,(? symbol? ctor) ,(? list? fields) #:type-name ,(? symbol?))
+       (record-struct! ctor fields)]
+      [_ (void)]))
+  ops)
+
+(define (expand-definition def top-level-names sig-erased-ids struct-bang-ops tier)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -626,16 +652,18 @@
                 ctx site)]
          [else
           (syntax-parse form
-            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set!
+            #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set! set!-values
                               for/fold for/foldr for/vector in-range in-vector
                               put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
                                begin let let* let*-values absurd and or : define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
-                         (memq (syntax-e #'kw)
-                               '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values match-define apply cond and or define-syntax define-syntax-rule syntax-rules
-                                 put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
-                                 for/fold for/foldr for/vector in-range in-vector)))
+                         (or (memq (syntax-e #'kw)
+                                   '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values match-define apply cond and or define-syntax define-syntax-rule syntax-rules
+                                     set!-values
+                                     put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
+                                     for/fold for/foldr for/vector in-range in-vector))
+                             (hash-has-key? struct-bang-ops (syntax-e #'kw))))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                          (syntax-e #'kw))
@@ -922,6 +950,59 @@
              (rebuild (list #'set! target* (sub #'rhs)))]
             [(set! . _)
              (raise-syntax-error 'pre-racket "expected (set! id expr)" site)]
+            [(set!-values targets rhs)
+             (define target-list (syntax->list #'targets))
+             (unless target-list
+               (raise-syntax-error 'pre-racket "expected (set!-values (id ...) expr)" site))
+             (define seen (make-hasheq))
+             (define target-entries
+               (for/list ([target (in-list target-list)])
+                 (define tsite (or (syntax-property target source-key) call target))
+                 (unless (identifier? target)
+                   (raise-syntax-error 'pre-racket "set!-values target must be a local variable identifier" tsite))
+                 (when (or (reserved-name? (syntax-e target)) (eq? (syntax-e target) '_))
+                   (raise-syntax-error 'pre-racket
+                                       (format "set!-values target must be a local variable identifier, got ~a"
+                                               (syntax-e target))
+                                       tsite))
+                 (define tb (binding target ctx))
+                 (when (and (pair? tb) (eq? (car tb) 'loop))
+                   (raise-syntax-error 'pre-racket
+                                       (format "cannot set!-values named-let loop name ~a" (syntax-e target))
+                                       tsite))
+                 (unless (symbol? tb)
+                   (raise-syntax-error 'pre-racket
+                                       (format "set!-values target must be a local lexical variable: ~a"
+                                               (syntax-e target))
+                                       tsite))
+                 (when (hash-has-key? seen tb)
+                   (raise-syntax-error 'pre-racket
+                                       (format "duplicate target in set!-values: ~a" (syntax-e target))
+                                       tsite))
+                 (hash-set! seen tb #t)
+                 (cons (datum->syntax target tb tsite) tsite)))
+             (define rhs* (sub #'rhs))
+             (define void-expr (datum->syntax form (list (datum->syntax form 'void site)) site))
+             (define tmps
+               (for/list ([entry (in-list target-entries)])
+                 (datum->syntax form (gensym 'sv) (cdr entry))))
+             (define body-expr
+               (for/fold ([acc void-expr])
+                         ([entry (in-list (reverse target-entries))]
+                          [tmp (in-list (reverse tmps))])
+                 (define tsite (cdr entry))
+                 (define set-expr (datum->syntax form (list (datum->syntax form 'set! tsite) (car entry) tmp) tsite))
+                 (define v2v-expr (datum->syntax form (list (datum->syntax form 'void->values tsite) set-expr) tsite))
+                 (datum->syntax form
+                                (list (datum->syntax form 'let-values site)
+                                      (list (list '() v2v-expr))
+                                      acc)
+                                site)))
+             (rebuild (list (datum->syntax form 'let-values site)
+                            (list (list tmps rhs*))
+                            body-expr))]
+            [(set!-values . _)
+             (raise-syntax-error 'pre-racket "expected (set!-values (id ...) expr)" site)]
             [(in-range . _)
              (raise-syntax-error 'pre-racket
                                  "in-range can only be used as a sequence clause in for/fold, for/foldr, or for/vector"
@@ -1030,15 +1111,18 @@
                                          (format "expected (~a ([acc-pat init] ...) [#:length len] ([seq-pat seq] ...+) body ...+)" fh)
                                          site)])])]
             [(op:id parts ...)
-             #:when (memq (syntax-e #'op)
-                          '(put! take! swap! box-set! debox! drop-empty-vector!
-                            vector-push! vector-pop! vector-swap! vector-set!))
+             #:when (or (memq (syntax-e #'op)
+                              '(put! take! swap! box-set! debox! drop-empty-vector!
+                                vector-push! vector-pop! vector-swap! vector-set!))
+                        (hash-has-key? struct-bang-ops (syntax-e #'op)))
              (define op-sym (syntax-e #'op))
              (define expected-arity
-               (case op-sym
-                 [(take! debox! drop-empty-vector!) 1]
-                 [(put! swap! box-set! vector-pop!) 2]
-                 [(vector-push! vector-swap! vector-set!) 3]))
+               (hash-ref struct-bang-ops op-sym
+                         (λ ()
+                           (case op-sym
+                             [(take! debox! drop-empty-vector!) 1]
+                             [(put! swap! box-set! vector-pop!) 2]
+                             [(vector-push! vector-swap! vector-set!) 3]))))
              (define arg-list (syntax->list #'(parts ...)))
              (unless (= (length arg-list) expected-arity)
                (raise-syntax-error 'pre-racket
@@ -1161,7 +1245,8 @@
   (define forms* (desugar-define/match forms tier))
   (define top-level-names (collect-top-level-names forms*))
   (define sig-erased-ids (collect-sig-erased-ids forms*))
+  (define struct-bang-ops (collect-struct-bang-ops forms*))
   (for/list ([form (in-list forms*)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids tier)]
+      [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids struct-bang-ops tier)]
       [_ form])))

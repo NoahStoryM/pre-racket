@@ -227,7 +227,7 @@
   '(let let* let-values let*-values values list list->values begin if cond and or ann ⊗ ⊕ :
         define define-values match-define define/match define-syntax define-syntax-rule syntax-rules
         define-type struct match match+ match* match-let* match-let*-values
-        variant tag match/values absurd apply inst-at view named-let set!
+        variant tag match/values absurd apply inst-at view named-let set! set!-values
         for/fold for/foldr for/vector in-range in-vector
         put! take! swap! box-set! debox! drop-empty-vector!
         vector-push! vector-pop! vector-swap! vector-set!))
