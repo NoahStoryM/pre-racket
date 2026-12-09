@@ -513,13 +513,15 @@
          [else
           (syntax-parse form
             #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set!
+                              for/fold for/foldr for/vector in-range in-vector
                               put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
                                begin let let* let*-values absurd and or define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (memq (syntax-e #'kw)
                                '(begin let let* let*-values absurd tag match+ match* match-let* match-let*-values match/values match-define apply cond and or define-syntax define-syntax-rule syntax-rules
-                                 put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!)))
+                                 put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
+                                 for/fold for/foldr for/vector in-range in-vector)))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                          (syntax-e #'kw))
@@ -798,6 +800,106 @@
              (rebuild (list #'set! target* (sub #'rhs)))]
             [(set! . _)
              (raise-syntax-error 'pre-racket "expected (set! id expr)" site)]
+            [(in-range . _)
+             (raise-syntax-error 'pre-racket
+                                 "in-range can only be used as a sequence clause in for/fold, for/foldr, or for/vector"
+                                 site)]
+            [(in-vector . _)
+             (raise-syntax-error 'pre-racket
+                                 "in-vector can only be used as a sequence clause in for/fold, for/foldr, or for/vector"
+                                 site)]
+            [(for-head:id parts ...)
+             #:when (memq (syntax-e #'for-head) '(for/fold for/foldr for/vector))
+             (define fh (syntax-e #'for-head))
+             (define (walk-seq-clause seq-stx)
+               (define ssite (or (syntax-property seq-stx source-key) call seq-stx))
+               (syntax-parse seq-stx
+                 #:datum-literals (in-range in-vector)
+                 [(in-range e1)
+                  (datum->syntax seq-stx (list #'in-range (sub #'e1)) ssite)]
+                 [(in-range e1 e2)
+                  (datum->syntax seq-stx (list #'in-range (sub #'e1) (sub #'e2)) ssite)]
+                 [(in-range e1 e2 e3)
+                  (datum->syntax seq-stx (list #'in-range (sub #'e1) (sub #'e2) (sub #'e3)) ssite)]
+                 [(in-range . _)
+                  (raise-syntax-error 'pre-racket "expected (in-range end), (in-range start end), or (in-range start end step)" ssite)]
+                 [(in-vector v)
+                  (datum->syntax seq-stx (list #'in-vector (sub #'v)) ssite)]
+                 [(in-vector v e1 e2)
+                  (datum->syntax seq-stx (list #'in-vector (sub #'v) (sub #'e1) (sub #'e2)) ssite)]
+                 [(in-vector . _)
+                  (raise-syntax-error 'pre-racket "expected (in-vector vec) or (in-vector vec start stop)" ssite)]
+                 [_ (sub seq-stx)]))
+             (define (parse-seq-clauses seqs-stx)
+               (define seq-list (syntax->list seqs-stx))
+               (when (or (not seq-list) (null? seq-list))
+                 (raise-syntax-error 'pre-racket (format "~a requires at least one [pat seq] clause" fh) site))
+               (for/list ([cl (in-list seq-list)])
+                 (define csite (or (syntax-property cl source-key) call cl))
+                 (syntax-parse cl
+                   [(pat seq-expr) (list #'pat (walk-seq-clause #'seq-expr) cl csite)]
+                   [_ (raise-syntax-error 'pre-racket (format "expected [pat seq] clause in ~a" fh) csite)])))
+             (cond
+               [(eq? fh 'for/vector)
+                (syntax-parse #'(parts ...)
+                  [(#:length len-e seqs body1 body ...)
+                   (define len* (sub #'len-e))
+                   (define seq-infos (parse-seq-clauses #'seqs))
+                   (define-values (pats* body*)
+                     (expand-pattern-arm (map car seq-infos) (syntax->list #'(body1 body ...)) ctx call))
+                   (define seqs*
+                     (for/list ([info (in-list seq-infos)] [pat* (in-list pats*)])
+                       (datum->syntax (caddr info) (list pat* (cadr info)) (cadddr info))))
+                   (rebuild (list #'for-head '#:length len* seqs* body*))]
+                  [(seqs body1 body ...)
+                   #:when (not (keyword? (syntax-e #'seqs)))
+                   (define seq-infos (parse-seq-clauses #'seqs))
+                   (define-values (pats* body*)
+                     (expand-pattern-arm (map car seq-infos) (syntax->list #'(body1 body ...)) ctx call))
+                   (define seqs*
+                     (for/list ([info (in-list seq-infos)] [pat* (in-list pats*)])
+                       (datum->syntax (caddr info) (list pat* (cadr info)) (cadddr info))))
+                   (rebuild (list #'for-head seqs* body*))]
+                  [_ (raise-syntax-error 'pre-racket
+                                         "expected (for/vector [#:length cap] ([pat seq] ...+) body ...+)"
+                                         site)])]
+               [else
+                (define (expand-fold accs-stx len-stx seqs-stx bodies-list)
+                  (define acc-list (syntax->list accs-stx))
+                  (unless acc-list
+                    (raise-syntax-error 'pre-racket (format "expected accumulator list ([pat init] ...) in ~a" fh) site))
+                  (define acc-infos
+                    (for/list ([cl (in-list acc-list)])
+                      (define csite (or (syntax-property cl source-key) call cl))
+                      (syntax-parse cl
+                        [(pat init-e) (list #'pat (sub #'init-e) cl csite)]
+                        [_ (raise-syntax-error 'pre-racket (format "expected [pat init] accumulator clause in ~a" fh) csite)])))
+                  (define len* (and len-stx (sub len-stx)))
+                  (define seq-infos (parse-seq-clauses seqs-stx))
+                  (define all-raw-pats (append (map car acc-infos) (map car seq-infos)))
+                  (define-values (all-pats* body*)
+                    (expand-pattern-arm all-raw-pats bodies-list ctx call))
+                  (define k (length acc-infos))
+                  (define acc-pats* (take all-pats* k))
+                  (define seq-pats* (drop all-pats* k))
+                  (define accs*
+                    (for/list ([info (in-list acc-infos)] [pat* (in-list acc-pats*)])
+                      (datum->syntax (caddr info) (list pat* (cadr info)) (cadddr info))))
+                  (define seqs*
+                    (for/list ([info (in-list seq-infos)] [pat* (in-list seq-pats*)])
+                      (datum->syntax (caddr info) (list pat* (cadr info)) (cadddr info))))
+                  (if len*
+                      (rebuild (list #'for-head accs* '#:length len* seqs* body*))
+                      (rebuild (list #'for-head accs* seqs* body*))))
+                (syntax-parse #'(parts ...)
+                  [(accs #:length len-e seqs body1 body ...)
+                   (expand-fold #'accs #'len-e #'seqs (syntax->list #'(body1 body ...)))]
+                  [(accs seqs body1 body ...)
+                   #:when (not (keyword? (syntax-e #'seqs)))
+                   (expand-fold #'accs #f #'seqs (syntax->list #'(body1 body ...)))]
+                  [_ (raise-syntax-error 'pre-racket
+                                         (format "expected (~a ([acc-pat init] ...) [#:length len] ([seq-pat seq] ...+) body ...+)" fh)
+                                         site)])])]
             [(op:id parts ...)
              #:when (memq (syntax-e #'op)
                           '(put! take! swap! box-set! debox! drop-empty-vector!

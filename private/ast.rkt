@@ -15,6 +15,9 @@
          (struct-out variant-arm)
          (struct-out wildcard-pattern)
          (struct-out lit-pattern)
+         (struct-out seq-range)
+         (struct-out seq-in-vector)
+         (struct-out seq-expr)
          (struct-out variant-pattern)
          (struct-out list-pattern)
          (struct-out struct-pattern)
@@ -32,6 +35,9 @@
 (struct variant-arm (tag binders body source) #:transparent)
 (struct wildcard-pattern (source) #:transparent)
 (struct lit-pattern (value source) #:transparent)
+(struct seq-range (start end step source) #:transparent)
+(struct seq-in-vector (vec start stop source) #:transparent)
+(struct seq-expr (expr source) #:transparent)
 (struct variant-pattern (tag pat source) #:transparent)
 (struct list-pattern (pats rest source) #:transparent)
 (struct struct-pattern (ctor patterns source) #:transparent)
@@ -412,6 +418,65 @@
        [_ (raise-syntax-error 'pre-racket
                               (format "~a: first argument must be a local variable identifier" op-sym)
                               source)])]
+    [`(,head ,parts ...)
+     #:when (memq (syntax-e head) '(for/fold for/foldr for/vector))
+     (define fh (syntax-e head))
+     (define (parse-seq-spec seq-stx)
+       (match (syntax->list seq-stx)
+         [`(,sh ,e1) #:when (eq? (syntax-e sh) 'in-range)
+          (seq-range #f (subexpression e1) #f seq-stx)]
+         [`(,sh ,e1 ,e2) #:when (eq? (syntax-e sh) 'in-range)
+          (seq-range (subexpression e1) (subexpression e2) #f seq-stx)]
+         [`(,sh ,e1 ,e2 ,e3) #:when (eq? (syntax-e sh) 'in-range)
+          (seq-range (subexpression e1) (subexpression e2) (subexpression e3) seq-stx)]
+         [`(,sh ,v) #:when (eq? (syntax-e sh) 'in-vector)
+          (seq-in-vector (subexpression v) #f #f seq-stx)]
+         [`(,sh ,v ,e1 ,e2) #:when (eq? (syntax-e sh) 'in-vector)
+          (seq-in-vector (subexpression v) (subexpression e1) (subexpression e2) seq-stx)]
+         [_ (seq-expr (subexpression seq-stx) seq-stx)]))
+     (define (parse-seq-list seqs-stx)
+       (for/list ([cl (in-list (syntax->list seqs-stx))])
+         (match-define (list pat-stx seq-stx) (syntax->list cl))
+         (cons (parse-pattern pat-stx) (parse-seq-spec seq-stx))))
+     (define (extend-scope-with-pats pats sc)
+       (for/fold ([s sc]) ([b (in-list (pattern-binders pats))])
+         (hash-set s (binding-name b) b)))
+     (cond
+       [(eq? fh 'for/vector)
+        (match parts
+          [(list kw len-stx seqs-stx body-stx)
+           #:when (eq? (syntax-e kw) '#:length)
+           (define len-expr (subexpression len-stx))
+           (define seq-clauses (parse-seq-list seqs-stx))
+           (define body-scope (extend-scope-with-pats (map car seq-clauses) scope))
+           (define body-expr (parse-expression body-stx body-scope type-bindings nominals aliases))
+           (expression `(for-vector ,len-expr ,seq-clauses ,body-expr) source)]
+          [(list seqs-stx body-stx)
+           (define seq-clauses (parse-seq-list seqs-stx))
+           (define body-scope (extend-scope-with-pats (map car seq-clauses) scope))
+           (define body-expr (parse-expression body-stx body-scope type-bindings nominals aliases))
+           (expression `(for-vector #f ,seq-clauses ,body-expr) source)]
+          [_ (raise-syntax-error 'pre-racket "invalid for/vector form" source)])]
+       [else
+        (define dir (if (eq? fh 'for/fold) 'fold 'foldr))
+        (define (build-fold accs-stx len-stx seqs-stx body-stx)
+          (define acc-clauses
+            (for/list ([cl (in-list (syntax->list accs-stx))])
+              (match-define (list pat-stx init-stx) (syntax->list cl))
+              (cons (parse-pattern pat-stx) (subexpression init-stx))))
+          (define len-expr (and len-stx (subexpression len-stx)))
+          (define seq-clauses (parse-seq-list seqs-stx))
+          (define body-scope
+            (extend-scope-with-pats (append (map car acc-clauses) (map car seq-clauses)) scope))
+          (define body-expr (parse-expression body-stx body-scope type-bindings nominals aliases))
+          (expression `(for-fold ,dir ,acc-clauses ,len-expr ,seq-clauses ,body-expr) source))
+        (match parts
+          [(list accs-stx kw len-stx seqs-stx body-stx)
+           #:when (eq? (syntax-e kw) '#:length)
+           (build-fold accs-stx len-stx seqs-stx body-stx)]
+          [(list accs-stx seqs-stx body-stx)
+           (build-fold accs-stx #f seqs-stx body-stx)]
+          [_ (raise-syntax-error 'pre-racket (format "invalid ~a form" fh) source)])])]
     [`(,(? identifier? head) ,args ...)
      #:when (loop-binding? (hash-ref scope (syntax-e head) #f))
      (define lb (hash-ref scope (syntax-e head)))
