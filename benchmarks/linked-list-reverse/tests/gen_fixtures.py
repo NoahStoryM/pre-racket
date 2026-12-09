@@ -3,8 +3,9 @@
 benchmarks/linked-list-reverse.
 
 Computes exact input sequences, expected reversed sequences, order-sensitive
-rolling checksums (32-bit wrapping arithmetic), and smoke digest independently
-of all four benchmark implementations (PreRacket, C, Zig, Rust).
+rolling checksums (32-bit wrapping arithmetic), non-cancelling repeated-iteration
+digests for timed exports, and smoke digest independently of all four benchmark
+implementations (PreRacket, C, Zig, Rust).
 """
 
 import json
@@ -42,7 +43,6 @@ def lcg_input_sequence(length: int, seed: int) -> list[int]:
     for _ in range(length):
         s = lcg_step(s)
         vals.append((s >> 16) & 31)
-    # Pushing vals[0], vals[1], ... onto Nil puts vals[-1] at head.
     return list(reversed(vals))
 
 
@@ -51,6 +51,19 @@ def rolling_checksum(seq: list[int]) -> int:
     for x in seq:
         h = ((h * 31) + (x & MASK32) + 1) & MASK32
     return to_s32(h)
+
+
+def repeat_mix_digest(val: int, iters: int) -> int:
+    """Non-cancelling rolling accumulator for repeated benchmark iterations:
+      acc = 0
+      for _ in range(iters):
+        acc = ((acc * 31) + val + 1) mod 2^32
+    """
+    acc = 0
+    v = val & MASK32
+    for _ in range(iters):
+        acc = ((acc * 31) + v + 1) & MASK32
+    return to_s32(acc)
 
 
 def make_fixture(fixture_id: int, name: str, description: str, inp: list[int], lcg=None) -> dict:
@@ -105,36 +118,44 @@ def build_fixtures() -> dict:
     for length, seed in [(0, 12345), (1, 12345), (16, 42), (64, 12345), (512, 12345), (2048, 12345)]:
         inp = lcg_input_sequence(length, seed)
         rev = list(reversed(inp))
-        parametric_cases.append(
-            {
-                "length": length,
-                "seed": seed,
-                "expected_input_checksum": rolling_checksum(inp),
-                "expected_reversed_checksum": rolling_checksum(rev),
-                "sample_indices": sorted(
-                    set(
-                        idx
-                        for idx in [0, 1, length // 2, length - 2, length - 1]
-                        if 0 <= idx < length
-                    )
-                ),
-                "sample_expected": {
-                    str(idx): rev[idx]
-                    for idx in sorted(
-                        set(
-                            i
-                            for i in [0, 1, length // 2, length - 2, length - 1]
-                            if 0 <= i < length
-                        )
-                    )
-                },
-            }
+        in_cs = rolling_checksum(inp)
+        rev_cs = rolling_checksum(rev)
+        sample_indices = sorted(
+            set(
+                idx
+                for idx in [0, 1, length // 2, length - 2, length - 1]
+                if 0 <= idx < length
+            )
         )
+        iter_counts = [1, 2, 3]
+        if length == 512:
+            iter_counts.append(200)
+        elif length == 2048:
+            iter_counts.append(100)
+
+        entry = {
+            "length": length,
+            "seed": seed,
+            "expected_input_checksum": in_cs,
+            "expected_reversed_checksum": rev_cs,
+            "expected_build_destroy_digests": {
+                str(k): repeat_mix_digest(in_cs, k) for k in iter_counts
+            },
+            "expected_e2e_digests": {
+                str(k): repeat_mix_digest(rev_cs, k) for k in iter_counts
+            },
+            "sample_indices": sample_indices,
+            "sample_expected": {str(idx): rev[idx] for idx in sample_indices},
+        }
+        if length <= 64:
+            entry["expected_reversed"] = rev
+        parametric_cases.append(entry)
 
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "workload": "linked-list-reverse",
         "checksum_formula": "h = 0; for x in seq: h = ((h * 31) + x + 1) mod 2^32; signed i32",
+        "repeat_digest_formula": "acc = 0; for _ in 0..iters-1: acc = ((acc * 31) + cs + 1) mod 2^32; signed i32",
         "lcg_formula": "s = (s * 1664525 + 1013904223) mod 2^32; val = (s >>> 16) & 31; prepend onto Nil",
         "canonical_fixtures": canonical,
         "smoke_verify_expected": smoke_digest,

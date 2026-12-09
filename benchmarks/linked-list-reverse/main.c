@@ -14,11 +14,19 @@
  * Native semantic/invariant sanity test ONLY (never mixed into Wasm rankings):
  *   gcc -O2 -Wall -Wextra -Werror -DPR_ARENA_NATIVE_TEST -o /tmp/llr_c main.c
  *
- * Node layout:
+ * Negative control build flags (must be rejected by verifier/harness):
+ *   -DPR_ARENA_NEG_ALLOC_IN_REV  (allocates+frees an extra node inside rev_in_place)
+ *   -DPR_ARENA_NEG_COPY_NODE     (copies nodes into fresh allocations inside rev_in_place)
+ *   -DPR_ARENA_NEG_NOOP_BENCH    (bench_build_destroy and bench_e2e return 0)
+ *
+ * Node layout & allocator:
  *   struct Node { int32_t head; struct Node *tail; };
  *   - wasm32: 8 bytes per data node; NULL sentinel (0 bytes, 0 sentinel alloc/free).
- *   - Allocator: size-class free-list + bump pool over a fixed 64 KiB static arena
- *     (matching PreRacket's 1-page 64 KiB linear-memory budget, with zero libc dep).
+ *   - Single unified allocator (`alloc_node` / `free_node`) shared by build,
+ *     destroy, and any path reachable from `rev_in_place`. Tracking is enabled
+ *     only inside `verify_*` exports (`g_track_allocs = 1`), so `rev_in_place`
+ *     has zero instrumentation overhead during timing while any allocation or
+ *     free performed inside `rev_in_place` is observed during verification.
  */
 
 #include <stdint.h>
@@ -43,11 +51,15 @@ static Node g_pool[POOL_CAPACITY];
 static uint32_t g_bump = 0;
 static Node *g_free_head = NULL;
 
-/* Instrumentation counters — used ONLY by verify_* exports, never by bench_*. */
+/* Unified allocator/free observation state — active ONLY during verify_*. */
+static int32_t g_track_allocs = 0;
 static uint32_t g_data_allocs = 0;
 static uint32_t g_data_frees = 0;
 
-static inline Node *alloc_node_fast(void) {
+static inline Node *alloc_node(void) {
+    if (g_track_allocs) {
+        g_data_allocs += 1;
+    }
     if (g_free_head != NULL) {
         Node *n = g_free_head;
         g_free_head = n->tail;
@@ -59,75 +71,95 @@ static inline Node *alloc_node_fast(void) {
     return &g_pool[g_bump++];
 }
 
-static inline void free_node_fast(Node *n) {
+static inline void free_node(Node *n) {
+    if (g_track_allocs) {
+        g_data_frees += 1;
+    }
     n->tail = g_free_head;
     g_free_head = n;
 }
 
-static inline Node *mk_cons_fast(int32_t h, Node *t) {
-    Node *n = alloc_node_fast();
+static inline Node *mk_cons(int32_t h, Node *t) {
+    Node *n = alloc_node();
     n->head = h;
     n->tail = t;
     return n;
 }
 
-/* Core in-place reversal kernel: O(n) time, O(1) stack, 0 allocations, 0 frees. */
+static inline uint32_t mix_step(uint32_t acc, uint32_t v) {
+    return acc * 31u + v + 1u;
+}
+
+/* Core in-place reversal kernel shared by BOTH timed exports and verify_* exports:
+ * O(n) time, O(1) Wasm call stack, 0 allocations, 0 frees. */
 static Node *rev_in_place(Node *xs) {
+#if defined(PR_ARENA_NEG_ALLOC_IN_REV)
+    Node *extra = alloc_node();
+    extra->head = 0;
+    extra->tail = NULL;
+    free_node(extra);
+#endif
     Node *acc = NULL;
     while (xs != NULL) {
         Node *next = xs->tail;
+#if defined(PR_ARENA_NEG_COPY_NODE)
+        Node *fresh = mk_cons(xs->head, acc);
+        free_node(xs);
+        acc = fresh;
+#else
         xs->tail = acc;
         acc = xs;
+#endif
         xs = next;
     }
     return acc;
 }
 
-static Node *build_lcg_fast(int32_t len, int32_t seed) {
+static Node *build_lcg(int32_t len, int32_t seed) {
     Node *acc = NULL;
     uint32_t state = (uint32_t)seed;
     for (int32_t i = 0; i < len; ++i) {
         state = state * 1664525u + 1013904223u;
         int32_t val = (int32_t)((state >> 16) & 31u);
-        acc = mk_cons_fast(val, acc);
+        acc = mk_cons(val, acc);
     }
     return acc;
 }
 
-static Node *build_fixture_fast(int32_t fixture_id) {
+static Node *build_fixture(int32_t fixture_id) {
     switch (fixture_id) {
         case 0:
             return NULL;
         case 1:
-            return mk_cons_fast(42, NULL);
+            return mk_cons(42, NULL);
         case 2:
-            return mk_cons_fast(7, mk_cons_fast(7, mk_cons_fast(3,
-                   mk_cons_fast(7, mk_cons_fast(3, mk_cons_fast(7, NULL))))));
+            return mk_cons(7, mk_cons(7, mk_cons(3,
+                   mk_cons(7, mk_cons(3, mk_cons(7, NULL))))));
         case 3:
-            return mk_cons_fast(10, mk_cons_fast(20, mk_cons_fast(30,
-                   mk_cons_fast(40, mk_cons_fast(50, NULL)))));
+            return mk_cons(10, mk_cons(20, mk_cons(30,
+                   mk_cons(40, mk_cons(50, NULL)))));
         case 4:
-            return mk_cons_fast(-1, mk_cons_fast(0, mk_cons_fast(2147483647,
-                   mk_cons_fast((int32_t)0x80000000u, mk_cons_fast(7, NULL)))));
+            return mk_cons(-1, mk_cons(0, mk_cons(2147483647,
+                   mk_cons((int32_t)0x80000000u, mk_cons(7, NULL)))));
         case 5:
-            return build_lcg_fast(64, 12345);
+            return build_lcg(64, 12345);
         default:
             return NULL;
     }
 }
 
-static int32_t drain_checksum_fast(Node *xs) {
+static int32_t drain_checksum(Node *xs) {
     uint32_t acc = 0;
     while (xs != NULL) {
         Node *next = xs->tail;
-        acc = acc * 31u + (uint32_t)xs->head + 1u;
-        free_node_fast(xs);
+        acc = mix_step(acc, (uint32_t)xs->head);
+        free_node(xs);
         xs = next;
     }
     return (int32_t)acc;
 }
 
-static int32_t drain_at_fast(Node *xs, int32_t idx) {
+static int32_t drain_at(Node *xs, int32_t idx) {
     int32_t found = 0;
     int32_t res = -1;
     int32_t cur = 0;
@@ -137,7 +169,7 @@ static int32_t drain_at_fast(Node *xs, int32_t idx) {
             found = 1;
             res = xs->head;
         }
-        free_node_fast(xs);
+        free_node(xs);
         xs = next;
         cur += 1;
     }
@@ -159,101 +191,64 @@ WASM_EXPORT int32_t fixture_len(int32_t fixture_id) {
 }
 
 WASM_EXPORT int32_t fixture_reverse_at(int32_t fixture_id, int32_t idx) {
-    return drain_at_fast(rev_in_place(build_fixture_fast(fixture_id)), idx);
+    return drain_at(rev_in_place(build_fixture(fixture_id)), idx);
 }
 
 WASM_EXPORT int32_t lcg_reverse_at(int32_t len, int32_t seed, int32_t idx) {
-    return drain_at_fast(rev_in_place(build_lcg_fast(len, seed)), idx);
+    return drain_at(rev_in_place(build_lcg(len, seed)), idx);
 }
 
 WASM_EXPORT int32_t fixture_checksum(int32_t fixture_id) {
-    return drain_checksum_fast(rev_in_place(build_fixture_fast(fixture_id)));
+    return drain_checksum(rev_in_place(build_fixture(fixture_id)));
 }
 
 WASM_EXPORT int32_t lcg_checksum(int32_t len, int32_t seed) {
-    return drain_checksum_fast(rev_in_place(build_lcg_fast(len, seed)));
+    return drain_checksum(rev_in_place(build_lcg(len, seed)));
 }
 
 WASM_EXPORT int32_t smoke_verify(void) {
     uint32_t acc = 0;
     for (int32_t id = 0; id <= 5; ++id) {
-        uint32_t cs = (uint32_t)fixture_checksum(id);
-        acc = acc * 31u + cs + 1u;
+        acc = mix_step(acc, (uint32_t)fixture_checksum(id));
     }
     return (int32_t)acc;
 }
 
 WASM_EXPORT int32_t bench_kernel(int32_t len, int32_t seed, int32_t reps) {
-    Node *xs = build_lcg_fast(len, seed);
+    Node *xs = build_lcg(len, seed);
     for (int32_t r = 0; r < reps; ++r) {
         xs = rev_in_place(xs);
     }
-    return drain_checksum_fast(xs);
+    return drain_checksum(xs);
 }
 
 WASM_EXPORT int32_t bench_build_destroy(int32_t len, int32_t seed, int32_t iters) {
+#if defined(PR_ARENA_NEG_NOOP_BENCH)
+    (void)len; (void)seed; (void)iters;
+    return 0;
+#else
     uint32_t acc = 0;
     for (int32_t i = 0; i < iters; ++i) {
-        acc ^= (uint32_t)drain_checksum_fast(build_lcg_fast(len, seed));
+        acc = mix_step(acc, (uint32_t)drain_checksum(build_lcg(len, seed)));
     }
     return (int32_t)acc;
+#endif
 }
 
 WASM_EXPORT int32_t bench_e2e(int32_t len, int32_t seed, int32_t iters) {
+#if defined(PR_ARENA_NEG_NOOP_BENCH)
+    (void)len; (void)seed; (void)iters;
+    return 0;
+#else
     uint32_t acc = 0;
     for (int32_t i = 0; i < iters; ++i) {
-        acc ^= (uint32_t)drain_checksum_fast(rev_in_place(build_lcg_fast(len, seed)));
+        acc = mix_step(acc, (uint32_t)drain_checksum(rev_in_place(build_lcg(len, seed))));
     }
     return (int32_t)acc;
+#endif
 }
 
-/* --- Isolated Invariant Verification (never called during timing) --- */
-
-static Node *alloc_node_tracked(void) {
-    g_data_allocs += 1;
-    return alloc_node_fast();
-}
-
-static void free_node_tracked(Node *n) {
-    g_data_frees += 1;
-    free_node_fast(n);
-}
-
-static Node *mk_cons_tracked(int32_t h, Node *t) {
-    Node *n = alloc_node_tracked();
-    n->head = h;
-    n->tail = t;
-    return n;
-}
-
-static Node *build_lcg_tracked(int32_t len, int32_t seed) {
-    Node *acc = NULL;
-    uint32_t state = (uint32_t)seed;
-    for (int32_t i = 0; i < len; ++i) {
-        state = state * 1664525u + 1013904223u;
-        int32_t val = (int32_t)((state >> 16) & 31u);
-        acc = mk_cons_tracked(val, acc);
-    }
-    return acc;
-}
-
-static Node *build_fixture_tracked(int32_t fixture_id) {
-    switch (fixture_id) {
-        case 0: return NULL;
-        case 1: return mk_cons_tracked(42, NULL);
-        case 2:
-            return mk_cons_tracked(7, mk_cons_tracked(7, mk_cons_tracked(3,
-                   mk_cons_tracked(7, mk_cons_tracked(3, mk_cons_tracked(7, NULL))))));
-        case 3:
-            return mk_cons_tracked(10, mk_cons_tracked(20, mk_cons_tracked(30,
-                   mk_cons_tracked(40, mk_cons_tracked(50, NULL)))));
-        case 4:
-            return mk_cons_tracked(-1, mk_cons_tracked(0, mk_cons_tracked(2147483647,
-                   mk_cons_tracked((int32_t)0x80000000u, mk_cons_tracked(7, NULL)))));
-        case 5: return build_lcg_tracked(64, 12345);
-        default: return NULL;
-    }
-}
+/* --- Isolated Invariant Verification (observes the EXACT same rev_in_place & allocator) --- */
 
 static uintptr_t g_before_addrs[POOL_CAPACITY];
 static int32_t g_before_vals[POOL_CAPACITY];
@@ -299,7 +294,7 @@ static int32_t verify_list_invariants(Node *xs, int32_t expected_len) {
 
     while (rev != NULL) {
         Node *next = rev->tail;
-        free_node_tracked(rev);
+        free_node(rev);
         rev = next;
     }
 
@@ -314,16 +309,22 @@ WASM_EXPORT int32_t verify_invariants(int32_t fixture_id) {
     if (len < 0) return -1;
     g_data_allocs = 0;
     g_data_frees = 0;
-    Node *xs = build_fixture_tracked(fixture_id);
-    return verify_list_invariants(xs, len);
+    g_track_allocs = 1;
+    Node *xs = build_fixture(fixture_id);
+    int32_t errs = verify_list_invariants(xs, len);
+    g_track_allocs = 0;
+    return errs;
 }
 
 WASM_EXPORT int32_t verify_lcg_invariants(int32_t len, int32_t seed) {
     if (len < 0 || len > POOL_CAPACITY) return -1;
     g_data_allocs = 0;
     g_data_frees = 0;
-    Node *xs = build_lcg_tracked(len, seed);
-    return verify_list_invariants(xs, len);
+    g_track_allocs = 1;
+    Node *xs = build_lcg(len, seed);
+    int32_t errs = verify_list_invariants(xs, len);
+    g_track_allocs = 0;
+    return errs;
 }
 
 #if defined(PR_ARENA_NATIVE_TEST)

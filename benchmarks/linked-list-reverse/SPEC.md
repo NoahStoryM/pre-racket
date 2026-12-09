@@ -5,13 +5,14 @@
 
 ## 1. Objective & Algorithm Contract
 
-Reverse a singly linked list of 32-bit signed integers (`i32`) **in place**, reusing every existing data node cell with **zero data-node allocations** and **zero data-node frees** during the reversal phase, in $O(n)$ time and $O(1)$ call-stack space (iterative / tail-call loop).
+Reverse a singly linked list of 32-bit signed integers (`i32`) **in place**, reusing every existing data node cell with **zero data-node allocations** and **zero data-node frees** during the reversal phase, in $O(n)$ time.
 
-After verification or checksum draining, **every** allocated node (data nodes and any heap-allocated sentinel) must be freed before any exported function returns.
+- **Wasm call-stack space:** C, Zig, Rust, and PreRacket under `#:opt? #t` (where `$rev_onto` is lowered to an iterative Wasm `(loop $tail ...)`) execute reversal in $O(1)$ Wasm call-stack space. PreRacket under `#:opt? #f` emits a direct self-recursive `call $rev_onto` and therefore uses $O(n)$ Wasm call-stack space; `#:opt? #f` is retained as a correctness and optimization-baseline target, not as an $O(1)$-stack configuration.
+- **Complete disposal:** After verification or checksum draining, **every** allocated node (data nodes and any heap-allocated sentinel) must be freed before any exported function returns.
 
 ## 2. Arithmetic & Deterministic Input Encoding
 
-- All integer arithmetic in fixture generation and checksums uses **32-bit two's-complement wrapping arithmetic** (`mod 2^32`, returned as signed `i32` on the Wasm boundary).
+- All integer arithmetic in fixture generation, checksums, and repeat accumulators uses **32-bit two's-complement wrapping arithmetic** (`mod 2^32`, returned as signed `i32` on the Wasm boundary).
 - **Deterministic LCG generator** (`build_lcg(len, seed)`):
   - Start with `acc = Nil`, `state = uint32(seed)`.
   - For `i = 0 .. len - 1`:
@@ -26,6 +27,10 @@ After verification or checksum draining, **every** allocated node (data nodes an
     - `h = (h * 31 + uint32(x) + 1) mod 2^32`
   - Return `int32(h)`.
   - Note: Checksums are used for anti-DCE and fast sanity digests, **never** as a sole substitute for full output sequence verification.
+- **Non-cancelling repeat accumulator** (`mix_step(acc, x)`):
+  - Used by `bench_build_destroy` and `bench_e2e` across repeated iterations so that even iteration counts (e.g., `200`, `100`) cannot cancel to `0` as XOR would:
+    - `acc = (acc * 31 + uint32(x) + 1) mod 2^32`
+  - Every `bench_build_destroy` and `bench_e2e` call is verified against independent non-zero digests in `fixtures.json` (both at `iters = 1, 2, 3` and at the measured iteration counts `200` and `100`).
 
 ## 3. Canonical Fixtures (`fixtures.json`)
 
@@ -40,7 +45,7 @@ Generated and independently verified by `benchmarks/linked-list-reverse/tests/ge
 | `4` | `signed_extremes` | `5` | `[-1, 0, 2147483647, -2147483648, 7]` | Signed 32-bit boundary values |
 | `5` | `lcg_64` | `64` | `build_lcg(64, 12345)` | Medium length with heavy duplicates in `[0, 31]` |
 
-Additional parametric LCG cases verified: `(len, seed)` ∈ `{(0, 12345), (1, 12345), (16, 42), (64, 12345), (512, 12345), (2048, 12345)}`.
+Additional parametric LCG cases verified: `(len, seed)` ∈ `{(0, 12345), (1, 12345), (16, 42), (64, 12345), (512, 12345), (2048, 12345)}`. Full element-by-element reversed outputs are checked for all canonical fixtures `0..5` and all parametric cases with `len <= 64`, alongside checksums and full physical-identity / allocator invariants for all 12 cases (including `512` and `2048`).
 
 ## 4. Shared Wasm32 Export ABI
 
@@ -55,27 +60,28 @@ All four implementations (`pre-racket.rkt`, `main.c`, `main.zig`, `main.rs`) tar
 | `lcg_checksum` | `(i32, i32) -> i32` | Build LCG list, reverse once in place, drain rolling checksum while freeing all nodes. |
 | `smoke_verify` | `() -> i32` | 0-arg digest combining `fixture_checksum(0..5)` (`1897259247`); runnable directly by `wasm-interp --run-all-exports`. |
 | `bench_kernel` | `(i32, i32, i32) -> i32` | Build ONE LCG list `(len, seed)`, reverse in place `reps` times, drain checksum and free all nodes. |
-| `bench_build_destroy` | `(i32, i32, i32) -> i32` | Run `iters` iterations of build + checksum-drain/destroy **without** reversal; XOR-accumulate checksums. |
-| `bench_e2e` | `(i32, i32, i32) -> i32` | Run `iters` iterations of build + 1 reversal + checksum-drain/destroy; XOR-accumulate checksums. |
+| `bench_build_destroy` | `(i32, i32, i32) -> i32` | Run `iters` iterations of build + checksum-drain/destroy **without** reversal; accumulate via `mix_step`. |
+| `bench_e2e` | `(i32, i32, i32) -> i32` | Run `iters` iterations of build + 1 reversal + checksum-drain/destroy; accumulate via `mix_step`. |
 
-C, Zig, and Rust additionally export isolated invariant-checking entry points (`verify_invariants(fixture_id) -> i32` and `verify_lcg_invariants(len, seed) -> i32`, returning `0` on full pass) that are **never** called during timed runs. PreRacket verifies the exact same invariants via isolated WAT instrumentation in `benchmarks/harness/run_wasm.mjs`, static WAT assertions, and Path A linear leak detection.
+C, Zig, and Rust additionally export isolated invariant-checking entry points (`verify_invariants(fixture_id) -> i32` and `verify_lcg_invariants(len, seed) -> i32`, returning `0` on full pass) that execute the **exact same reversal function** as the timed exports (`rev_in_place` in C, `revInPlace` in Zig, `algo::rev_in_place` in Rust) while observing real heap allocations and frees reachable from that kernel (`g_track_allocs` in C/Zig's single allocator; `CountingAlloc` `#[global_allocator]` wrapping `std::alloc::System` in Rust). These `verify_*` exports are **never** called during timed runs. PreRacket verifies the exact same invariants via isolated WAT instrumentation in `benchmarks/harness/run_wasm.mjs`, static WAT assertions, and Path A linear leak detection.
 
-## 5. Required Invariants & Representation Disclosure
+## 5. Required Invariants, Pre-Timing Gate & Representation Disclosure
 
-Every implementation must pass all five invariants before any timing is considered valid:
+`benchmarks/harness/run_wasm.mjs` enforces a mandatory pre-timing gate: **`wasm-validate` and all five invariants must pass before any `--bench` timing executes** (passing `--bench` without verification is rejected).
 
-1. **Full output order:** For every canonical fixture `0..5`, the external harness queries every index `0 .. len-1` via `fixture_reverse_at` and compares the complete sequence against `fixtures.json`.
+1. **Full output order:** For every canonical fixture `0..5` and every parametric case with `len <= 64`, the external harness queries every index `0 .. len-1` via `fixture_reverse_at` / `lcg_reverse_at` and compares the complete sequence against `fixtures.json`, plus checks non-zero digests for `bench_build_destroy` and `bench_e2e`.
 2. **Real data-node identity:** Every data node's physical heap address before reversal (`before_ptr[0..n-1]`) must match its physical heap address after reversal in exact reverse order (`after_ptr[k] == before_ptr[n - 1 - k]`). Duplicate values (`[7, 7, 3, 7, 3, 7]`, LCG values in `[0, 31]`) cannot satisfy this check via value copying or fresh allocation.
-3. **Zero data-node allocation during reversal:** `data_allocs_during_rev == 0` and `data_frees_during_rev == 0`.
+3. **Zero data-node allocation during reversal:** `data_allocs_during_rev == 0` and `data_frees_during_rev == 0` observed on the actual reversal function.
 4. **Complete disposal:** `total_allocs == total_frees` before any export returns (zero leaks).
-5. **Separated build/destroy and sentinel costs:**
+5. **Negative controls (`tests/negative_controls.mjs`):** Automated negative tests verify that (a) extra allocation+free during reversal fails, (b) copying/allocating nodes during reversal fails, (c) no-op `bench_build_destroy` / `bench_e2e` exports returning `0` fail, and (d) standalone `--bench` without invariant verification fails.
+6. **Separated build/destroy and sentinel costs:**
 
 | Language | Data Node Layout (`wasm32`) | Sentinel Representation | Sentinel Alloc/Free per Reversal | Allocator | Safety / `unsafe` |
 |---|---|---|---|---|---|
 | **PreRacket** | `(Box (⊕ Nil (Cons i32)))`: 12 B (`tag`, `head`, `tail`) | Boxed `Nil` (12 B heap cell) | **1 alloc / 1 free** (`mk_nil` / `debox`) | Built-in 1-page (64 KiB) size-class free-list + bump | Statically checked linear ownership; zero `unsafe` |
 | **C** | `struct Node { int32_t head; Node *tail; }`: 8 B | `NULL` pointer (0 B) | **0 / 0** | Freestanding 4096-node (32 KiB) free-list + bump pool | Manual memory management; no bounds/lifetime checks |
 | **Zig** | `struct { head: i32, tail: ?*Node }`: 8 B | `null` optional pointer (0 B) | **0 / 0** | Freestanding 4096-node (32 KiB) free-list + bump pool | Optional pointer null-safety; manual lifetime management |
-| **Rust** | `struct Node { head: i32, tail: Option<Box<Node>> }`: 8 B | `None` null-pointer niche (0 B) | **0 / 0** | Rust `std` global allocator (`dlmalloc` on `wasm32`) | `#![forbid(unsafe_code)]`; idiomatic `Option<Box<Node>>` / `take()` |
+| **Rust** | `struct Node { head: i32, tail: Option<Box<Node>> }`: 8 B | `None` null-pointer niche (0 B) | **0 / 0** | Rust `std` global allocator (`dlmalloc` on `wasm32`) via `CountingAlloc` wrapper | `#![deny(unsafe_code)]` crate-wide; `#![forbid(unsafe_code)]` on `mod algo` (all list & bench code uses safe `Option<Box<Node>>` / `take()`); narrow `#[allow(unsafe_code)]` only on thin `#[no_mangle] pub extern "C" fn` ABI export shims and `GlobalAlloc` forwarding |
 
 ## 6. Memory Envelope
 
@@ -92,6 +98,6 @@ python3 benchmarks/linked-list-reverse/tests/gen_fixtures.py --check
 # 2. Run PreRacket Path A + Path C (WABT opt-off/opt-on) correctness suite
 PRE_RACKET_REQUIRE_WABT=1 raco test benchmarks/linked-list-reverse/tests/linked-list-reverse.rkt
 
-# 3. Full reproducible build + verification + timing across all available wasm32 toolchains
+# 3. Full reproducible build + verification + negative controls + timing across all available wasm32 toolchains
 bash benchmarks/harness/build_and_run.sh --bench
 ```

@@ -102,7 +102,6 @@
       (check-equal? (eval-pre-racket-export checked 'fixture_checksum (list id) #:fuel 2000000)
                     (eval-ok (list expected-cs))
                     (format "Path A fixture_checksum mismatch for ~a" name))
-      ;; Verify EVERY element of the reversed sequence against independent expected output.
       (define actual-seq
         (for/list ([idx (in-range len)])
           (define res (eval-pre-racket-export checked 'fixture_reverse_at (list id idx) #:fuel 2000000))
@@ -111,23 +110,34 @@
       (check-equal? actual-seq expected-seq
                     (format "Path A full output sequence mismatch for ~a" name))))
 
-  (test-case "Path A: parametric LCG cases and repeated in-place kernel parity"
+  (test-case "Path A: parametric LCG cases, kernel parity, and non-zero timed export digests"
     (for ([pc (in-list parametric)]
           #:when (<= (hash-ref pc 'length) 64))
       (define len (hash-ref pc 'length))
       (define seed (hash-ref pc 'seed))
       (define exp-rev (hash-ref pc 'expected_reversed_checksum))
       (define exp-in (hash-ref pc 'expected_input_checksum))
+      (define bd-digests (hash-ref pc 'expected_build_destroy_digests))
+      (define e2e-digests (hash-ref pc 'expected_e2e_digests))
       (check-equal? (eval-pre-racket-export checked 'lcg_checksum (list len seed) #:fuel 2000000)
                     (eval-ok (list exp-rev))
                     (format "Path A lcg_checksum mismatch len=~a seed=~a" len seed))
-      ;; Odd reps (3) -> reversed; even reps (4) -> original order.
       (check-equal? (eval-pre-racket-export checked 'bench_kernel (list len seed 3) #:fuel 2000000)
                     (eval-ok (list exp-rev))
                     (format "Path A bench_kernel odd reps mismatch len=~a" len))
       (check-equal? (eval-pre-racket-export checked 'bench_kernel (list len seed 4) #:fuel 2000000)
                     (eval-ok (list exp-in))
-                    (format "Path A bench_kernel even reps mismatch len=~a" len))))
+                    (format "Path A bench_kernel even reps mismatch len=~a" len))
+      (for ([k (in-list '(1 2 3))])
+        (define key (string->symbol (number->string k)))
+        (define exp-bd (hash-ref bd-digests key))
+        (define exp-e2e (hash-ref e2e-digests key))
+        (check-equal? (eval-pre-racket-export checked 'bench_build_destroy (list len seed k) #:fuel 2000000)
+                      (eval-ok (list exp-bd))
+                      (format "Path A bench_build_destroy mismatch len=~a iters=~a" len k))
+        (check-equal? (eval-pre-racket-export checked 'bench_e2e (list len seed k) #:fuel 2000000)
+                      (eval-ok (list exp-e2e))
+                      (format "Path A bench_e2e mismatch len=~a iters=~a" len k)))))
 
   (test-case "Static WAT invariant: rev_onto performs 0 allocations and only 1 sentinel free (opt?=#f/#t)"
     (for ([opt? (in-list '(#f #t))])

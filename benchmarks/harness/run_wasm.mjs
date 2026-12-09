@@ -3,6 +3,14 @@
  * Shared wasm32 verification, instrumentation, and timing harness for
  * PreRacket Arena — Workload 1: linked-list-reverse.
  *
+ * Strict ordering:
+ *   1. `wasm-validate` MUST exist and PASS (required before execution/timing).
+ *   2. Full output order, checksums, and non-zero `bench_build_destroy` / `bench_e2e`
+ *      digests (at iters=1,2,3 AND measured counts) MUST match `fixtures.json`.
+ *   3. Real physical node identity, 0 data-node alloc/free during reversal, and
+ *      complete disposal MUST PASS before `--bench` is allowed to run.
+ *   4. Timing runs strictly on the UNINSTRUMENTED `.wasm` binary.
+ *
  * Usage:
  *   node benchmarks/harness/run_wasm.mjs \
  *     --name pre-racket-opt-on \
@@ -49,6 +57,12 @@ function parseArgs(argv) {
 function assertEq(actual, expected, msg) {
   if (actual !== expected) {
     throw new Error(`ASSERTION FAILED: ${msg}: expected ${expected}, got ${actual}`);
+  }
+}
+
+function assertTrue(cond, msg) {
+  if (!cond) {
+    throw new Error(`ASSERTION FAILED: ${msg}`);
   }
 }
 
@@ -132,7 +146,6 @@ function collectStaticMetrics(wasmPath, watPath) {
 function instrumentPreRacketWat(watText) {
   let out = watText;
 
-  // 1. Insert host hook imports right after `(module\n`
   const imports = [
     `  (import "env" "on_alloc" (func $hook_alloc (param i32)))`,
     `  (import "env" "on_free" (func $hook_free (param i32)))`,
@@ -141,10 +154,8 @@ function instrumentPreRacketWat(watText) {
   ].join("\n");
   out = out.replace(/^\(module\s*\n/, `(module\n${imports}\n`);
 
-  // 2. Export linear memory so the host can walk list nodes directly
   out = out.replace(/\(memory 1 1\)/, `(memory (export "memory") 1 1)`);
 
-  // 3. Rename $alloc-12 -> $alloc-12-raw and wrap it
   out = out.replace(/\(func\s+\$alloc-12\b/, `(func $alloc-12-raw`);
   const allocWrapper = `
   (func $alloc-12 (result i32)
@@ -154,7 +165,6 @@ function instrumentPreRacketWat(watText) {
     (call $hook_alloc)
     (local.get $p))`;
 
-  // 4. Rename $free-12 -> $free-12-raw and wrap it
   out = out.replace(/\(func\s+\$free-12\b/, `(func $free-12-raw`);
   const freeWrapper = `
   (func $free-12 (param $p i32)
@@ -163,7 +173,6 @@ function instrumentPreRacketWat(watText) {
     (local.get $p)
     (call $free-12-raw))`;
 
-  // 5. Rename $rev_in_place -> $rev_in_place_raw and wrap it
   out = out.replace(/\(func\s+\$rev_in_place\b/, `(func $rev_in_place_raw`);
   const revWrapper = `
   (func $rev_in_place (param $xs i32) (result i32)
@@ -176,7 +185,6 @@ function instrumentPreRacketWat(watText) {
     (call $hook_rev_exit)
     (local.get $res))`;
 
-  // Append wrappers before the closing `)` of the module
   const lastParen = out.lastIndexOf(")");
   out = `${out.slice(0, lastParen)}\n${allocWrapper}\n${freeWrapper}\n${revWrapper}\n)\n`;
   return out;
@@ -216,7 +224,7 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
         if (seen.has(p)) throw new Error(`Cycle detected at ptr ${p}`);
         seen.add(p);
         const tag = memView.getInt32(p, true);
-        if (tag === 0) break; // Nil sentinel
+        if (tag === 0) break;
         if (tag !== 1) throw new Error(`Invalid node tag ${tag} at ptr ${p}`);
         const head = memView.getInt32(p + 4, true);
         const tail = memView.getInt32(p + 8, true);
@@ -265,7 +273,6 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
       assertEq(beforeNodes.length, expectedLen, `${label}: pre-rev length`);
       assertEq(afterNodes.length, expectedLen, `${label}: post-rev length`);
 
-      // Real physical node pointer identity check (duplicates cannot substitute!)
       for (let k = 0; k < expectedLen; k++) {
         const orig = beforeNodes[expectedLen - 1 - k];
         const post = afterNodes[k];
@@ -278,13 +285,8 @@ async function verifyPreRacketDynamicInvariants(watPath, fixtures) {
 
       // PreRacket sentinel separation:
       //   rev_in_place allocates 1 Nil sentinel (mk_nil) and rev_onto frees 1 Nil sentinel.
-      //   Data-node allocs during reversal = revAllocs - 1 === 0.
-      //   Data-node frees during reversal  = revFrees - 1  === 0.
       assertEq(revAllocs, 1, `${label}: total allocs during rev (expected 0 data + 1 Nil sentinel)`);
       assertEq(revFrees, 1, `${label}: total frees during rev (expected 0 data + 1 Nil sentinel)`);
-
-      // Full disposal check:
-      //   totalAllocs = expectedLen (data) + 1 (build Nil) + 1 (rev Nil) = expectedLen + 2
       assertEq(totalAllocs, expectedLen + 2, `${label}: total allocs (data + 2 sentinels)`);
       assertEq(totalFrees, totalAllocs, `${label}: zero-leak disposal (total_frees === total_allocs)`);
 
@@ -335,16 +337,17 @@ function summarizeNs(samplesNs) {
 }
 
 function timeFn(fn, warmup, trials, expectedResult, label) {
+  assertTrue(expectedResult !== null && expectedResult !== undefined, `${label}: expectedResult required`);
   for (let w = 0; w < warmup; w++) {
     const r = fn();
-    if (expectedResult !== null) assertEq(r, expectedResult, `${label} warmup ${w}`);
+    assertEq(r, expectedResult, `${label} warmup ${w}`);
   }
   const samples = [];
   for (let t = 0; t < trials; t++) {
     const t0 = process.hrtime.bigint();
     const r = fn();
     const t1 = process.hrtime.bigint();
-    if (expectedResult !== null) assertEq(r, expectedResult, `${label} trial ${t}`);
+    assertEq(r, expectedResult, `${label} trial ${t}`);
     samples.push(Number(t1 - t0));
   }
   return summarizeNs(samples);
@@ -354,9 +357,12 @@ async function main() {
   const args = parseArgs(process.argv);
   const fixtures = JSON.parse(fs.readFileSync(args.fixtures, "utf8"));
 
-  // 1. Validate uninstrumented Wasm with wasm-validate if available
+  // 1. Validate uninstrumented Wasm with wasm-validate (REQUIRED, not optional!)
   const valOut = tryExec("wasm-validate", [args.wasm]);
-  const wasmValidated = valOut !== null;
+  if (valOut === null) {
+    throw new Error(`wasm-validate not found on PATH; cannot validate ${args.wasm}`);
+  }
+  const wasmValidated = true;
 
   // 2. Instantiate uninstrumented Wasm in Node.js V8 WebAssembly
   const wasmBytes = fs.readFileSync(args.wasm);
@@ -386,12 +392,20 @@ async function main() {
       pc.expected_reversed_checksum,
       `${args.name}: lcg_checksum(${pc.length}, ${pc.seed})`
     );
-    for (const [idxStr, expVal] of Object.entries(pc.sample_expected)) {
-      assertEq(
-        ex.lcg_reverse_at(pc.length, pc.seed, Number(idxStr)),
-        expVal,
-        `${args.name}: lcg_reverse_at(${pc.length}, ${idxStr})`
-      );
+    if (Array.isArray(pc.expected_reversed)) {
+      const actualSeq = [];
+      for (let i = 0; i < pc.length; i++) {
+        actualSeq.push(ex.lcg_reverse_at(pc.length, pc.seed, i));
+      }
+      assertArrayEq(actualSeq, pc.expected_reversed, `${args.name}: full lcg seq(${pc.length})`);
+    } else {
+      for (const [idxStr, expVal] of Object.entries(pc.sample_expected)) {
+        assertEq(
+          ex.lcg_reverse_at(pc.length, pc.seed, Number(idxStr)),
+          expVal,
+          `${args.name}: lcg_reverse_at(${pc.length}, ${idxStr})`
+        );
+      }
     }
     assertEq(
       ex.bench_kernel(pc.length, pc.seed, 3),
@@ -403,9 +417,33 @@ async function main() {
       pc.expected_input_checksum,
       `${args.name}: bench_kernel even reps (${pc.length})`
     );
+
+    // Non-cancelling verification of bench_build_destroy and bench_e2e for iters=1,2,3 (and measured counts)
+    for (const [itersStr, expBd] of Object.entries(pc.expected_build_destroy_digests)) {
+      const iters = Number(itersStr);
+      if (pc.length > 0) {
+        assertTrue(expBd !== 0, `${args.name}: expected_build_destroy_digest must be nonzero`);
+      }
+      assertEq(
+        ex.bench_build_destroy(pc.length, pc.seed, iters),
+        expBd,
+        `${args.name}: bench_build_destroy(${pc.length}, ${pc.seed}, ${iters})`
+      );
+    }
+    for (const [itersStr, expE2e] of Object.entries(pc.expected_e2e_digests)) {
+      const iters = Number(itersStr);
+      if (pc.length > 0) {
+        assertTrue(expE2e !== 0, `${args.name}: expected_e2e_digest must be nonzero`);
+      }
+      assertEq(
+        ex.bench_e2e(pc.length, pc.seed, iters),
+        expE2e,
+        `${args.name}: bench_e2e(${pc.length}, ${pc.seed}, ${iters})`
+      );
+    }
   }
 
-  // 4. Real physical node identity, 0 data-node allocs during rev, full disposal
+  // 4. Real physical node identity, 0 data-node allocs during rev, full disposal (REQUIRED!)
   let invariantReport = null;
   if (typeof ex.verify_invariants === "function") {
     for (const fx of fixtures.canonical_fixtures) {
@@ -424,6 +462,7 @@ async function main() {
       physical_identity_verified: true,
       zero_data_alloc_during_rev: true,
       zero_leak_disposal: true,
+      cases_verified: fixtures.canonical_fixtures.length + fixtures.parametric_lcg_cases.length,
     };
   } else if (args.preRacketWat) {
     const dynCases = await verifyPreRacketDynamicInvariants(args.preRacketWat, fixtures);
@@ -435,7 +474,19 @@ async function main() {
       zero_leak_disposal: true,
       cases_verified: dynCases.length,
     };
+  } else {
+    throw new Error(
+      `${args.name}: invariant verification missing (neither verify_invariants export nor --pre-racket-wat provided)`
+    );
   }
+
+  assertTrue(
+    wasmValidated &&
+      invariantReport.physical_identity_verified &&
+      invariantReport.zero_data_alloc_during_rev &&
+      invariantReport.zero_leak_disposal,
+    `${args.name}: validation and resource invariants must pass before timing`
+  );
 
   const staticMetrics = collectStaticMetrics(args.wasm, args.preRacketWat);
 
@@ -449,7 +500,7 @@ async function main() {
     timings: null,
   };
 
-  // 5. Optional timing (strictly on uninstrumented Wasm!)
+  // 5. Optional timing (strictly on uninstrumented Wasm, with non-zero digest assertions!)
   if (args.bench) {
     const case512 = fixtures.parametric_lcg_cases.find((c) => c.length === 512);
     const case2048 = fixtures.parametric_lcg_cases.find((c) => c.length === 2048);
@@ -465,14 +516,14 @@ async function main() {
       () => ex.bench_build_destroy(512, 12345, 200),
       args.warmup,
       args.trials,
-      0, // even iters XOR of identical checksums == 0
+      case512.expected_build_destroy_digests["200"],
       "bench_build_destroy(512, 200)"
     );
     const e2e512 = timeFn(
       () => ex.bench_e2e(512, 12345, 200),
       args.warmup,
       args.trials,
-      0, // even iters XOR of identical checksums == 0
+      case512.expected_e2e_digests["200"],
       "bench_e2e(512, 200)"
     );
 
@@ -487,14 +538,14 @@ async function main() {
       () => ex.bench_build_destroy(2048, 12345, 100),
       args.warmup,
       args.trials,
-      0,
+      case2048.expected_build_destroy_digests["100"],
       "bench_build_destroy(2048, 100)"
     );
     const e2e2048 = timeFn(
       () => ex.bench_e2e(2048, 12345, 100),
       args.warmup,
       args.trials,
-      0,
+      case2048.expected_e2e_digests["100"],
       "bench_e2e(2048, 100)"
     );
 

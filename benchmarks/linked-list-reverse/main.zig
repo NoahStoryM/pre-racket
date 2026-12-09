@@ -4,11 +4,14 @@
 //   zig build-exe main.zig -target wasm32-freestanding -O ReleaseFast \
 //     -fno-entry -rdynamic -femit-bin=linked-list-reverse-zig.wasm
 //
-// Node layout:
+// Node layout & allocator:
 //   const Node = struct { head: i32, tail: ?*Node };
 //   - wasm32: 8 bytes per data node; `null` sentinel (0 bytes, 0 sentinel alloc/free).
-//   - Allocator: size-class free-list + bump pool over a fixed 64 KiB envelope
-//     (4096 nodes = 32 KiB on wasm32), zero libc / WASI dependencies.
+//   - Single unified allocator (`allocNode` / `freeNode`) shared by build, destroy,
+//     and any path reachable from `revInPlace`. Tracking is active ONLY during
+//     `verify_*` exports (`g_track_allocs = true`), so `revInPlace` has zero
+//     instrumentation overhead during timing while any allocation/free inside
+//     `revInPlace` is caught during verification.
 
 const POOL_CAPACITY: usize = 4096;
 
@@ -21,11 +24,15 @@ var g_pool: [POOL_CAPACITY]Node = undefined;
 var g_bump: usize = 0;
 var g_free_head: ?*Node = null;
 
-// Instrumentation counters — used ONLY by verify_* exports, never by bench_*.
+// Unified allocator/free observation state — active ONLY during verify_*.
+var g_track_allocs: bool = false;
 var g_data_allocs: u32 = 0;
 var g_data_frees: u32 = 0;
 
-inline fn allocNodeFast() *Node {
+inline fn allocNode() *Node {
+    if (g_track_allocs) {
+        g_data_allocs += 1;
+    }
     if (g_free_head) |n| {
         g_free_head = n.tail;
         return n;
@@ -38,18 +45,26 @@ inline fn allocNodeFast() *Node {
     return n;
 }
 
-inline fn freeNodeFast(n: *Node) void {
+inline fn freeNode(n: *Node) void {
+    if (g_track_allocs) {
+        g_data_frees += 1;
+    }
     n.tail = g_free_head;
     g_free_head = n;
 }
 
-inline fn mkConsFast(h: i32, t: ?*Node) *Node {
-    const n = allocNodeFast();
+inline fn mkCons(h: i32, t: ?*Node) *Node {
+    const n = allocNode();
     n.* = .{ .head = h, .tail = t };
     return n;
 }
 
-// Core in-place reversal kernel: O(n) time, O(1) stack, 0 allocations, 0 frees.
+inline fn mixStep(acc: u32, v: u32) u32 {
+    return acc *% 31 +% v +% 1;
+}
+
+// Core in-place reversal kernel shared by BOTH timed exports and verify_* exports:
+// O(n) time, O(1) Wasm call stack, 0 allocations, 0 frees.
 fn revInPlace(xs_in: ?*Node) ?*Node {
     var xs = xs_in;
     var acc: ?*Node = null;
@@ -62,44 +77,44 @@ fn revInPlace(xs_in: ?*Node) ?*Node {
     return acc;
 }
 
-fn buildLcgFast(len: i32, seed: i32) ?*Node {
+fn buildLcg(len: i32, seed: i32) ?*Node {
     var acc: ?*Node = null;
     var state: u32 = @bitCast(seed);
     var i: i32 = 0;
     while (i < len) : (i += 1) {
         state = state *% 1664525 +% 1013904223;
         const val: i32 = @intCast((state >> 16) & 31);
-        acc = mkConsFast(val, acc);
+        acc = mkCons(val, acc);
     }
     return acc;
 }
 
-fn buildFixtureFast(fixture_id: i32) ?*Node {
+fn buildFixture(fixture_id: i32) ?*Node {
     return switch (fixture_id) {
         0 => null,
-        1 => mkConsFast(42, null),
-        2 => mkConsFast(7, mkConsFast(7, mkConsFast(3, mkConsFast(7, mkConsFast(3, mkConsFast(7, null)))))),
-        3 => mkConsFast(10, mkConsFast(20, mkConsFast(30, mkConsFast(40, mkConsFast(50, null))))),
-        4 => mkConsFast(-1, mkConsFast(0, mkConsFast(2147483647, mkConsFast(-2147483648, mkConsFast(7, null))))),
-        5 => buildLcgFast(64, 12345),
+        1 => mkCons(42, null),
+        2 => mkCons(7, mkCons(7, mkCons(3, mkCons(7, mkCons(3, mkCons(7, null)))))),
+        3 => mkCons(10, mkCons(20, mkCons(30, mkCons(40, mkCons(50, null))))),
+        4 => mkCons(-1, mkCons(0, mkCons(2147483647, mkCons(-2147483648, mkCons(7, null))))),
+        5 => buildLcg(64, 12345),
         else => null,
     };
 }
 
-fn drainChecksumFast(xs_in: ?*Node) i32 {
+fn drainChecksum(xs_in: ?*Node) i32 {
     var xs = xs_in;
     var acc: u32 = 0;
     while (xs) |node| {
         const next = node.tail;
         const h: u32 = @bitCast(node.head);
-        acc = acc *% 31 +% h +% 1;
-        freeNodeFast(node);
+        acc = mixStep(acc, h);
+        freeNode(node);
         xs = next;
     }
     return @bitCast(acc);
 }
 
-fn drainAtFast(xs_in: ?*Node, idx: i32) i32 {
+fn drainAt(xs_in: ?*Node, idx: i32) i32 {
     var xs = xs_in;
     var found = false;
     var res: i32 = -1;
@@ -110,7 +125,7 @@ fn drainAtFast(xs_in: ?*Node, idx: i32) i32 {
             found = true;
             res = node.head;
         }
-        freeNodeFast(node);
+        freeNode(node);
         xs = next;
         cur += 1;
     }
@@ -132,19 +147,19 @@ export fn fixture_len(fixture_id: i32) i32 {
 }
 
 export fn fixture_reverse_at(fixture_id: i32, idx: i32) i32 {
-    return drainAtFast(revInPlace(buildFixtureFast(fixture_id)), idx);
+    return drainAt(revInPlace(buildFixture(fixture_id)), idx);
 }
 
 export fn lcg_reverse_at(len: i32, seed: i32, idx: i32) i32 {
-    return drainAtFast(revInPlace(buildLcgFast(len, seed)), idx);
+    return drainAt(revInPlace(buildLcg(len, seed)), idx);
 }
 
 export fn fixture_checksum(fixture_id: i32) i32 {
-    return drainChecksumFast(revInPlace(buildFixtureFast(fixture_id)));
+    return drainChecksum(revInPlace(buildFixture(fixture_id)));
 }
 
 export fn lcg_checksum(len: i32, seed: i32) i32 {
-    return drainChecksumFast(revInPlace(buildLcgFast(len, seed)));
+    return drainChecksum(revInPlace(buildLcg(len, seed)));
 }
 
 export fn smoke_verify() i32 {
@@ -152,26 +167,26 @@ export fn smoke_verify() i32 {
     var id: i32 = 0;
     while (id <= 5) : (id += 1) {
         const cs: u32 = @bitCast(fixture_checksum(id));
-        acc = acc *% 31 +% cs +% 1;
+        acc = mixStep(acc, cs);
     }
     return @bitCast(acc);
 }
 
 export fn bench_kernel(len: i32, seed: i32, reps: i32) i32 {
-    var xs = buildLcgFast(len, seed);
+    var xs = buildLcg(len, seed);
     var r: i32 = 0;
     while (r < reps) : (r += 1) {
         xs = revInPlace(xs);
     }
-    return drainChecksumFast(xs);
+    return drainChecksum(xs);
 }
 
 export fn bench_build_destroy(len: i32, seed: i32, iters: i32) i32 {
     var acc: u32 = 0;
     var i: i32 = 0;
     while (i < iters) : (i += 1) {
-        const cs: u32 = @bitCast(drainChecksumFast(buildLcgFast(len, seed)));
-        acc ^= cs;
+        const cs: u32 = @bitCast(drainChecksum(buildLcg(len, seed)));
+        acc = mixStep(acc, cs);
     }
     return @bitCast(acc);
 }
@@ -180,53 +195,13 @@ export fn bench_e2e(len: i32, seed: i32, iters: i32) i32 {
     var acc: u32 = 0;
     var i: i32 = 0;
     while (i < iters) : (i += 1) {
-        const cs: u32 = @bitCast(drainChecksumFast(revInPlace(buildLcgFast(len, seed))));
-        acc ^= cs;
+        const cs: u32 = @bitCast(drainChecksum(revInPlace(buildLcg(len, seed))));
+        acc = mixStep(acc, cs);
     }
     return @bitCast(acc);
 }
 
-// --- Isolated Invariant Verification (never called during timing) ---
-
-fn allocNodeTracked() *Node {
-    g_data_allocs += 1;
-    return allocNodeFast();
-}
-
-fn freeNodeTracked(n: *Node) void {
-    g_data_frees += 1;
-    freeNodeFast(n);
-}
-
-fn mkConsTracked(h: i32, t: ?*Node) *Node {
-    const n = allocNodeTracked();
-    n.* = .{ .head = h, .tail = t };
-    return n;
-}
-
-fn buildLcgTracked(len: i32, seed: i32) ?*Node {
-    var acc: ?*Node = null;
-    var state: u32 = @bitCast(seed);
-    var i: i32 = 0;
-    while (i < len) : (i += 1) {
-        state = state *% 1664525 +% 1013904223;
-        const val: i32 = @intCast((state >> 16) & 31);
-        acc = mkConsTracked(val, acc);
-    }
-    return acc;
-}
-
-fn buildFixtureTracked(fixture_id: i32) ?*Node {
-    return switch (fixture_id) {
-        0 => null,
-        1 => mkConsTracked(42, null),
-        2 => mkConsTracked(7, mkConsTracked(7, mkConsTracked(3, mkConsTracked(7, mkConsTracked(3, mkConsTracked(7, null)))))),
-        3 => mkConsTracked(10, mkConsTracked(20, mkConsTracked(30, mkConsTracked(40, mkConsTracked(50, null))))),
-        4 => mkConsTracked(-1, mkConsTracked(0, mkConsTracked(2147483647, mkConsTracked(-2147483648, mkConsTracked(7, null))))),
-        5 => buildLcgTracked(64, 12345),
-        else => null,
-    };
-}
+// --- Isolated Invariant Verification (observes the EXACT same revInPlace & allocator) ---
 
 var g_before_addrs: [POOL_CAPACITY]usize = undefined;
 var g_before_vals: [POOL_CAPACITY]i32 = undefined;
@@ -268,7 +243,7 @@ fn verifyListInvariants(xs: ?*Node, expected_len: i32) i32 {
 
     while (rev) |node| {
         const next = node.tail;
-        freeNodeTracked(node);
+        freeNode(node);
         rev = next;
     }
 
@@ -283,14 +258,20 @@ export fn verify_invariants(fixture_id: i32) i32 {
     if (len < 0) return -1;
     g_data_allocs = 0;
     g_data_frees = 0;
-    const xs = buildFixtureTracked(fixture_id);
-    return verifyListInvariants(xs, len);
+    g_track_allocs = true;
+    const xs = buildFixture(fixture_id);
+    const errs = verifyListInvariants(xs, len);
+    g_track_allocs = false;
+    return errs;
 }
 
 export fn verify_lcg_invariants(len: i32, seed: i32) i32 {
     if (len < 0 or len > @as(i32, @intCast(POOL_CAPACITY))) return -1;
     g_data_allocs = 0;
     g_data_frees = 0;
-    const xs = buildLcgTracked(len, seed);
-    return verifyListInvariants(xs, len);
+    g_track_allocs = true;
+    const xs = buildLcg(len, seed);
+    const errs = verifyListInvariants(xs, len);
+    g_track_allocs = false;
+    return errs;
 }

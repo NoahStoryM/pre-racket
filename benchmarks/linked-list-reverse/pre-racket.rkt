@@ -36,8 +36,10 @@
 (define (mk_cons h t)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
-;; Core in-place reversal kernel: tail-recursive -> Wasm (loop $tail ...).
-;; Zero data-node allocations; reuses every Cons box `eb` in place.
+;; Core in-place reversal kernel:
+;;   - Zero data-node allocations; reuses every Cons box `eb` in place.
+;;   - Under `#:opt? #t`, tail recursion lowers to a Wasm `(loop $tail ...)`
+;;     (O(1) Wasm call stack); under `#:opt? #f`, emits a self-recursive call.
 (: rev_onto (→ (Listof i32) (Listof i32) (Listof i32)))
 (define (rev_onto xs acc)
   (unbox-match [eb xs]
@@ -107,6 +109,11 @@
       xs
       (repeat_rev (rev_in_place xs) (i32- reps 1))))
 
+;; Non-cancelling rolling accumulator step: acc = ((acc * 31) + v + 1) mod 2^32
+(: mix_step (→ i32 i32 i32))
+(define (mix_step acc v)
+  (i32+ (i32+ (i32* acc 31) v) 1))
+
 ;; --- Shared Wasm32 Scalar Exports ---
 
 (: fixture_len (→ i32 i32))
@@ -136,10 +143,6 @@
 (define (lcg_checksum len seed)
   (drain_checksum (rev_in_place (build_lcg len seed)) 0))
 
-(: mix_step (→ i32 i32 i32))
-(define (mix_step acc v)
-  (i32+ (i32+ (i32* acc 31) v) 1))
-
 ;; 0-arg smoke export combining checksums of canonical fixtures 0..5.
 (: smoke_verify (→ i32))
 (define (smoke_verify)
@@ -155,13 +158,13 @@
 (define (bench_kernel len seed reps)
   (drain_checksum (repeat_rev (build_lcg len seed) reps) 0))
 
-;; Build + destroy benchmark (no reversal) to isolate setup/teardown cost.
+;; Build + destroy benchmark (no reversal) using non-cancelling rolling digest.
 (: bench_build_destroy_loop (→ i32 i32 i32 i32 i32))
 (define (bench_build_destroy_loop len seed rem acc)
   (if (s32<= rem 0)
       acc
       (let ([cs (drain_checksum (build_lcg len seed) 0)])
-        (bench_build_destroy_loop len seed (i32- rem 1) (i32xor acc cs)))))
+        (bench_build_destroy_loop len seed (i32- rem 1) (mix_step acc cs)))))
 
 (: bench_build_destroy (→ i32 i32 i32 i32))
 (define (bench_build_destroy len seed iters)
@@ -173,7 +176,7 @@
   (if (s32<= rem 0)
       acc
       (let ([cs (drain_checksum (rev_in_place (build_lcg len seed)) 0)])
-        (bench_e2e_loop len seed (i32- rem 1) (i32xor acc cs)))))
+        (bench_e2e_loop len seed (i32- rem 1) (mix_step acc cs)))))
 
 (: bench_e2e (→ i32 i32 i32 i32))
 (define (bench_e2e len seed iters)
