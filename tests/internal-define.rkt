@@ -418,4 +418,143 @@
          "(define (bad)\n"
          "  (define x 1)\n"
          "  (bind x 2)\n"
-         "  x)\n"))))))
+         "  x)\n")))))
+
+  ;; ------------------------------------------------------------------
+  ;; Local type annotation sugar (Path A <-> WABT opt?=#f/#t)
+  ;; ------------------------------------------------------------------
+  (test-case "local (: id T), grouped (: a T1) (: b T2), (define id : T expr), let/let* [id : T expr], and for/fold(r) [acc : T init]"
+    (define prog
+      '((define-type OptI32 (⊕ Void i32))
+
+        (: test-local-colon-and-inline (→ (Refine [n : i32] (and (>= n 0) (<= n 100))) i32))
+        (define (test-local-colon-and-inline base)
+          (: eb (EBox i32))
+          (define eb (ebox))
+          (put! eb base)
+          (define v (take! eb))
+          (debox! eb)
+
+          (: vec (Empty-Vectorof i32 2))
+          (define vec (empty-vector))
+          (vector-push! vec 0 v)
+          (vector-push! vec 1 (i32+ v 1))
+          (define-values (empty-vec acc-sum)
+            (for/foldr ([acc : i32 0]) ([x vec])
+              (i32+ acc x)))
+          (drop-empty-vector! empty-vec)
+
+          (define bound : i32 (i32+ base 5))
+          (: refined (Refine [r : i32] (< r bound)))
+          (define refined (i32+ base 2))
+
+          (: opt OptI32)
+          (define opt (variant 1 refined))
+          (define from-opt : i32
+            (match opt
+              [(variant 0 _) 0]
+              [(variant 1 x) x]))
+
+          (i32+ acc-sum from-opt))
+
+        (: test-grouped-annotations (→ i32 i32))
+        (define (test-grouped-annotations n)
+          (: eb1 (EBox i32))
+          (: eb2 (EBox i32))
+          (define eb1 (ebox))
+          (define eb2 (ebox))
+          (put! eb1 n)
+          (put! eb2 (i32+ n 5))
+          (define x (take! eb1))
+          (define y (take! eb2))
+          (debox! eb1)
+          (debox! eb2)
+          (i32+ x y))
+
+        (: test-let-and-let-star-and-fold (→ i32))
+        (define (test-let-and-let-star-and-fold)
+          (define a
+            (let ([eb : (EBox i32) (ebox)])
+              (put! eb 10)
+              (define v (take! eb))
+              (debox! eb)
+              v))
+          (define b
+            (let* ([x : i32 3]
+                   [y 4]
+                   [opt : OptI32 (variant 1 (i32+ x y))])
+              (match opt
+                [(variant 0 _) 0]
+                [(variant 1 z) z])))
+          (define c
+            (let loop : i32 ([i : i32 0] [acc : i32 0])
+              (if (s32< i 4)
+                  (loop (i32+ i 1) (i32+ acc i))
+                  acc)))
+          (define-values (d cnt)
+            (for/fold ([sum : i32 0] [cnt 0]) ([i (in-range 1 4)])
+              (values (i32+ sum i) (i32+ cnt 1))))
+          (i32+ (i32+ a b) (i32+ c (i32+ d cnt))))
+
+        (: run (→ (Values i32 i32 i32)))
+        (define (run)
+          (values (test-local-colon-and-inline 10)
+                  (test-grouped-annotations 7)
+                  (test-let-and-let-star-and-fold)))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(33 19 32))))))
+
+  (reject "dangling internal (: id T) at tail of body is rejected"
+          #rx"dangling internal type annotation"
+          '((: bad (→ i32))
+            (define (bad)
+              (: x i32))))
+
+  (reject "unconsumed internal (: id T) followed by non-define expression is rejected"
+          #rx"dangling internal type annotation"
+          '((: bad (→ i32))
+            (define (bad)
+              (: x i32)
+              42)))
+
+  (reject "unconsumed internal (: id1 T) when only (define id2 expr) appears is rejected"
+          #rx"dangling internal type annotation"
+          '((: bad (→ i32))
+            (define (bad)
+              (: x i32)
+              (define y 1)
+              y)))
+
+  (reject "duplicate internal (: id T) annotations for the same id are rejected"
+          #rx"duplicate internal type annotation"
+          '((: bad (→ i32))
+            (define (bad)
+              (: x i32)
+              (: x i32)
+              (define x 1)
+              x)))
+
+  (reject "duplicate (: id T1) and (define id : T2 expr) are rejected"
+          #rx"duplicate type annotation"
+          '((: bad (→ i32))
+            (define (bad)
+              (: x i32)
+              (define x : i32 1)
+              x)))
+
+  (reject "internal (: id T) is rejected in pre-racket/kernel"
+          #rx"not available in pre-racket/kernel"
+          '((: bad (→ i32))
+            (define (bad)
+              (: x i32)
+              (define x 1)
+              x))
+          #:tier 'kernel)
+
+  (reject "inline (define id : T expr) is rejected in pre-racket/kernel"
+          #rx"not available in pre-racket/kernel"
+          '((: bad (→ i32))
+            (define (bad)
+              (define x : i32 1)
+              x))
+          #:tier 'kernel)
+)

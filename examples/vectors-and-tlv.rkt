@@ -95,7 +95,7 @@
     (for/foldr ([acc 0]) ([_x v]) acc))
   (drop-empty-vector! empty-v)
   ;; 2. Decode TLV wire bytes [1, 2, 170, 187, 2, 0] via zero-copy View.
-  (define t (ann (empty-vector) (Empty-Vectorof i32 6)))
+  (define t : (Empty-Vectorof i32 6) (empty-vector))
   (vector-push! t 0 1)
   (vector-push! t 1 2)
   (vector-push! t 2 170)
