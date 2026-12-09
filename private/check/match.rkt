@@ -5,6 +5,7 @@
          racket/set
          racket/string
          "../ast.rkt"
+         (only-in "../refine.rkt" pred-eq)
          "../structs.rkt"
          "../types.rkt"
          "context.rkt"
@@ -611,9 +612,37 @@
      (cond
        [(result-dead? scrutinee-res)
         (rewrite-dead-match! ctx expr scrutinee source expected)]
-       [else
-        (define full-expr (if existing-var tree (wrap-bind scr-var scrutinee tree source)))
+       [existing-var
+        ;; A bare variable has no evaluation effects to preserve. Let the
+        ;; decision tree account for its actual uses (not the type probe).
         (set-box! state-cell pre-scrut-state)
         (set-box! extra-gamma-cell pre-scrut-extra)
+        (hash-set! rewritten expr tree)
+        (ctx-infer ctx tree env expected reachable? gamma)]
+       [else
+        ;; The scrutinee already has a checked type and an elaborated RHS.
+        ;; Bind that result with the ordinary let facts, then check just the
+        ;; decision tree. Re-inferring the RHS would replay SSA joins and
+        ;; other edits on the same AST nodes.
+        (define rv (hash-ref (check-ctx-expr-vals ctx) scrutinee #f))
+        (define bf (hash-ref (check-ctx-bool-facts ctx) scrutinee 'none))
+        (unless (eq? bf 'none)
+          (hash-set! (check-ctx-binder-bool-facts ctx) scr-var bf))
+        (define body-gamma0
+          (gamma-add-binder ctx (current-gamma ctx gamma) scr-var scr-type))
+        (define body-gamma
+          (if rv (cons (pred-eq (lin-var scr-var) rv) body-gamma0) body-gamma0))
+        (state-set! ctx scr-var (bstate-live scr-var scr-type))
+        (define body-res
+          (ctx-infer ctx tree (hash-set env scr-var scr-type) expected reachable? body-gamma))
+        (define post-gamma (current-gamma ctx body-gamma))
+        (state-remove! ctx scr-var)
+        (define res
+          (if (result-dead? body-res)
+              (dead-result)
+              (live-result (coerce-expected-results! ctx expected (check-result-types body-res)
+                                                     tree post-gamma reachable? source "match result"))))
+        (define full-expr (wrap-bind scr-var scrutinee tree source))
+        (record-synth-expr! ctx full-expr res expected reachable?)
         (hash-set! rewritten expr full-expr)
-        (ctx-infer ctx full-expr env expected reachable? gamma)])]))
+        res])]))

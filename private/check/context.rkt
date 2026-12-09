@@ -589,6 +589,8 @@
       [`(list-append ,as) `(list-append ,(map (λ (a) (clone-expr a subst)) as))]
       [`(list-append* ,as) `(list-append* ,(map (λ (a) (clone-expr a subst)) as))]
       [`(list-flatten ,x) `(list-flatten ,(clone-expr x subst))]
+      [`(for-vector-element ,body ,allowed)
+       `(for-vector-element ,(clone-expr body subst) ,allowed)]
       [`(list-cxr ,op ,x) `(list-cxr ,op ,(clone-expr x subst))]
       [`(variant ,k ,a) `(variant ,k ,(clone-expr a subst))]
       [`(values ,as) `(values ,(map (λ (a) (clone-expr a subst)) as))]

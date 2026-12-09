@@ -473,4 +473,39 @@
     (define wat (compile-datums prog #:opt? #f))
     (check-true (< (string-length wat) 4000))
     (check-false (regexp-match? #rx"br_table" wat))
-    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(20 10 200 100)))))))
+    (check-path-a-and-c! prog `(("run" . ,(eval-ok '(20 10 200 100))))))
+
+  (test-case "single-pass match preserves linear use, true/false facts, and Dead evaluation"
+    (define prog
+      '((struct holder ([b : (Box i32)]) #:type-name Holder)
+        (: linear (→ (Values i32 i32)))
+        (define (linear)
+          (define first (match (holder (put (ebox) 44)) [(holder b) b]))
+          (define tagged (holder (put (ebox) 17)))
+          (define second (match tagged [(holder b) b]))
+          (define a (take! first))
+          (define b (take! second))
+          (debox! first)
+          (debox! second)
+          (values a b))
+        (: classify (→ i32 i32))
+        (define (classify x)
+          (match (s32< x 0)
+            [#t (i32- 0 (ann x (Refine [r : i32] (< r 0))))]
+            [#f (ann x (Refine [r : i32] (>= r 0)))]))
+        (: proof (→ (Values i32 i32)))
+        (define (proof) (values (classify -9) (classify 7)))
+        (: stop (→ 0))
+        (define (stop) (stop))
+        (: dead (→ i32))
+        (define (dead)
+          (if #f
+              (match (ann (absurd (stop)) i32) [n (i32+ n 555)])
+              73))))
+    (check-path-a-and-c!
+     prog
+     (list (cons "linear" (eval-ok '(44 17)))
+           (cons "proof" (eval-ok '(9 7)))
+           (cons "dead" (eval-ok '(73)))))
+    (for ([opt? (in-list '(#f #t))])
+      (check-false (regexp-match? #rx"i32[.]const 555" (compile-datums prog #:opt? opt?))))))

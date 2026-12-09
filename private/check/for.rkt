@@ -30,8 +30,6 @@
       [(eq? kind 'for-vector) "for/vector"]
       [(eq? dir 'foldr) "for/foldr"]
       [else "for/fold"]))
-  (define pre-state (unbox state-cell))
-  (define pre-extra (unbox extra-gamma-cell))
   (define prior-versions (for/seteq ([v (in-hash-keys version-owners)]) v))
   (define setup-env env)
   (define setup-gamma gamma)
@@ -372,6 +370,14 @@
                                            form-name (type-datum other))
                                    ssrc)])])])))
 
+  ;; Snapshot once-only SSA versions before checking any iteration. Keep
+  ;; historical versions of outer source bindings, but not generated range
+  ;; temporaries or local binders that cannot appear in the result's scope.
+  (define allowed-outer-vers
+    (for/fold ([s (set-union prior-versions (for/seteq ([b (in-hash-keys env)]) b))])
+              ([(v owner) (in-hash version-owners)] #:when (hash-has-key? env owner))
+      (set-add s v)))
+
   ;; Step 4: Unreachable setup still requires a well-formed source body.
   ;; Check under the usual pattern machinery, but synthesize no runtime loop.
   (cond
@@ -701,8 +707,16 @@
                       (checked-loop-type `(Slice ,(prov-root) ,elem-ty ,(lin-const 0) ,(lin-const cap-n)))))
              (define elem-tmp (binding 'for-elem source))
              (define vec-next (binding 'for-out-next source))
+             ;; Infer unannotated elements once, widening a scalar refinement
+             ;; before vector-push commits to its type. Never re-check setup:
+             ;; doing so would create new SSA identities for the same AST.
+             (define elem-expr
+               (if (unknown? (walk-norm ctx elem-ty))
+                   (expression `(for-vector-element ,body ,allowed-outer-vers)
+                               (expression-source body))
+                   body))
              (define push-step
-               (expression `(let-values ,(list elem-tmp) #f ,body
+               (expression `(let-values ,(list elem-tmp) #f ,elem-expr
                               ,(expression `(let-values ,(list vec-next) #f
                                               ,(call-e 'vector-push (list (var-e vec-b) (var-e k-b) (var-e elem-tmp)))
                                               ,(expression `(loop-call ,lb ,(list (call-e 'i32+ (list (var-e k-b) (const-e 1)))
@@ -844,13 +858,6 @@
                            source))
              nlet])]))
 
-     ;; Snapshot once-only SSA versions before checking any iteration. Keep
-     ;; historical versions of outer source bindings, but not generated range
-     ;; temporaries or local binders that cannot appear in the result's scope.
-     (define allowed-outer-vers
-       (for/fold ([s (set-union prior-versions (for/seteq ([b (in-hash-keys env)]) b))])
-                 ([(v owner) (in-hash version-owners)] #:when (hash-has-key? env owner))
-         (set-add s v)))
      (define (has-escaping-refine? ty)
        (let loop ([t (resolve ctx ty)])
          (match t
@@ -873,27 +880,12 @@
        [(and (eq? kind 'for-vector)
              (result-live? final-res)
              (match (check-result-types final-res)
-               [(list (app (λ (x) (resolve ctx x)) `(Slice ,_ ,et ,f-out ,e-out)))
-                (and (has-escaping-refine? et) (list et f-out e-out))]
+               [(list (app (λ (x) (resolve ctx x)) `(Slice ,_ ,et ,_ ,_)))
+                (has-escaping-refine? et)]
                [_ #f]))
-        => (λ (info)
-             (match-define (list et f-out e-out) info)
-             (cond
-               [(and (refine-type? (walk-norm ctx et))
-                     (not (and expected
-                               (match expected
-                                 [(list (app (λ (x) (resolve ctx x)) `(Slice ,_ i32 ,_ ,_))) #t]
-                                 [_ #f]))))
-                ;; Top-level Refine element type is a subtype of i32: widen to i32 and re-check.
-                (set-box! state-cell pre-state)
-                (set-box! extra-gamma-cell pre-extra)
-                (elaborate-for-loop ctx expr kind dir acc-clauses len-expr seq-clauses body env source
-                                    (list `(Slice ,(prov-root) i32 ,f-out ,e-out))
-                                    reachable? gamma)]
-               [else
-                (raise-syntax-error 'pre-racket
-                                    "for/vector: inferred element type cannot reference iteration-local or loop-internal bindings"
-                                    source)]))]
+        (raise-syntax-error 'pre-racket
+                            "for/vector: inferred element type cannot reference iteration-local or loop-internal bindings"
+                            source)]
        [(and (result-live? final-res)
              (ormap has-escaping-refine? (check-result-types final-res)))
         (raise-syntax-error 'pre-racket

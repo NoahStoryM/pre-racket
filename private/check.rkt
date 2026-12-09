@@ -578,6 +578,22 @@
          (elaborate-for-loop ctx expr 'for-fold dir acc-clauses len-expr seq-clauses body env source expected reachable? gamma)]
         [`(for-vector ,len-expr ,seq-clauses ,body)
          (elaborate-for-loop ctx expr 'for-vector 'fold '() len-expr seq-clauses body env source expected reachable? gamma)]
+        [`(for-vector-element ,body ,allowed)
+         ;; This internal form occurs only when the vector element type is
+         ;; being inferred. Widen an escaping scalar Refine, but leave
+         ;; aggregates and their invariant element types intact.
+         (define got (infer body env expected reachable? gamma))
+         (hash-set! rewritten expr body)
+         (define val (hash-ref expr-vals body #f))
+         (when val (hash-set! expr-vals expr val))
+         (define bf (hash-ref bool-facts body 'none))
+         (unless (eq? bf 'none) (hash-set! bool-facts expr bf))
+         (match (check-result-types got)
+           [(list (app (λ (t) (walk-norm ctx t)) `(Refine ,_ ,pred)))
+            #:when (ormap (λ (b) (not (set-member? allowed b)))
+                          (refine-pred-bindings pred))
+            (check-result (result-dead? got) '(i32))]
+           [_ got])]
         [`(named-let ,lb ,nat-names ,param-binders ,raw-param-types ,inits ,raw-ret-type ,body)
          (define outer-rigid (current-rigid-types))
          (define template-subs

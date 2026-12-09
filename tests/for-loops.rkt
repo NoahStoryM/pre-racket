@@ -588,4 +588,108 @@
          (if #f
              (for/fold ([s 0]) ([i (in-vector ,dead)]) (i32+ s i))
              75)))
-     (list (cons "probe" (eval-ok '(75)))))))
+     (list (cons "probe" (eval-ok '(75))))))
+  (test-case "for/vector scalar widening does not repeat setup or SSA branch joins"
+    (check-path-a-and-c!
+     '((: make (→ Boolean (Values i32 i32 i32)))
+       (define (make c)
+         (define x 0)
+         (define count 0)
+         (define v
+           (for/vector #:length (begin
+                                 (set! count (i32+ count 1))
+                                 (if c
+                                     (begin (set! x 3) (void))
+                                     (begin (set! x 4) (void)))
+                                 2)
+                       ([i (in-range 2)])
+             (ann i (Refine [r : i32] (= r i)))))
+         (define-values (eb sum) (for/foldr ([s 0]) ([el v]) (i32+ s el)))
+         (drop-empty-vector! eb)
+         (values sum (car (flatten x)) count))
+       (: left (→ (Values i32 i32 i32)))
+       (define (left) (make #t))
+       (: right (→ (Values i32 i32 i32)))
+       (define (right) (make #f)))
+     (list (cons "left" (eval-ok '(1 3 1)))
+           (cons "right" (eval-ok '(1 4 1))))))
+
+  (test-case "a match scrutinee keeps its checked loop setup and SSA versions"
+    (check-path-a-and-c!
+     '((: make (→ Boolean (Values i32 i32 i32)))
+       (define (make c)
+         (define x 0)
+         (define count 0)
+         (define sum
+           (match (for/fold ([s (begin
+                                  (set! count (i32+ count 1))
+                                  (if c
+                                      (begin (set! x 3) (void))
+                                      (begin (set! x 4) (void)))
+                                  0)])
+                            ([i (in-range 2)])
+                    (i32+ s i))
+             [n n]))
+         (values sum x count))
+       (: left (→ (Values i32 i32 i32)))
+       (define (left) (make #t))
+       (: right (→ (Values i32 i32 i32)))
+       (define (right) (make #f)))
+     (list (cons "left" (eval-ok '(1 3 1)))
+           (cons "right" (eval-ok '(1 4 1))))))
+
+  (test-case "for/vector keeps stable element refinements and explicit refined types"
+    (check-path-a-and-c!
+     '((: stable (→ (Values i32 i32)))
+       (define (stable)
+         (define x 7)
+         (set! x 8)
+         (define before x)
+         (define captured (ann x (Refine [r : i32] (= r x))))
+         (define vec
+           (for/vector #:length (begin (set! x 9) 2)
+                       ([i (in-range 2)])
+             captured))
+         (define-values (eb sum)
+           (for/foldr ([s 0]) ([el vec])
+             (i32+ s (ann el (Refine [r : i32] (= r before))))))
+         (drop-empty-vector! eb)
+         (values sum x))
+       (: annotated (→ i32))
+       (define (annotated)
+         (define v : (Vectorof (Refine [r : i32] (>= r 0)) 2 0)
+           (for/vector ([i (in-range 2)])
+             (ann i (Refine [r : i32] (= r i)))))
+         (define-values (eb sum)
+           (for/foldr ([s 0]) ([e v])
+             (i32+ s (ann e (Refine [r : i32] (>= r 0))))))
+         (drop-empty-vector! eb)
+         sum))
+     (list (cons "stable" (eval-ok '(16 9)))
+           (cons "annotated" (eval-ok '(1)))))
+    (check-reject!
+     '((: bad (→ (Vectorof (Refine [r : i32] (>= r 0)) 2 0)))
+       (define (bad) (for/vector ([i (in-range 2)]) -1)))
+     #rx"refinement failed"))
+
+  (test-case "for/vector widening survives cloned patterns and non-returning branches"
+    (check-path-a-and-c!
+     '((: diverge (→ 0))
+       (define (diverge) (diverge))
+       (: probe (→ (Values i32 i32)))
+       (define (probe)
+         (define source (for/vector ([i (in-range 2)]) (list i)))
+         (define vec
+           (view (source)
+             (for/vector ([(list j) source])
+               (if #f
+                   (absurd (diverge))
+                   (ann j (Refine [r : i32] (= r j)))))))
+         (define-values (eb sum)
+           (for/foldr ([s 0]) ([x vec]) (i32+ s x)))
+         (drop-empty-vector! eb)
+         (define-values (source-eb source-sum)
+           (for/foldr ([s 0]) ([(list x) source]) (i32+ s x)))
+         (drop-empty-vector! source-eb)
+         (values sum source-sum)))
+     (list (cons "probe" (eval-ok '(1 1)))))))
