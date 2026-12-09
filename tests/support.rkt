@@ -34,7 +34,8 @@
      (fail-check
       (format "~a: PRE_RACKET_REQUIRE_WABT is set, but required WABT tool(s) are missing from PATH: ~a"
               suite-label
-              (string-join missing ", ")))]
+              (string-join missing ", ")))
+     (values #f #f #f)]
     [else
      (eprintf "Skipping ~a: missing WABT tool(s) on PATH: ~a (set PRE_RACKET_REQUIRE_WABT=1 to fail instead of skipping).\n"
               suite-label
