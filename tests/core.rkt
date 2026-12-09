@@ -196,8 +196,8 @@
   (test-case "Climb lowers to a single self-recursive Wasm function"
     (match-define `(module ,fields ...) (read (open-input-string (compile-datums climb-program))))
     (define functions (filter (λ (field) (eq? (car field) 'func)) fields))
-    (check-equal? (map cadr functions) '($alloc-4 $free-4 $f0 $f1 $f2 $f3))
-    (check-regexp-match #rx"[(]call [$]f2[)]" (format "~s" (list-ref functions 4))))
+    (check-equal? (map cadr functions) '($alloc-4 $free-4 $box $unbox $climb $probe))
+    (check-regexp-match #rx"[(]call [$]climb[)]" (format "~s" (list-ref functions 4))))
 
   (test-case "Aggregate handles pass through Word polymorphism and fit in a fixed slot"
     (define wat
@@ -219,18 +219,19 @@
     (define user-functions
       (for/list ([field (in-list fields)]
                  #:when (match field
-                          [`(func ,id ,_ ...) (regexp-match? #rx"^[$]f[0-9]+$" (symbol->string id))]
+                          [`(func ,id ,_ ...)
+                           (not (regexp-match? #rx"^[$](?:alloc|free)-[0-9]+$" (symbol->string id)))]
                           [_ #f]))
         (cadr field)))
-    (check-equal? user-functions '($f0 $f1 $f2 $f3 $f4))
+    (check-equal? user-functions '($box $unbox $flip $new-slot $polymorphic-demo))
     (check-equal? (filter (λ (field) (eq? (car field) 'export)) fields)
-                  '((export "polymorphic-demo" (func $f4)))))
+                  '((export "polymorphic-demo" (func $polymorphic-demo)))))
 
   (test-case "Copy bindings can be duplicated, discarded, peeked, and passed to Word and Type"
     (define wat (compile-datums copy-kind-program))
     (match-define `(module ,fields ...) (read (open-input-string wat)))
     (check-equal? (filter (λ (field) (eq? (car field) 'export)) fields)
-                  '((export "copy-probe" (func $f8)))))
+                  '((export "copy-probe" (func $copy-probe)))))
 
   (test-case "Quantified signatures share each parameter within one fresh instance"
     (define scheme '(∀ ([a : Type] [b : Type]) (→ ((Box (EBox a)) b) (Values b (Box a)))))
@@ -260,7 +261,8 @@
     (check-regexp-match #rx"lifecycle" wat)
     (check-regexp-match #rx"[(]result i32 i32 i32[)]" wat)
     (check-regexp-match #rx"i32.lt_s" wat)
-    (check-false (regexp-match? #rx"inc-box|put-abs|replace-inner|Box|EBox" wat)))
+    (check-false (regexp-match? #rx"Box|EBox" wat))
+    (check-false (regexp-match? #rx"export \"(?:inc-box|put-abs|replace-inner)\"" wat)))
 
   (test-case "inc-box emits a single load and store, with no allocator call"
     (define wat
@@ -268,7 +270,7 @@
        '((: inc-box (→ (Box i32) (Box i32)))
          (define (inc-box b)
            (let-values ([(eb v) (take b)]) (put eb (i32+ v 1)))))))
-    (define function (cadr (regexp-split #rx"[$]f0" wat)))
+    (define function (cadr (regexp-split #rx"[$]inc-box" wat)))
     (check-equal? (length (regexp-match* #rx"i32.load" function)) 1)
     (check-equal? (length (regexp-match* #rx"i32.store" function)) 1)
     (check-false (regexp-match? #rx"call" function)))
@@ -955,7 +957,7 @@
          (define (diverge) (diverge))
          (: dead-put (→ (Box (⊗ i32 i32))))
          (define (dead-put) (put (ebox) (list (absurd (diverge)) 17))))))
-    (check-regexp-match #rx"\\(func \\$f1 \\(result i32\\) \\(call \\$alloc-8\\) \\(call \\$f0\\) \\(unreachable\\)\\)" dead-wat))
+    (check-regexp-match #rx"\\(func \\$dead-put \\(result i32\\) \\(call \\$alloc-8\\) \\(call \\$diverge\\) \\(unreachable\\)\\)" dead-wat))
 
   (test-case "Sum with zero-factor product arm has consistent normalization and layout"
     (check-equal? (type-layout '(⊕ (List 0 i32) i32)) (layout 4 4 '(0)))
@@ -1311,7 +1313,7 @@
                          [(eb2 t2) (take b)])
              (debox eb2)
              (i32+ (index t1) (index t2)))))))
-    (check-regexp-match #px"[(]func\\s+[$]f0\\s+[(]param [$]v0 i32[)]\\s+[(]result i32[)]" wat)
+    (check-regexp-match #px"[(]func\\s+[$]index\\s+[(]param [$]v0 i32[)]\\s+[(]result i32[)]" wat)
     (check-regexp-match #rx"call [$]alloc-4" wat))
 
   (reject "Finite type literal rejects out-of-range variant tag"

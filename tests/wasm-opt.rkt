@@ -421,9 +421,9 @@
     (check-equal? (wasm-module->wat opt-mod)
                   (wasm-module->wat (lower-to-wasm checked #:opt? #t)))
 
-    ;; Tail-recursive functions ($f0 sum-to, $f1 sum-vec, $f2 decode-vec-payload):
+    ;; Tail-recursive functions ($sum-to, $sum-vec, $decode-vec-payload):
     ;; opt=#t emits (loop ...) + (br ...) and 0 self calls; opt=#f keeps self (call $f).
-    (for ([fid (in-list '($f0 $f1 $f2))])
+    (for ([fid (in-list '($sum-to $sum-vec $decode-vec-payload))])
       (define opt-body (wasm-func-body (func-by-id opt-mod fid)))
       (define unopt-body (wasm-func-body (func-by-id unopt-mod fid)))
       (check-equal? (count-loops opt-body) 1)
@@ -432,19 +432,19 @@
       (check-equal? (count-loops unopt-body) 0)
       (check-true (> (count-calls-to unopt-body fid) 0)))
 
-    ;; $f2 decode-vec-payload still keeps its mutual call to $f3 decode-vec-tlv.
-    (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$f2)) '$f3) 1)
+    ;; $decode-vec-payload still keeps its mutual call to $decode-vec-tlv.
+    (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$decode-vec-payload)) '$decode-vec-tlv) 1)
 
-    ;; Non-tail ($f4 fact, $f5 bump-all) and mutual ($f6 is-even, $f7 is-odd)
+    ;; Non-tail ($fact, $bump-all) and mutual ($is-even, $is-odd)
     ;; keep their calls and emit 0 loops.
-    (for ([fid (in-list '($f4 $f5))])
+    (for ([fid (in-list '($fact $bump-all))])
       (define opt-body (wasm-func-body (func-by-id opt-mod fid)))
       (check-equal? (count-loops opt-body) 0)
       (check-equal? (count-calls-to opt-body fid) 1))
-    (check-equal? (count-loops (wasm-func-body (func-by-id opt-mod '$f6))) 0)
-    (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$f6)) '$f7) 1)
-    (check-equal? (count-loops (wasm-func-body (func-by-id opt-mod '$f7))) 0)
-    (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$f7)) '$f6) 1)
+    (check-equal? (count-loops (wasm-func-body (func-by-id opt-mod '$is-even))) 0)
+    (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$is-even)) '$is-odd) 1)
+    (check-equal? (count-loops (wasm-func-body (func-by-id opt-mod '$is-odd))) 0)
+    (check-equal? (count-calls-to (wasm-func-body (func-by-id opt-mod '$is-odd)) '$is-even) 1)
 
     ;; Direct IR soundness check 1: (call $f0) followed by (unreachable) is NOT tail
     ;; (if $f0 returns Void, the unreachable trap must still execute).
@@ -478,11 +478,108 @@
     (check-equal? (optimize-wasm-module numeric-local-ir-mod) numeric-local-ir-mod)
     (check-equal? (optimize-wasm-module numeric-br-table-ir-mod) numeric-br-table-ir-mod)
 
-    ;; $f8 diverge: (→ Nothing) -> 0 results, exact body ((loop $tail (br $tail))).
-    (define diverge-fn (func-by-id opt-mod '$f8))
+    ;; $diverge: (→ Nothing) -> 0 results, exact body ((loop $tail (br $tail))).
+    (define diverge-fn (func-by-id opt-mod '$diverge))
     (check-equal? (wasm-func-results diverge-fn) '())
     (check-equal? (wasm-func-body diverge-fn) '((loop $tail (br $tail))))
-    (check-equal? (count-calls-to (wasm-func-body diverge-fn) '$f8) 0))
+    (check-equal? (count-calls-to (wasm-func-body diverge-fn) '$diverge) 0))
+
+  (test-case "Pass 2: straight-line copy propagation, set/get folding, and dead-local pruning"
+    ;; 1. Single-use (local.set $t) (local.get $t) eliminated; multi-use folded to (local.tee $t);
+    ;;    multi-slot stack shuffle (local.get $a) (local.get $b) (local.set $t2) (local.set $t1) eliminated;
+    ;;    unused locals pruned.
+    (define cleanup-mod
+      (wasm-module
+       #f
+       '()
+       (list
+        (wasm-func '$shuffle-and-fold
+                   '([$a i32] [$b i32])
+                   '(i32)
+                   '([$t1 i32] [$t2 i32] [$tmp i32] [$multi i32] [$unused i32])
+                   '((local.get $a)
+                     (local.get $b)
+                     (local.set $t2)
+                     (local.set $t1)
+                     (local.get $t1)
+                     (local.get $t2)
+                     (i32.add)
+                     (local.set $tmp)
+                     (local.get $tmp)
+                     (local.set $multi)
+                     (local.get $multi)
+                     (local.get $multi)
+                     (i32.add))))
+       '()))
+    (define cleanup-opt (optimize-wasm-module cleanup-mod))
+    (define fn-opt (func-by-id cleanup-opt '$shuffle-and-fold))
+    (check-equal? (wasm-func-locals fn-opt) '([$multi i32]))
+    (check-equal? (wasm-func-body fn-opt)
+                  '((local.get $a)
+                    (local.get $b)
+                    (i32.add)
+                    (local.tee $multi)
+                    (local.get $multi)
+                    (i32.add)))
+
+    ;; 2. Loop-carried mutation safety: $snap copies $x before $x is mutated inside a loop.
+    ;;    $snap MUST NOT be replaced with $x after $x is mutated!
+    (define loop-mut-mod
+      (wasm-module
+       #f
+       '()
+       (list
+        (wasm-func '$loop-snap
+                   '([$x i32])
+                   '(i32)
+                   '([$snap i32] [$i i32])
+                   '((local.get $x)
+                     (local.set $snap)
+                     (i32.const 3)
+                     (local.set $i)
+                     (loop $L
+                       (local.get $x)
+                       (i32.const 10)
+                       (i32.add)
+                       (local.set $x)
+                       (local.get $i)
+                       (i32.const 1)
+                       (i32.sub)
+                       (local.tee $i)
+                       (br_if $L))
+                     (local.get $snap)
+                     (local.get $x)
+                     (i32.add)))
+        (wasm-func '$probe '() '(i32) '() '((i32.const 5) (call $loop-snap))))
+       (list (wasm-export "probe" 'func '$probe))))
+    (define loop-mut-opt (optimize-wasm-module loop-mut-mod))
+    (define loop-fn (func-by-id loop-mut-opt '$loop-snap))
+    ;; $snap must remain live because $x is mutated inside (loop $L ...).
+    (check-true (and (assoc '$snap (wasm-func-locals loop-fn)) #t))
+
+    ;; 3. Branch mutation safety: $snap copies $x before an `if` that mutates $x in `then`.
+    ;;    $snap MUST NOT be replaced with $x after the `if`!
+    (define branch-mut-mod
+      (wasm-module
+       #f
+       '()
+       (list
+        (wasm-func '$branch-snap
+                   '([$x i32] [$cond i32])
+                   '(i32)
+                   '([$snap i32])
+                   '((local.get $x)
+                     (local.set $snap)
+                     (local.get $cond)
+                     (if (then (local.get $x) (i32.const 100) (i32.add) (local.set $x)))
+                     (local.get $snap)
+                     (local.get $x)
+                     (i32.sub)))
+        (wasm-func '$probe '() '(i32) '() '((i32.const 7) (i32.const 1) (call $branch-snap))))
+       (list (wasm-export "probe" 'func '$probe))))
+    (define branch-mut-opt (optimize-wasm-module branch-mut-mod))
+    (define branch-fn (func-by-id branch-mut-opt '$branch-snap))
+    (check-true (and (assoc '$snap (wasm-func-locals branch-fn)) #t)))
 
   (define wat2wasm (find-executable-path "wat2wasm"))
   (define wasm-validate (find-executable-path "wasm-validate"))
@@ -567,6 +664,78 @@
          (define unopt-res (run-wasm-exports wat2wasm wasm-validate wasm-interp
                                              (lower-to-wasm checked #:opt? #f)))
          (check-equal? opt-res a-res (format "Path A vs opt=#t mismatch on ~a" label))
-         (check-equal? opt-res unopt-res (format "opt=#t vs opt=#f mismatch on ~a" label))))]
+         (check-equal? opt-res unopt-res (format "opt=#t vs opt=#f mismatch on ~a" label))))
+
+     (test-case "Pass 2: WABT differential check for copy-prop, loop/branch mutation safety, and dead-local pruning"
+       (define loop-mut-mod
+         (wasm-module
+          #f
+          '()
+          (list
+           (wasm-func '$loop-snap
+                      '([$x i32])
+                      '(i32)
+                      '([$snap i32] [$i i32])
+                      '((local.get $x)
+                        (local.set $snap)
+                        (i32.const 3)
+                        (local.set $i)
+                        (loop $L
+                          (local.get $x)
+                          (i32.const 10)
+                          (i32.add)
+                          (local.set $x)
+                          (local.get $i)
+                          (i32.const 1)
+                          (i32.sub)
+                          (local.tee $i)
+                          (br_if $L))
+                        (local.get $snap)
+                        (local.get $x)
+                        (i32.add)))
+           (wasm-func '$probe '() '(i32) '() '((i32.const 5) (call $loop-snap))))
+          (list (wasm-export "probe" 'func '$probe))))
+       ;; snap=5, x=5+30=35 -> 40 (wrong propagation would yield 70)
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp loop-mut-mod)
+                     `(("probe" . ,(eval-ok '(40)))))
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp
+                                       (optimize-wasm-module loop-mut-mod))
+                     `(("probe" . ,(eval-ok '(40)))))
+
+       (define branch-mut-mod
+         (wasm-module
+          #f
+          '()
+          (list
+           (wasm-func '$branch-snap
+                      '([$x i32] [$cond i32])
+                      '(i32)
+                      '([$snap i32])
+                      '((local.get $x)
+                        (local.set $snap)
+                        (local.get $cond)
+                        (if (then (local.get $x) (i32.const 100) (i32.add) (local.set $x)))
+                        (local.get $x)
+                        (local.get $snap)
+                        (i32.sub)))
+           (wasm-func '$probe '() '(i32) '() '((i32.const 7) (i32.const 1) (call $branch-snap))))
+          (list (wasm-export "probe" 'func '$probe))))
+       ;; snap=7, x=107 -> x - snap = 100 (wrong propagation would yield 0)
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp branch-mut-mod)
+                     `(("probe" . ,(eval-ok '(100)))))
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp
+                                       (optimize-wasm-module branch-mut-mod))
+                     `(("probe" . ,(eval-ok '(100)))))
+
+       ;; Full PreRacket differential: opt=#t reduces locals vs opt=#f while matching WABT results.
+       (define demo-checked (compile-datums-checked structure-program))
+       (define demo-unopt (lower-to-wasm demo-checked #:opt? #f))
+       (define demo-opt (lower-to-wasm demo-checked #:opt? #t))
+       (define (total-locals mod)
+         (for/sum ([fn (in-list (wasm-module-functions mod))])
+           (length (wasm-func-locals fn))))
+       (check-true (< (total-locals demo-opt) (total-locals demo-unopt)))
+       (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp demo-opt)
+                     (run-wasm-exports wat2wasm wasm-validate wasm-interp demo-unopt)))]
     [else
      (eprintf "Skipping wasm-opt WABT checks: wat2wasm, wasm-validate, and wasm-interp are required.\n")]))
