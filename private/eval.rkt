@@ -531,6 +531,23 @@
             (define next-gen (advance-cell! id gen 'empty))
             (cons (ebox-val id next-gen) (nominal-payload-fields payload))]
            [_ (trap! 'arity)])]
+        [(ref)
+         (match arg-vals
+           [(list vb)
+            (unless (view-box-val? vb) (trap! 'ownership))
+            (define tok (view-box-val-token vb))
+            (require-token! tok)
+            (define id (view-box-val-id vb))
+            (define cell (hash-ref heap id #f))
+            (unless (and cell
+                         (= (heap-cell-gen cell) (view-box-val-gen vb))
+                         (full? (heap-cell-state cell)))
+              (trap! 'ownership))
+            (define payload (full-payload (heap-cell-state cell)))
+            (unless (nominal-payload? payload) (trap! 'ownership))
+            (define idx (nominal-operation-field-index op))
+            (list (project-view-val (list-ref (nominal-payload-fields payload) idx) tok))]
+           [_ (trap! 'arity)])]
         [(read)
          (match arg-vals
            [(list b)
