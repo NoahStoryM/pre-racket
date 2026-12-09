@@ -431,4 +431,103 @@
             (define (probe)
               (let spin : i32 ([i : i32 1])
                 (if (i32= i 0) 42 (apply (inst-at spin 0 i32) (list 0)))))))
+
+  (test-case "deferred Nat-dependent Refine preserves let/if local evidence in length-first order"
+    (define prog
+      '((: fold-let-init (→ i32))
+        (define (fold-let-init)
+          (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+          (define v1 (vector-push v0 0 23))
+          (define-values (out sum)
+            (let spin #:forall ([f : Nat] [e : Nat])
+                      : (Values (Vectorof i32 0 (+ f e)) i32)
+                      ([len : (Refine [k : i32] (= k f)) (let ([one 1]) one)]
+                       [v : (Vectorof i32 f e) v1]
+                       [acc : i32 0])
+              (if (i32= len 0)
+                  (values v acc)
+                  (begin
+                    (define-values (v* x) (vector-pop v len))
+                    (spin (i32- len 1) v* (i32+ acc x))))))
+          (drop-empty-vector out)
+          sum)
+
+        (: fold-if-init (→ i32))
+        (define (fold-if-init)
+          (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+          (define v1 (vector-push v0 0 23))
+          (define-values (out sum)
+            (let spin #:forall ([f : Nat] [e : Nat])
+                      : (Values (Vectorof i32 0 (+ f e)) i32)
+                      ([len : (Refine [k : i32] (= k f)) (if #t 1 1)]
+                       [v : (Vectorof i32 f e) v1]
+                       [acc : i32 0])
+              (if (i32= len 0)
+                  (values v acc)
+                  (begin
+                    (define-values (v* x) (vector-pop v len))
+                    (spin (i32- len 1) v* (i32+ acc x))))))
+          (drop-empty-vector out)
+          sum)
+
+        (: fold-if-back-edge (→ i32))
+        (define (fold-if-back-edge)
+          (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+          (define v1 (vector-push v0 0 23))
+          (define-values (out sum)
+            (let spin #:forall ([f : Nat] [e : Nat])
+                      : (Values (Vectorof i32 0 (+ f e)) i32)
+                      ([len : (Refine [k : i32] (= k f)) 1]
+                       [v : (Vectorof i32 f e) v1]
+                       [acc : i32 0])
+              (if (i32= len 0)
+                  (values v acc)
+                  (begin
+                    (define-values (v* x) (vector-pop v len))
+                    (spin (if (i32= len 1) 0 (i32- len 1)) v* (i32+ acc x))))))
+          (drop-empty-vector out)
+          sum)))
+    (check-path-a-and-c! prog `(("fold-let-init" . ,(eval-ok '(23)))
+                                ("fold-if-init" . ,(eval-ok '(23)))
+                                ("fold-if-back-edge" . ,(eval-ok '(23))))))
+
+  (reject "length-first fold still rejects genuinely wrong initial length"
+          #rx"refinement failed"
+          '((: bad (→ i32))
+            (define (bad)
+              (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+              (define v1 (vector-push v0 0 23))
+              (define-values (out sum)
+                (let spin #:forall ([f : Nat] [e : Nat])
+                          : (Values (Vectorof i32 0 (+ f e)) i32)
+                          ([len : (Refine [k : i32] (= k f)) 0]
+                           [v : (Vectorof i32 f e) v1]
+                           [acc : i32 0])
+                  (if (i32= len 0)
+                      (values v acc)
+                      (begin
+                        (define-values (v* x) (vector-pop v len))
+                        (spin (i32- len 1) v* (i32+ acc x))))))
+              (drop-empty-vector out)
+              sum)))
+
+  (reject "length-first fold still rejects unchanged back-edge length"
+          #rx"refinement failed"
+          '((: bad (→ i32))
+            (define (bad)
+              (define v0 (ann (empty-vector) (Empty-Vectorof i32 2)))
+              (define v1 (vector-push v0 0 23))
+              (define-values (out sum)
+                (let spin #:forall ([f : Nat] [e : Nat])
+                          : (Values (Vectorof i32 0 (+ f e)) i32)
+                          ([len : (Refine [k : i32] (= k f)) 1]
+                           [v : (Vectorof i32 f e) v1]
+                           [acc : i32 0])
+                  (if (i32= len 0)
+                      (values v acc)
+                      (begin
+                        (define-values (v* x) (vector-pop v len))
+                        (spin len v* (i32+ acc x))))))
+              (drop-empty-vector out)
+              sum)))
 )
