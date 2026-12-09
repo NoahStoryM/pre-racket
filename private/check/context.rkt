@@ -23,6 +23,7 @@
          (struct-out rpat-list)
          (struct-out rpat-struct)
          (struct-out loop-info)
+         (struct-out checked-loop-type)
          (struct-out bstate-live)
          (struct-out bstate-consumed)
          (struct-out bstate-acquired)
@@ -119,6 +120,10 @@
 (struct bstate-live (version type) #:transparent)
 (struct bstate-consumed (last-ver last-ty) #:transparent)
 (struct bstate-acquired () #:transparent)
+
+;; Marker used only by generated for-loop annotations whose term references
+;; were already resolved by the checker (not by the surface parser).
+(struct checked-loop-type (type) #:transparent)
 
 ;; Explicit per-definition checker state threaded through all check submodules.
 (struct check-ctx

@@ -354,7 +354,7 @@
      (define x-ty (car (check-result-types x-res)))
      (define is-dead? (result-dead? x-res))
      (define live? (and reachable? (not is-dead?)))
-     (define (flatten-node node-expr node-ty)
+     (define (flatten-node node-expr node-ty [fresh-binder #f])
        (define norm-ty (walk-norm ctx node-ty))
        (cond
          [(unknown? norm-ty)
@@ -369,7 +369,7 @@
                  (for/fold ([ws '()] [ls '()] [ts '()])
                            ([b (in-list tmps)] [ety (in-list elem-types)])
                    (define bvar (make-var-expr ctx b ety is-dead? live? source))
-                   (define-values (sw sl st) (flatten-node bvar ety))
+                   (define-values (sw sl st) (flatten-node bvar ety b))
                    (values (cons sw ws) (cons sl ls) (cons st ts))))
                (define sub-wraps (reverse sub-wraps-rev))
                (define leaf-binders (append* (reverse sub-leaves-rev)))
@@ -383,16 +383,16 @@
                                      final-res expected reachable?))
                (values wrap leaf-binders leaf-types))]
          [else
-          (match (expression-form node-expr)
-            [`(var ,b)
-             (values (λ (body _final-res) body) (list b) (list node-ty))]
-            [_
-             (define tmp (binding (gensym 'fl) source))
-             (define (wrap body final-res)
-               (record-synth-expr! ctx
-                                   (expression `(let-values ,(list tmp) #f ,node-expr ,body) source)
-                                   final-res expected reachable?))
-             (values wrap (list tmp) (list node-ty))])]))
+          ;; Only use the direct-binder shortcut for a binder we synthesized.
+          ;; A source variable may have been rewritten to a new SSA version.
+          (if fresh-binder
+              (values (λ (body _final-res) body) (list fresh-binder) (list node-ty))
+              (let ([tmp (binding (gensym 'fl) source)])
+                (define (wrap body final-res)
+                  (record-synth-expr! ctx
+                                      (expression `(let-values ,(list tmp) #f ,node-expr ,body) source)
+                                      final-res expected reachable?))
+                (values wrap (list tmp) (list node-ty))))]))
      (define-values (wrap leaf-binders leaf-types) (flatten-node x-expr x-ty))
      (define final-res (check-result is-dead? (list `(List ,@leaf-types))))
      (define leaf-vars

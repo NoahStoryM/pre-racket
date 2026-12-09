@@ -3,6 +3,7 @@
 (require racket/list
          racket/match
          syntax/parse
+         "structs.rkt"
          "types.rkt")
 
 (provide (struct-out pre-racket-rule)
@@ -54,31 +55,18 @@
       [_ (void)]))
   table)
 
-(define (collect-struct-bang-ops forms)
-  (define ops (make-hasheq))
-  (define (record-struct! ctor fields)
-    (when (and (symbol? ctor) (list? fields))
-      (define fnames
-        (for/list ([f (in-list fields)]
-                   #:when (and (list? f) (>= (length f) 1) (symbol? (car f))))
-          (car f)))
-      (hash-set! ops (string->symbol (format "~a-put!" ctor)) (+ 1 (length fields)))
-      (hash-set! ops (string->symbol (format "~a-take!" ctor)) 1)
-      (for ([fn (in-list fnames)])
-        (hash-set! ops (string->symbol (format "~a-swap-~a!" ctor fn)) 2)
-        (hash-set! ops (string->symbol (format "set-~a-~a!" ctor fn)) 2))))
-  (for ([form (in-list forms)])
-    (match (syntax->datum form)
-      [`(struct ,(? symbol? ctor) ,(? list? fields))
-       (record-struct! ctor fields)]
-      [`(struct ,(? symbol? ctor) ,(? list? fields) #:type-name ,(? symbol?))
-       (record-struct! ctor fields)]
-      [`(struct ,(? list?) ,(? symbol? ctor) ,(? list? fields))
-       (record-struct! ctor fields)]
-      [`(struct ,(? list?) ,(? symbol? ctor) ,(? list? fields) #:type-name ,(? symbol?))
-       (record-struct! ctor fields)]
-      [_ (void)]))
-  ops)
+(define (collect-struct-bang-ops forms tier)
+  (cond
+    [(ormap nominal-declaration? forms)
+     ;; Declarations themselves are not macro-expanded. Use the same nominal
+     ;; registry as the parser so aliases and Copy/kind checks cannot drift.
+     (define aliases (parse-type-aliases forms #:tier tier))
+     (define-values (_nominals ops) (parse-nominals forms aliases #:tier tier))
+     (for/hasheq ([(name op) (in-hash ops)] #:when (nominal-bang-operation? op))
+       (define-values (_ arrow) (scheme-parts (nominal-operation-scheme op)))
+       (define-values (inputs _outputs) (signature-parts arrow))
+       (values name (length inputs)))]
+    [else (hasheq)]))
 
 (define (expand-definition def top-level-names sig-erased-ids struct-bang-ops tier)
   ;; Keep the actual source of each pattern argument through substitution.
@@ -1278,7 +1266,7 @@
   (define forms* (desugar-define/match forms tier))
   (define top-level-names (collect-top-level-names forms*))
   (define sig-erased-ids (collect-sig-erased-ids forms*))
-  (define struct-bang-ops (collect-struct-bang-ops forms*))
+  (define struct-bang-ops (collect-struct-bang-ops forms* tier))
   (for/list ([form (in-list forms*)])
     (syntax-parse form
       [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids struct-bang-ops tier)]

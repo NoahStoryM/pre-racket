@@ -13,6 +13,7 @@
          primitive-types
          resolve-inst-arg
          call-signature
+         check-ordinary-call!
          check-stack-payload!
          check-box-ref-payload!
          check-peek-payload!
@@ -113,7 +114,15 @@
                            inst-source))
      (substitute-type raw-type rigid-types)]))
 
-(define (call-signature ctx expr name source reachable? gamma [insts '()] #:register-instances? [register-instances? #t])
+(define (check-ordinary-call! ctx name source)
+  (when (nominal-bang-operation? (hash-ref (check-ctx-operations ctx) name #f))
+    (raise-syntax-error 'pre-racket
+                        (format "~a: use a direct ! operation with a local binding as its first argument" name)
+                        source)))
+
+(define (call-signature ctx expr name source reachable? gamma [insts '()]
+                        #:register-instances? [register-instances? #t]
+                        #:direct-bang? [direct-bang? #f])
   (when (and (eq? (current-pre-racket-tier) 'kernel) (eq? name 'not))
     (raise-syntax-error 'pre-racket
                         (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
@@ -125,6 +134,7 @@
     (raise-syntax-error 'pre-racket
                         (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
                         source))
+  (unless direct-bang? (check-ordinary-call! ctx name source))
   (define scheme
     (hash-ref (check-ctx-schemes ctx) name
               (λ ()

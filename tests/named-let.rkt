@@ -8,13 +8,13 @@
          racket/system
          rackunit
          "../main.rkt"
-         "../eval.rkt")
+         "../eval.rkt"
+         (only-in "support.rkt" require-or-find-wabt))
 
 (define-runtime-path repo-root "..")
 
-(define wat2wasm (find-executable-path "wat2wasm"))
-(define wasm-validate (find-executable-path "wasm-validate"))
-(define wasm-interp (find-executable-path "wasm-interp"))
+(define-values (wat2wasm wasm-validate wasm-interp)
+  (require-or-find-wabt "named-let Path C checks"))
 
 (define (compile-datums forms #:tier [tier 'main] #:opt? [opt? #t])
   (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms) #:tier tier #:opt? opt?))

@@ -10,13 +10,13 @@
          "../eval.rkt"
          "../private/types.rkt"
          "../private/wasm-ir.rkt"
-         "../wat.rkt")
+         "../wat.rkt"
+         "support.rkt")
 
 (define-runtime-path repo-root "..")
 
-(define wat2wasm (find-executable-path "wat2wasm"))
-(define wasm-validate (find-executable-path "wasm-validate"))
-(define wasm-interp (find-executable-path "wasm-interp"))
+(define-values (wat2wasm wasm-validate wasm-interp)
+  (require-or-find-wabt "slice1b Path C checks"))
 
 (define (compile-datums forms #:tier [tier 'main] #:opt? [opt? #t])
   (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms) #:tier tier #:opt? opt?))

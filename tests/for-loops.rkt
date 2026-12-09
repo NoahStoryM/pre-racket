@@ -8,13 +8,13 @@
          racket/system
          rackunit
          "../main.rkt"
-         "../eval.rkt")
+         "../eval.rkt"
+         (only-in "support.rkt" require-or-find-wabt))
 
 (define-runtime-path repo-root "..")
 
-(define wat2wasm (find-executable-path "wat2wasm"))
-(define wasm-validate (find-executable-path "wasm-validate"))
-(define wasm-interp (find-executable-path "wasm-interp"))
+(define-values (wat2wasm wasm-validate wasm-interp)
+  (require-or-find-wabt "for-loops Path C checks"))
 
 (define (compile-datums forms #:tier [tier 'main] #:opt? [opt? #t])
   (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms) #:tier tier #:opt? opt?))
@@ -505,4 +505,87 @@
            (cons "t-empty-overflow-pos" (eval-ok '(9)))
            (cons "t-vec-per-iter-widened" (eval-ok '(1)))
            (cons "t-pre-loop-ssa-acc" (eval-ok '(1)))
-           (cons "t-pre-loop-ssa-vec" (eval-ok '(2)))))))
+           (cons "t-pre-loop-ssa-vec" (eval-ok '(2))))))
+
+  (test-case "loop types refer to SSA versions from once-only setup"
+    (check-path-a-and-c!
+     '((: direct (→ i32))
+       (define (direct)
+         (define x 0)
+         (define y
+           (for/fold ([s (begin (set! x (i32+ x 1)) (ann 1 (Refine [r : i32] (= r x))))])
+                     ([i (in-range 2)])
+             s))
+         y)
+       (: captured (→ (Values i32 i32)))
+       (define (captured)
+         (define x 0)
+         (define y
+           (for/foldr ([s (begin (set! x (i32+ x 1)) (ann x (Refine [r : i32] (= r x))))])
+                      #:length 2
+                      ([i (in-range (begin (set! x (i32+ x 1)) 2))])
+             s))
+         (values y x))
+       (: lexical-version (→ (Values i32 i32)))
+       (define (lexical-version)
+         (define x 0)
+         (define y
+           (for/fold ([s (ann 0 (Refine [r : i32] (= r x)))])
+                     ([i (in-range (begin (set! x 1) 2))])
+             s))
+         (values y x))
+       (: vector-setup (→ (Values i32 i32)))
+       (define (vector-setup)
+         (define x 0)
+         (define vec
+           (for/vector #:length (begin (set! x (i32+ x 1)) 2)
+                       ([i (in-range 2)])
+             (list (ann x (Refine [r : i32] (= r x))))))
+         (define-values (ev sum) (for/foldr ([s 0]) ([(list n) vec]) (i32+ s n)))
+         (drop-empty-vector! ev)
+         (values sum x)))
+     (list (cons "direct" (eval-ok '(1)))
+           (cons "captured" (eval-ok '(1 2)))
+           (cons "lexical-version" (eval-ok '(0 1)))
+           (cons "vector-setup" (eval-ok '(2 1))))))
+
+  (test-case "dead loop setup checks the body, result arity, and known patterns"
+    (define prefix '((: diverge (→ 0)) (define (diverge) (diverge)) (: probe (→ i32))))
+    (define dead '(absurd (diverge)))
+    (define typed-dead `(ann ,dead i32))
+    (for ([form (in-list
+                 `((for/fold ([s 0]) ([i (in-range ,typed-dead)]) (i32+ s #f))
+                   (for/fold ([s ,dead]) ([i (in-range 1)]) (i32+ i #f))
+                   (for/fold ([s 0]) #:length ,dead ([i (in-range 1)]) (i32+ s #f))
+                   (for/fold ([s 0]) ([i (in-range ,dead 1)]) (i32+ s #f))
+                   (for/fold ([s 0]) ([i (in-range 0 1 ,dead)]) (i32+ s #f))
+                   (for/foldr ([s 0]) ([i (in-range ,dead)]) (i32+ s #f))
+                   (for/vector ([i (in-range ,dead)]) (i32+ i #f))))])
+      (check-reject! `(,@prefix (define (probe) ,form)) #rx"i32[+].*expected i32, got Boolean"))
+    (check-reject!
+     `(,@prefix (define (probe) (for/fold ([s 0]) ([i (in-range ,dead)]) (undefined i))))
+     #rx"unknown function: undefined")
+    (check-reject!
+     `(,@prefix (define (probe) (for/fold ([s 0]) ([i (in-range ,dead)]) (values s i))))
+     #rx"expected 1 value[(]s[)], got 2")
+    (check-reject!
+     `(,@prefix (define (probe) (for/fold ([s 0]) ([(list i) (in-range ,dead)]) s)))
+     #rx"expected [(]list [.][.][.][)] pattern for type i32")
+    ;; Shape of the vector element is known despite a dead start or stop.
+    (for ([bounds (in-list `((,dead 0) (0 ,dead)))])
+      (check-reject!
+       `((: diverge (→ 0))
+         (define (diverge) (diverge))
+         (: probe (→ (View (Vectorof i32 2 0)) i32))
+         (define (probe v)
+           (for/fold ([s 0]) ([(list i) (in-vector v ,@bounds)]) s)))
+       #rx"expected [(]list [.][.][.][)] pattern for type i32"))
+    ;; An unknown element in a dead target need not be given an arbitrary
+    ;; concrete type; an ordinary use of the variable can constrain it.
+    (check-path-a-and-c!
+     `(,@prefix
+       (define (probe)
+         (if #f
+             (for/fold ([s 0]) ([i (in-vector ,dead)]) (i32+ s i))
+             75)))
+     (list (cons "probe" (eval-ok '(75)))))))
