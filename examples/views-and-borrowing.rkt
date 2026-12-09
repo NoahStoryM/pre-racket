@@ -13,7 +13,7 @@
 ;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct nil () #:type-name Nil)
-(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
 (struct unit () #:type-name Unit)
@@ -29,28 +29,28 @@
 
 (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
 (define (mk-cons h t)
-  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
+  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
 (: free-list (→ (Listof i32) i32))
 (define (free-list xs)
   (let-values ([(eb v) (take xs)])
     (match+ v
       [(nil) (debox eb) 0]
-      [(cons h t) (debox eb) (i32+ h (free-list t))])))
+      [(lcons h t) (debox eb) (i32+ h (free-list t))])))
 
 ;; Pure read-only traversal: zero i32.store instructions emitted in Wasm.
 (: sum-list (→ (View (Listof i32)) i32))
 (define (sum-list xs)
   (match+ (box-ref xs)
     [(nil) 0]
-    [(cons h t) (i32+ h (sum-list t))]))
+    [(lcons h t) (i32+ h (sum-list t))]))
 
 ;; Returnable sub-view: returns a live (View (Listof i32)) without 'a lifetimes.
 (: get-tail (→ (View (Listof i32)) (View (Listof i32))))
 (define (get-tail xs)
   (match+ (box-ref xs)
     [(nil) xs]
-    [(cons _ t) t]))
+    [(lcons _ t) t]))
 
 ;; Two-input view selection across nested freeze scopes.
 (: pick (→ Boolean (View (Listof i32)) (View (Listof i32)) (View (Listof i32))))
