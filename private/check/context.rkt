@@ -579,6 +579,12 @@
                    (hash-set st inner inner*))))
        `(view ,(reverse pairs-rev) ,(clone-expr b subst*))]
       [`(list->values ,a) `(list->values ,(clone-expr a subst))]
+      [`(list-cons ,x ,xs) `(list-cons ,(clone-expr x subst) ,(clone-expr xs subst))]
+      [`(list-split-at ,xs ,k) `(list-split-at ,(clone-expr xs subst) ,k)]
+      [`(list-append ,as) `(list-append ,(map (λ (a) (clone-expr a subst)) as))]
+      [`(list-append* ,as) `(list-append* ,(map (λ (a) (clone-expr a subst)) as))]
+      [`(list-flatten ,x) `(list-flatten ,(clone-expr x subst))]
+      [`(list-cxr ,op ,x) `(list-cxr ,op ,(clone-expr x subst))]
       [`(variant ,k ,a) `(variant ,k ,(clone-expr a subst))]
       [`(values ,as) `(values ,(map (λ (a) (clone-expr a subst)) as))]
       [`(list ,as) `(list ,(map (λ (a) (clone-expr a subst)) as))]
