@@ -11,6 +11,7 @@
 
 (provide fixed-slot-primitives
          primitive-types
+         builtin-sequence-types
          resolve-inst-arg
          call-signature
          check-ordinary-call!
@@ -91,6 +92,17 @@
             'u32<=  cmp-i32
             'u32>   cmp-i32
             'u32>=  cmp-i32)))
+
+;; Compiler-owned dotted type-sequence schemes for `list` and `list->values`.
+;; Kept distinct from `primitive-types` so fixed-arity `call-signature` / `scheme-parts`
+;; never treat dotted sequence binders as ordinary user `∀` schemes.
+(define builtin-sequence-types
+  (hasheq 'list
+          (normalize-builtin-sequence-scheme
+           '(All (A ...) (-> A ... A (List A ... A))))
+          'list->values
+          (normalize-builtin-sequence-scheme
+           '(All (A ...) (-> (List A ... A) (Values A ... A))))))
 
 (define (resolve-inst-arg ctx raw-arg kind callee inst-source)
   (match-define (raw-inst-arg type-stx tbindings nominals aliases) raw-arg)
