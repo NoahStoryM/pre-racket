@@ -130,7 +130,7 @@
          (struct owner ([ptr : (Box i32)]) #:type-name Owner)
          (: keep-copy (∀ ([t : Copy]) (→ t (Values t t))))
          (define (keep-copy x) (values x x))
-         (: keep-word (∀ (t) (→ t t)))
+         (: keep-word (∀ ([t : Word]) (→ t t)))
          (define (keep-word x) x)
          (: ascii-id (→ ASCII ASCII))
          (define (ascii-id a)
@@ -178,7 +178,7 @@
 
   (reject "Finite type 2 remains non-Word (not equated with type-slots = 1)"
           #rx"keep-word: type parameter requires a Word, got 2"
-          '((: keep-word (∀ (t) (→ t t)))
+          '((: keep-word (∀ ([t : Word]) (→ t t)))
             (define (keep-word x) x)
             (: bad (→ 2 2))
             (define (bad x) (keep-word x))))
@@ -186,7 +186,7 @@
   (reject "0-field struct Nil remains non-Word"
           #rx"keep-word: type parameter requires a Word, got Nil"
           '((struct nil () #:type-name Nil)
-            (: keep-word (∀ (t) (→ t t)))
+            (: keep-word (∀ ([t : Word]) (→ t t)))
             (define (keep-word x) x)
             (: bad (→ Nil Nil))
             (define (bad n) (keep-word n))))
@@ -211,7 +211,7 @@
 
   (reject "Parameterized declaration-level inline recursion F(a) -> F(Box a) is rejected"
           #rx"cyclic inline struct layout: Nest"
-          '((struct (a) nest ([next : (Nest (Box a))]) #:type-name Nest)))
+          '((struct ([a : Word]) nest ([next : (Nest (Box a))]) #:type-name Nest)))
 
   (reject "Struct field cannot have uninhabited type 0"
           #rx"struct field cannot have uninhabited type 0"
@@ -222,12 +222,12 @@
      (λ ()
        (compile-datums
         '((struct nil () #:type-name Nil)
-          (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
-          (: mk-nil (∀ (a) (→ (Listof a))))
+          (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
           (define (mk-nil)
             (put (ebox) (variant 0 (nil))))
-          (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+          (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
           (define (mk-cons x xs)
             (put (ebox) (variant 1 (lcons x xs)))))))))
 
@@ -247,17 +247,17 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((struct (t) envelope ([v : t]) #:type-name Envelope)
+        '((struct ([t : Word]) envelope ([v : t]) #:type-name Envelope)
           (struct use ([v : (Envelope ASCII)]) #:type-name Use)
           (struct ascii ([n : i32]) #:type-name ASCII)
-          (struct (a) wrap ([v : a]) #:type-name Wrap)
-          (struct (a) double-wrap ([v : (Wrap (Wrap a))]) #:type-name DoubleWrap)
+          (struct ([a : Word]) wrap ([v : a]) #:type-name Wrap)
+          (struct ([a : Word]) double-wrap ([v : (Wrap (Wrap a))]) #:type-name DoubleWrap)
           (struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
           (struct ([a : Copy]) double-cwrap ([v : (CWrap (CWrap a))]) #:type-name DoubleCWrap)
           (: unwrap-use (→ Use i32))
           (define (unwrap-use u)
             (ascii->values (envelope->values (use->values u))))
-          (: unwrap-dw (∀ (a) (→ (DoubleWrap a) a)))
+          (: unwrap-dw (∀ ([a : Word]) (→ (DoubleWrap a) a)))
           (define (unwrap-dw d)
             (wrap->values (wrap->values (double-wrap->values d))))
           (: copy-dcw (∀ ([a : Copy]) (→ (Box (DoubleCWrap a)) (Values (Box (DoubleCWrap a)) (CWrap (CWrap a))))))
@@ -269,9 +269,9 @@
 
   (reject "Nested wrapper over non-Copy binder still fails Copy kind bound"
           #rx"CWrap requires a Copy type argument, got [(]Wrap a[)]"
-          '((struct (a) wrap ([v : a]) #:type-name Wrap)
+          '((struct ([a : Word]) wrap ([v : a]) #:type-name Wrap)
             (struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
-            (struct (a) bad-wrap ([v : (CWrap (Wrap a))]) #:type-name BadWrap)))
+            (struct ([a : Word]) bad-wrap ([v : (CWrap (Wrap a))]) #:type-name BadWrap)))
 
   (reject "Values channel field in struct is rejected"
           #rx"Values is only allowed in top-level return-channel positions"
@@ -411,9 +411,9 @@
      (λ ()
        (compile-datums
         '((struct cell ([n : i32]) #:type-name Cell)
-          (struct (a) mark ([serial : i32]) #:type-name Mark)
-          (struct (a) wrap ([val : a]) #:type-name Wrap)
-          (: select (∀ (a) (→ (Mark a) (⊕ (Mark a) a))))
+          (struct ([a : Word]) mark ([serial : i32]) #:type-name Mark)
+          (struct ([a : Word]) wrap ([val : a]) #:type-name Wrap)
+          (: select (∀ ([a : Word]) (→ (Mark a) (⊕ (Mark a) a))))
           (define (select m) (variant 0 m))
           (: order-0-1 (→ i32))
           (define (order-0-1)
@@ -439,14 +439,14 @@
   (reject "Struct pattern still rejects rigid type parameter"
           #rx"cannot destructure type a in match"
           '((struct cell ([n : i32]) #:type-name Cell)
-            (: bad (∀ (a) (→ a i32)))
+            (: bad (∀ ([a : Word]) (→ a i32)))
             (define (bad x) (match x [(cell n) n]))))
 
   (reject "Polymorphic struct pattern checks constructor kind bounds on inferred arguments"
           #rx"cwrap(->values)?: type parameter requires a Copy type, got [(]Box i32[)]"
           '((struct ([a : Copy]) cwrap ([v : a]) #:type-name CWrap)
-            (struct (a) mark ([serial : i32]) #:type-name Mark)
-            (: select (∀ (a) (→ (Mark a) (⊕ (Mark a) a))))
+            (struct ([a : Word]) mark ([serial : i32]) #:type-name Mark)
+            (: select (∀ ([a : Word]) (→ (Mark a) (⊕ (Mark a) a))))
             (define (select m) (variant 0 m))
             (: bad (→ i32))
             (define (bad)
@@ -469,7 +469,7 @@
           (struct nil () #:type-name Nil)
           (struct point ([x : i32] [y : i32]) #:type-name Point)
           (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
-          (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
           (: zero-elim (→ (⊕ 0 i32) i32))
           (define (zero-elim s)
@@ -485,7 +485,7 @@
             (match/values seg
               [((segment (nil) (point x y) (point z w)))
                (i32+ (i32+ x y) (i32+ z w))]))
-          (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+          (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
           (define (rev-onto xs acc)
             (let-values ([(eb node) (take xs)])
               (match+ node
@@ -548,7 +548,7 @@
        (define-type Bool (⊕ False True))
        (struct point ([x : i32] [y : i32]) #:type-name Point)
        (struct nil () #:type-name Nil)
-       (struct (a) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
+       (struct ([a : Word]) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
        (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
        (: from-zero (→ (⊕ 0 i32) i32))
@@ -575,7 +575,7 @@
            [(false) 0]
            [(true) 1]))
 
-       (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+       (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
        (define (rev-onto xs acc)
          (let*-values ([(eb node) (take xs)])
            (match+ node
@@ -823,7 +823,7 @@
        '((struct nil () #:type-name Nil)
          (struct pair-nil ([a : Nil] [b : Nil]) #:type-name PairNil)
          (struct unit () #:type-name Unit)
-         (: id (∀ (t) (→ t t)))
+         (: id (∀ ([t : Word]) (→ t t)))
          (define (id x) x)
          (: zst-poly-probe (→ i32))
          (define (zst-poly-probe)
@@ -863,7 +863,7 @@
     (define mod
       (compile-datums-wasm
        '((struct flag ([active : Boolean] [code : i32]) #:type-name Flag)
-         (: keep-word (∀ (t) (→ t t)))
+         (: keep-word (∀ ([t : Word]) (→ t t)))
          (define (keep-word x) x)
          (: dup-copy (∀ ([t : Copy]) (→ t (Values t t))))
          (define (dup-copy x) (values x x))
@@ -994,8 +994,8 @@
     (check-equal? (normalize-stack-type #'(U (U i32 1) i32)) '(⊕ (⊕ i32 1) i32))
     (check-equal? (normalize-stack-type #'(Boxof i32)) '(Box i32))
     (check-equal? (normalize-stack-type #'(Empty-Boxof i32)) '(EBox i32))
-    (check-equal? (normalize-scheme #'(All (t) (-> t (Boxof t))))
-                  (normalize-scheme #'(∀ (t) (→ t (Box t)))))
+    (check-equal? (normalize-scheme #'(All ([t : Word]) (-> t (Boxof t))))
+                  (normalize-scheme #'(∀ ([t : Word]) (→ t (Box t)))))
     (check-equal? (normalize-signature #'(-> (Empty-Boxof Void) Void))
                   (normalize-signature #'(→ (EBox Void) Void)))
     (check-equal? (normalize-signature #'(-> (U Nothing i32) (Values i32 i32)))
@@ -1005,11 +1005,11 @@
 
     (define wat
       (compile-datums
-       '((: mk-box (All (t) (-> t (Boxof t))))
+       '((: mk-box (All ([t : Word]) (-> t (Boxof t))))
          (define (mk-box x) (put (ebox) x))
-         (: free-empty (All (t) (-> (Empty-Boxof t) Void)))
+         (: free-empty (All ([t : Word]) (-> (Empty-Boxof t) Void)))
          (define (free-empty eb) (debox eb))
-         (: unwrap (All (t) (-> (Box t) t)))
+         (: unwrap (All ([t : Word]) (-> (Box t) t)))
          (define (unwrap b)
            (match-let*-values ([(eb v) (take b)])
              (free-empty eb)
