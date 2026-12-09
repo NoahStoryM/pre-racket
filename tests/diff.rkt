@@ -133,9 +133,9 @@
 ;; Shared fixtures covering unboxed sums, generalized Box/EBox, inst-at, define-type,
 ;; finite naturals, wrapping i32 arithmetic, hygienic macros, and fresh-instance page budgets.
 (define sum-diff-program
-  '((: box (∀ (t) (→ t (Box t))))
+  '((: box (∀ ([t : Word]) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ (t) (→ (Box t) t)))
+    (: unbox (∀ ([t : Word]) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     (: dispatch-wide (→ (⊕ (List) (⊗ i32 i32) i32) (Values i32 i32)))
@@ -200,19 +200,19 @@
   '((define-type Int i32)
     (define-type (Option a) (⊕ a 1))
     (struct nil () #:type-name Nil)
-    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
-    (: swap-pair (∀ (a) (∀ (b) (→ a b (Values b a)))))
+    (: swap-pair (∀ ([a : Word]) (∀ ([b : Word]) (→ a b (Values b a)))))
     (define (swap-pair x y) (values y x))
 
-    (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+    (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
       (let-values ([(eb v) (take xs)])
         (match+ v
@@ -312,7 +312,7 @@
     (: keep-copy (∀ ([t : Copy]) (→ t (Values t t))))
     (define (keep-copy x) (values x x))
 
-    (: keep-word (∀ (t) (→ t t)))
+    (: keep-word (∀ ([t : Word]) (→ t t)))
     (define (keep-word x) x)
 
     (: free-then-nil (→ (EBox i32) Nil))
@@ -406,18 +406,18 @@
 
 (define boxed-listof-program
   '((struct nil () #:type-name Nil)
-    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil)
       (put (ebox) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons x xs)
       (put (ebox) (variant 1 (lcons x xs))))
 
-    (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+    (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
       (let-values ([(eb node) (take xs)])
         (match node
@@ -455,7 +455,7 @@
     (define-type Bool (⊕ False True))
     (struct point ([x : i32] [y : i32]) #:type-name Point)
     (struct nil () #:type-name Nil)
-    (struct (a) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (: make-bool (→ i32 Bool))
@@ -474,7 +474,7 @@
            (debox eb)
            (i32+ val (i32+ x y))]))))
 
-    (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+    (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
       (let-values ([(eb val) (take xs)]) (match+ val [(nil) (debox eb) acc]
         [(lcons h t)
@@ -488,10 +488,10 @@
          (fold-digits t (i32+ (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) (i32+ acc acc)))
                            (i32+ (i32+ acc acc) (i32+ (i32+ acc acc) h))))])))
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
     (: match-probe (→ (Values i32 i32 i32 i32)))
@@ -512,16 +512,16 @@
     (struct nil () #:type-name Nil)
     (struct point ([x : i32] [y : i32]) #:type-name Point)
     (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
-    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
-    (: rev-onto (∀ (a) (→ (Listof a) (Listof a) (Listof a))))
+    (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
     (define (rev-onto xs acc)
       (let-values ([(eb node) (take xs)])
         (match+ node
@@ -631,7 +631,7 @@
   '((struct nil () #:type-name Nil)
     (struct pair-nil ([a : Nil] [b : Nil]) #:type-name PairNil)
     (struct unit () #:type-name Unit)
-    (: id (∀ (t) (→ t t)))
+    (: id (∀ ([t : Word]) (→ t t)))
     (define (id x) x)
     (: zst-boxes-probe (→ (Values i32 i32 i32)))
     (define (zst-boxes-probe)
@@ -667,7 +667,7 @@
 
 (define bool-cond-primitives-diff-program
   '((struct flag-box ([active : Boolean] [payload : i32]) #:type-name FlagBox)
-    (: id (∀ (t) (→ t t)))
+    (: id (∀ ([t : Word]) (→ t t)))
     (define (id x) x)
     (: dup-copy (∀ ([t : Copy]) (→ t (Values t t))))
     (define (dup-copy x) (values x x))
@@ -806,7 +806,7 @@
     (define (spin-false n) (spin-false (i32+ n 1)))
     (: b2i (-> Boolean i32))
     (define (b2i b) (if b 1 0))
-    (: id (All (t) (-> t t)))
+    (: id (All ([t : Word]) (-> t t)))
     (define (id x) x)
     (: drop-void-box (-> (Empty-Boxof Void) Void))
     (define (drop-void-box eb)
@@ -918,16 +918,16 @@ SOURCE
 
 (define view-diff-program
   '((struct nil () #:type-name Nil)
-    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
     (struct unit () #:type-name Unit)
     (struct bundle ([u : Unit] [eb : (Empty-Boxof i32)] [b : (Box i32)]) #:type-name Bundle)
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil)
       (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons h t)
       (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
@@ -1008,17 +1008,17 @@ SOURCE
 
 (define idempotent-view-diff-program
   '((struct nil () #:type-name Nil)
-    (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+    (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
     (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
     (define-syntax-rule (read-with-view b)
       (view (b) (box-ref b)))
 
-    (: mk-nil (∀ (a) (→ (Listof a))))
+    (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
     (define (mk-nil)
       (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
-    (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
+    (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
     (define (mk-cons h t)
       (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
@@ -1679,7 +1679,7 @@ SOURCE
          (define (niche-in s) (match+ s [x x]))
          (: niche-out (-> (⊕ 0 i32)))
          (define (niche-out) (variant 1 42))
-         (: poly-id (All (t) (-> t t)))
+         (: poly-id (All ([t : Word]) (-> t t)))
          (define (poly-id x) x)
          (: add-sub (-> i32 i32 (Values i32 i32)))
          (define (add-sub a b) (values (i32+ a b) (i32- a b))))))

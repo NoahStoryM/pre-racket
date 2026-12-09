@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased (v0.4)
+
+### Breaking Source Changes
+
+- User polymorphic binders in `∀`/`All` (including nested `∀`/`All`) and
+  parameterized `struct` declarations now require explicit kind annotations
+  (`[a : Word]`, `[a : Copy]`, `[n : Nat]`, `[p : Prov]`). Bare binders such as
+  `(All (a) ...)` or `(struct (a) ...)` are rejected with an actionable syntax
+  error instead of silently defaulting to `Word`.
+- Migrate formerly bare binders mechanically from `a` to `[a : Word]`. Existing
+  `[a : Type]` annotations remain supported as a compatibility alias for `Word`.
+  No ABI, representation, or kind-lattice semantics changed.
+
 ## 0.3.0
 
 PreRacket remains an experimental, first-order linear language targeting WebAssembly.

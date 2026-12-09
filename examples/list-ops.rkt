@@ -21,7 +21,7 @@
 
 ;; `flatten` stops at abstract type variables `a` (preserving parametricity)
 ;; and at `Box` handles, while flattening nested `List`s left-to-right.
-(: wrap-and-flatten (∀ (a) (→ a i32 (List i32 a i32))))
+(: wrap-and-flatten (∀ ([a : Word]) (→ a i32 (List i32 a i32))))
 (define (wrap-and-flatten x n)
   (flatten (list (list n) (list (list x) (list (i32+ n 1))))))
 

@@ -5,10 +5,10 @@
 ;; WAT snapshot: examples/wat/demo.wat
 ;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
-(: box (∀ (t) (→ t (Box t))))
+(: box (∀ ([t : Word]) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (∀ (t) (→ (Box t) t)))
+(: unbox (∀ ([t : Word]) (→ (Box t) t)))
 (define (unbox b)
   (define v (take! b))
   (debox! b)

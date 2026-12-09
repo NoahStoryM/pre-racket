@@ -106,7 +106,7 @@ representation across all tiers (including `pre-racket/kernel`):
 | Typed Racket–Aligned | Mathematical / Canonical | Meaning |
 | :--- | :--- | :--- |
 | `(-> Arg ... Ret)` | `(→ Arg ... Ret)` | Reusable top-level function arrow (`⊸` is reserved for future one-shot linear closures) |
-| `(All (t ...) T)` | `(∀ (t ...) T)` | Word-polymorphic type scheme |
+| `(All ([t : Word] ...) T)` | `(∀ ([t : Word] ...) T)` | Word-polymorphic type scheme |
 | `(Boxof T)` | `(Box T)` | Linear initialized heap box handle |
 | `(Empty-Boxof T)` | `(EBox T)` | Linear empty write-once heap box handle |
 | `(Values A B ...)` | `(⊗ A B ...)` | Multi-value channel (`(Values)` ≡ `1`, `(Values T)` ≡ `T`) |
@@ -141,14 +141,14 @@ parameters cannot have uninhabited `zero-factor?` types (`0` / `Nothing`,
 same SOP convention.
 
 The checker stores callable signatures as `∀` schemes with explicit kinds, for example
-`(∀ ([t : Type]) (→ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀`/`All` schemes such as
-`(∀ (a) (∀ (b) (→ a b (⊗ b a))))` automatically flatten into a single binder list
-`(∀ ([a : Type] [b : Type]) ...)`. A monomorphic entry uses an empty binder list, as in
+`(∀ ([t : Word]) (→ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀`/`All` schemes such as
+`(∀ ([a : Word]) (∀ ([b : Word]) (→ a b (⊗ b a))))` automatically flatten into a single binder list
+`(∀ ([a : Word] [b : Word]) ...)`. A monomorphic entry uses an empty binder list, as in
 `(∀ () (→ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `i32+`.
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Word` (default for bare `t`) | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
+| `Word` | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
 | `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine [x : i32] P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 | `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
 
@@ -185,8 +185,10 @@ width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
   `∀ ([t : Copy])`; `Boolean` satisfies `Word` and `[t : Copy]` but is not
   auto-exported as a bare host `i32`.
 
-A bare binder `t` defaults to `Word` (stored canonically with compatibility alias
-`Type`). `Copy` satisfies `Word` (and `Type`),
+Every polymorphic binder in `∀`/`All` and parameterized `struct` declarations
+requires an explicit kind annotation (such as `[t : Word]`, `[t : Copy]`,
+`[n : Nat]`, or `[p : Prov]`); bare binders are rejected. `Type` remains a
+compatibility alias for `Word`. `Copy` satisfies `Word` (and `Type`),
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
 signature permits it. Each call infers its type arguments by equality and
 then checks their kinds. Inside a polymorphic body, each type parameter is a
@@ -195,7 +197,7 @@ distinct abstract type and can appear in annotations such as
 polymorphically recursive calls.
 
 Primitive declarations use the same compact arrow syntax as user signatures.
-When the primitive table is built, `(∀ (t) (→ (EBox t)))` expands to the
+When the primitive table is built, `(∀ ([t : Word]) (→ (EBox t)))` expands to the
 `ebox` scheme above, and plain arrows are wrapped in an empty `∀`.
 
 | Primitive | Type | Wasm Lowering |
@@ -473,10 +475,10 @@ traversals without lifetime annotations:
     [(on)  1]))
 
 (struct nil () #:type-name Nil)
-(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Boxof (U Nil (Cons a))))
 
-(: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All ([a : Word]) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (let-values ([(eb v) (take xs)])
     (match v
@@ -494,7 +496,7 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 - Parameterized: `(struct false () #:type-name False)` with `(define-type (Option a) (U a False))`
 - Aliases may reference each other in any order and mutually reference nominal
   `struct` types (e.g., `(define-type (Listof a) (Boxof (U Nil (Cons a))))`
-  with `(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)`), while direct or
+  with `(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)`), while direct or
   indirect alias-only cycles are rejected.
 
 ### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules`)
@@ -585,7 +587,7 @@ such as `(⊕ 0 (List))` or `(⊕ 0 Unit)`) have a zero-byte heap payload and re
 allocation and zero memory traffic**: in Path C, `ebox` emits the 1-Word
 sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
 the sentinel handle through with zero loads or stores—supporting unlimited live ZST
-handles while remaining strictly linear 1-Word values compatible with `∀ (t)`.
+handles while remaining strictly linear 1-Word values compatible with `∀ ([t : Word])`.
 **ZST observational boundary**: Path A tracks distinct generation-stamped ZST handle
 identities while Path C shares the backend sentinel `1`; observational equivalence
 holds because source programs cannot compare, inspect, or host-export handle
@@ -605,7 +607,7 @@ Heap allocation is always explicit (`(put (ebox) (s ...))` or `(s-put (ebox) ...
 A `Box S` created via either path shares the exact same heap cell and layout
 across generic `put`/`take`/`swap`/`peek` and `s-put`/`s-take`/field ops.
 `peek` requires concrete
-`copyable-type?`. User polymorphism `∀ (t)` remains single-Word.
+`copyable-type?`. User polymorphism `∀ ([t : Word])` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
 module. A free block stores its next pointer in its first word. Live blocks
@@ -631,10 +633,10 @@ collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 (
 #lang pre-racket
 
 (struct nil () #:type-name Nil)
-(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Boxof (U Nil (Cons a))))
 
-(: rev-onto (All (a) (-> (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All ([a : Word]) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (let-values ([(eb v) (take xs)])
     (match v
@@ -658,7 +660,7 @@ and freeing the input's `Nil` shell.
 #lang pre-racket
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
-(struct (a b) pair ([fst : a] [snd : b]) #:type-name Pair)
+(struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
 (struct node ([val : i32] [next : (Empty-Boxof Node)]) #:type-name Node)
 
 (: point-sum (-> (Boxof Point) i32))
@@ -677,7 +679,7 @@ and freeing the input's `Nil` shell.
   (debox! eb)
   (values x final-x))
 
-(: box (All (t) (-> t (Boxof t))))
+(: box (All ([t : Word]) (-> t (Boxof t))))
 (define (box v) (put (ebox) v))
 
 (: unbox (All ([t : Word]) (-> (Boxof t) t)))

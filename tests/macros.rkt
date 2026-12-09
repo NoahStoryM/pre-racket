@@ -34,10 +34,10 @@
       (compile-pre-racket-source
        #<<SOURCE
 #lang pre-racket
-(: box (∀ (t) (→ t (Box t))))
+(: box (∀ ([t : Word]) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (∀ (t) (→ (Box t) t)))
+(: unbox (∀ ([t : Word]) (→ (Box t) t)))
 (define (unbox b)
   (let*-values ([(eb v) (take b)])
     (debox eb)
@@ -101,10 +101,10 @@ SOURCE
          (debox eb)
          (i32+ v body)))]))
 
-(: box (∀ (t) (→ t (Box t))))
+(: box (∀ ([t : Word]) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (∀ (t) (→ (Box t) t)))
+(: unbox (∀ ([t : Word]) (→ (Box t) t)))
 (define (unbox b)
   (let*-values ([(eb v) (take b)])
     (debox eb)

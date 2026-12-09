@@ -159,7 +159,7 @@
     (define mod
       (compile-datums-wasm
        '((struct nil () #:type-name Nil)
-         (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          ;; $f0: sum-list (pure read-only traversal -> 0 i32.store)
          (: sum-list (→ (View (Listof i32)) i32))

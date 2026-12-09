@@ -454,7 +454,7 @@
        (compile-datums
         '((: stop (→ 0))
           (define (stop) (stop))
-          (: keep (∀ (a) (→ (EBox a) (⊕ a 1) (⊕ a 1))))
+          (: keep (∀ ([a : Word]) (→ (EBox a) (⊕ a 1) (⊕ a 1))))
           (define (keep eb s) (debox eb) s)
           (: f (→ i32))
           (define (f)
