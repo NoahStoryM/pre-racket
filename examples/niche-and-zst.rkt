@@ -74,11 +74,12 @@
   (debox! bp)
   (define bp-final (i32+ px2 py2))
   ;; Struct embedding a niche sum field.
-  (define bw (wrap-put (ebox) (variant 1 8) 9))
+  (define bw : (Empty-Boxof Wrap) (ebox))
+  (wrap-put! bw (variant 1 8) 9)
   (define-values (bw2 rs) (wrap-s bw))
-  (define bw3 (wrap-set-y bw2 12))
-  (define-values (ebw ws wy) (wrap-take bw3))
-  (debox! ebw)
+  (set-wrap-y! bw2 12)
+  (define-values (ws wy) (wrap-take! bw2))
+  (debox! bw2)
   (define v-wrap (i32+ (match+ rs [a a]) (i32+ (match+ ws [b b]) wy)))
   ;; (Values) vs Void vs Unit logical arities.
   (define-values () (ret-empty))
