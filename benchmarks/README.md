@@ -1,0 +1,52 @@
+# PreRacket Arena
+
+Cross-language systems benchmarks comparing **PreRacket**, **C**, **Zig**, and **Rust** on a shared `wasm32` target (tracking issue [#85](https://github.com/NoahStoryM/pre-racket/issues/85)).
+
+> This track is an empirical engineering and compiler-diagnostic suite — not a claim of superiority and not a compiler dependency. Foreign toolchains (`clang`, `zig`, `rustc`, `wasm-opt`) are optional; missing toolchains are explicitly reported as `BLOCKED` / `SKIPPED`, never as `PASS`.
+
+## Repository Layout
+
+```text
+benchmarks/
+  README.md                  # Arena protocol and quick-start guide
+  harness/
+    build_and_run.sh         # Reproducible build, verification, and timing driver
+    run_wasm.mjs             # Shared Node.js V8 wasm32 verifier + isolated instrumenter + timer
+  linked-list-reverse/       # Phase 1, Workload 1
+    SPEC.md                  # Shared contract, ABI, invariants, and representation table
+    fixtures.json            # Deterministic shared fixtures and independent expected outputs
+    pre-racket.rkt           # PreRacket implementation (based on examples/in-place-reuse-and-macros.rkt)
+    main.c                   # C wasm32-freestanding implementation
+    main.zig                 # Zig wasm32-freestanding implementation
+    main.rs                  # Safe Rust (#![forbid(unsafe_code)]) Option<Box<Node>> implementation
+    Cargo.toml               # Optional Cargo manifest for Rust wasm32-unknown-unknown builds
+    tests/
+      gen_fixtures.py        # Independent Python reference oracle & fixture generator
+      linked-list-reverse.rkt # RackUnit Path A + Path C (WABT) + static WAT invariant suite
+  results/
+    linked-list-reverse.md   # Recorded environment, commands, verification matrix, and measurements
+```
+
+## Fair Comparison Protocol (Summary of #85)
+
+1. **Verify before measuring:** Every executed `.wasm` binary is validated with `wasm-validate` and checked against the independent `fixtures.json` oracle (full output sequences, physical node identity, zero data-node allocations during reversal, complete disposal) before any timing runs.
+2. **Isolate instrumentation from timing:** Dynamic allocation/identity instrumentation runs only on isolated verification paths, never on timed kernel/end-to-end binaries.
+3. **Same `wasm32` boundary and engine:** All four implementations export identical scalar `i32` signatures and run on the same Wasm engine (Node.js V8 in `run_wasm.mjs`). Native binaries (e.g., `gcc` sanity checks) are **never** mixed into Wasm rankings.
+4. **Separate costs transparently:** Reversal kernel (`bench_kernel`), build+destroy (`bench_build_destroy`), end-to-end (`bench_e2e`), and sentinel representation/allocation costs are reported separately.
+5. **No single composite winner:** Correctness, runtime, memory, static codegen, safety, and expressiveness are reported independently.
+
+## Quick Start
+
+```bash
+# Correctness & WABT verification (PreRacket Path A + Path C opt-off/opt-on)
+PRE_RACKET_REQUIRE_WABT=1 raco test benchmarks/linked-list-reverse/tests/linked-list-reverse.rkt
+
+# Build, verify, and benchmark all available wasm32 toolchains
+bash benchmarks/harness/build_and_run.sh --bench
+```
+
+## Workload Status
+
+| Phase | Workload | Status | Spec & Results |
+|---|---|---|---|
+| Phase 1 | `linked-list-reverse` | Implemented (PreRacket verified & measured; C/Zig/Rust wasm32 sources & build recipes ready) | [SPEC.md](linked-list-reverse/SPEC.md) · [Results](results/linked-list-reverse.md) |
