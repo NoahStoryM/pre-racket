@@ -16,11 +16,13 @@ This repository is the concrete implementation sandbox for the design discussion
 ## Run the prototype
 
 Run these commands from the repository root. The core and macro suites need only
-Racket and RackUnit. The separate Wasm suite runs when WABT's `wat2wasm` and
-`wasm-interp` are on `PATH`.
+Racket and RackUnit. The Path C Wasm checks run when WABT's `wat2wasm`,
+`wasm-validate`, and `wasm-interp` are on `PATH` (set `PRE_RACKET_REQUIRE_WABT=1`
+to fail instead of skipping if any WABT tool is missing).
 
 ```sh
 raco test tests/
+PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 tests/
 ```
 
 Link the package to use `#lang pre-racket`, then run the example to emit its WAT.
@@ -313,8 +315,9 @@ as hygienic `syntax-rules` prelude macros.
   - **10 `!` container primitives** (`base`/`main` only; first argument must be a local lexical variable identifier acquired before evaluating remaining arguments):
     - Box: `(put! eb val)` (`EBox A → Box A`, returns `Void`), `(take! b)` (`Box A → EBox A`, returns `A`), `(swap! b val)` (`Box A → Box A`, returns old `A`), `(box-set! b val)` (`Copy`-element specialization of `swap!`, returns `Void` with zero dead loads), `(debox! eb)` (consumes `EBox A`, returns `Void`).
     - Vector / Slice: `(vector-push! vec idx val)` (`Slice p A f (+ e 1) → Slice p A (+ f 1) e`, returns `Void`), `(vector-pop! vec len)` (`Slice p A (+ f 1) e → Slice p A f (+ e 1)`, returns `A`), `(vector-swap! vec idx val)` (`Slice p A f e → Slice p A f e`, returns old `A`), `(vector-set! vec idx val)` (`Copy`-element specialization of `vector-swap!`, returns `Void` with zero dead loads), `(drop-empty-vector! vec)` (consumes empty `Root` vector, returns `Void`).
-    - Multi-value `set!-values` (`base`/`main` only): `(set!-values (id ...) expr)` evaluates `expr` once with exact arity checking, requires distinct local lexical targets that are `Copy` or already `consumed` in post-RHS state, rebinds each target to a fresh SSA version, and returns `Void`.
+    - Multi-value `set!-values` (`base`/`main` only): `(set!-values (id ...) expr)` evaluates `expr` once with exact arity checking, requires distinct local lexical targets that are `Copy` or already `consumed` in post-RHS state, rebinds each target to a fresh SSA version, and returns `Void` (primarily intended for simultaneous multi-value local state updates and library/macro authors).
     - Generated struct `!` ops (`base`/`main` only): for each `(struct ctor ([field : T] ...))`, `(<ctor>-put! eb f1 ...)` (`EBox S → Box S`, returns `Void`), `(<ctor>-take! b)` (`Box S → EBox S`, returns `(Values f1 ...)`, single `f1`, or `Void`), `(<ctor>-swap-<field>! b val)` (`Box S → Box S`, returns old field), and `(set-<ctor>-<field>! b val)` (`Copy` fields only, direct field-offset store with zero dead loads, returns `Void`).
+    - **`!` naming & semantics rule**: Unmarked linear operations (`put`, `take`, `debox`, `drop-empty-vector`, `<ctor>-put`, `<ctor>-set-<field>`, etc.) are pure expression-level linear morphisms that accept arbitrary expressions without rebinding lexical variables—under exclusive linear ownership, even `debox` and `drop-empty-vector` have no observable aliasing side effects. `!`-suffixed forms perform compile-time **lexical typestate rebinding** and require their first argument to be a local lexical variable identifier (acquired before remaining arguments are evaluated). For structs, `set-<ctor>-<field>!` intentionally follows Racket's `#:mutable` struct mutator convention (e.g., `set-point-x!`), whereas PreRacket-specific linear heap operations append `!` to the pure form (`<ctor>-put!`, `<ctor>-take!`, `<ctor>-swap-<field>!`).
 - `(let* ([id [: T] rhs] ...) body ...+)` and `(let*-values ([formals [: T] rhs] ...) body ...+)` are sequential binding sugar with an
   implicit `begin` body (allowing mixed annotated `[... : T rhs]` and unannotated `[... rhs]` clauses).
 - `(cond [test body ...+] ... [else body ...+])` is total multi-way branching
