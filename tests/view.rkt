@@ -1,6 +1,11 @@
 #lang racket/base
 
-(require rackunit
+(require racket/file
+         racket/match
+         racket/port
+         racket/string
+         racket/system
+         rackunit
          "../main.rkt"
          "../eval.rkt"
          "../private/ast.rkt"
@@ -20,6 +25,66 @@
   (check-exn
    (λ (e) (and (exn:fail:syntax? e) (regexp-match? pattern (exn-message e))))
    (λ () (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms) #:tier tier))))
+
+(define wat2wasm (find-executable-path "wat2wasm"))
+(define wasm-validate (find-executable-path "wasm-validate"))
+(define wasm-interp (find-executable-path "wasm-interp"))
+
+(define (run-process exe args)
+  (define out (open-output-string))
+  (define err (open-output-string))
+  (define ok?
+    (parameterize ([current-output-port out]
+                   [current-error-port err]
+                   [current-input-port (open-input-string "")])
+      (apply system* exe args)))
+  (values ok? (get-output-string out) (get-output-string err)))
+
+(define (parse-wabt-output text)
+  (for/hash ([line (in-list (string-split text "\n"))]
+             #:when (regexp-match? #rx"^[^()]+\\(\\) =>" line))
+    (match-define (list _ name rhs) (regexp-match #rx"^([^()]+)\\(\\) =>(.*)$" line))
+    (define rhs* (string-trim rhs))
+    (cond
+      [(string=? rhs* "") (values name (eval-ok '()))]
+      [(regexp-match? #rx"^error:" rhs*) (values name 'trap)]
+      [else
+       (define vals
+         (for/list ([part (in-list (string-split rhs* ","))])
+           (define m (regexp-match #rx"i32:(-?[0-9]+)" (string-trim part)))
+           (string->number (cadr m))))
+       (values name (eval-ok vals))])))
+
+(define (check-path-a-and-c! forms expected-alist #:tier [tier 'main])
+  (define stxs (map (λ (f) (datum->syntax #f f)) forms))
+  (define checked (compile-pre-racket-checked stxs #:tier tier))
+  (define actual-a (eval-pre-racket-exports checked))
+  (for ([entry (in-list expected-alist)])
+    (match-define (cons fn-name want) entry)
+    (check-equal? (cdr (assoc fn-name actual-a)) want
+                  (format "Path A mismatch for ~a" fn-name)))
+  (when (and wat2wasm wasm-validate wasm-interp)
+    (for ([opt? (in-list '(#f #t))])
+      (define wat (compile-pre-racket stxs #:tier tier #:opt? opt?))
+      (define tmp-dir (make-temporary-file "pre-racket-view-~a" 'directory))
+      (dynamic-wind
+        void
+        (λ ()
+          (define wat-path (build-path tmp-dir "m.wat"))
+          (define wasm-path (build-path tmp-dir "m.wasm"))
+          (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+          (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+          (check-true ok1 (format "wat2wasm failed (opt?=~a): ~a" opt? e1))
+          (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+          (check-true ok2 (format "wasm-validate failed (opt?=~a): ~a" opt? e2))
+          (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+          (check-true ok3 (format "wasm-interp failed (opt?=~a): ~a" opt? e3))
+          (define table (parse-wabt-output o3))
+          (for ([entry (in-list expected-alist)])
+            (match-define (cons fn-name want) entry)
+            (check-equal? (hash-ref table fn-name) want
+                          (format "WABT mismatch (opt?=~a) for ~a" opt? fn-name))))
+        (λ () (delete-directory/files tmp-dir))))))
 
 (define list-defs
   '((struct nil () #:type-name Nil)
@@ -618,4 +683,166 @@
          (define (probe) 42))))
     (define checked (compile-datums-checked dag-decls))
     (check-equal? (eval-pre-racket-export checked 'probe) (eval-ok '(42)))
-    (check-true (wasm-module? (lower-to-wasm checked)))))
+    (check-true (wasm-module? (lower-to-wasm checked))))
+
+  ;; --- Struct View field projection (<ctor>-<field>-ref) ---
+
+  (test-case "Struct <ctor>-<field>-ref: Copy fields (1-slot, niche sum, multi-slot nested, 0-slot ZST) + WAT checks"
+    (define forms
+      '((struct unit () #:type-name Unit)
+        (struct point ([x : i32] [y : i32]) #:type-name Point)
+        (struct rec ([a : i32] [s : (⊕ 0 i32)] [pt : Point] [u : Unit] [tail : i32]) #:type-name Rec)
+        (struct zwrap ([u : Unit]) #:type-name ZWrap)
+
+        (: read-pt-only (→ (View (Box Rec)) i32))
+        (define (read-pt-only r)
+          (match-define (point px py) (rec-pt-ref r))
+          (i32+ px py))
+
+        (: read-zst-field (→ (View (Box Rec)) i32))
+        (define (read-zst-field r)
+          (match-define (unit) (rec-u-ref r))
+          99)
+
+        (: read-zst-struct (→ (View (Box ZWrap)) i32))
+        (define (read-zst-struct z)
+          (match-define (unit) (zwrap-u-ref z))
+          77)
+
+        (: probe (→ (Values i32 i32 i32 i32 i32 i32)))
+        (define (probe)
+          (define r : (Empty-Boxof Rec) (ebox))
+          (rec-put! r 10 (variant 1 20) (point 30 40) (unit) 50)
+          (define-values (va vs vpt vu vtail)
+            (view (r)
+              (define a (rec-a-ref r))
+              (define s (match+ (rec-s-ref r) [n n]))
+              (define pt (read-pt-only r))
+              (define u (read-zst-field r))
+              (define t (rec-tail-ref r))
+              (values a s pt u t)))
+          (define-values (_a _s _pt _u _tail) (rec-take! r))
+          (debox! r)
+          (define z : (Empty-Boxof ZWrap) (ebox))
+          (zwrap-put! z (unit))
+          (define vz (view (z) (read-zst-struct z)))
+          (define _zu (zwrap-take! z))
+          (debox! z)
+          (values va vs vpt vu vtail vz))))
+    (check-path-a-and-c! forms `(("probe" . ,(eval-ok '(10 20 70 99 50 77)))))
+
+    ;; Inspect lowered WAT for targeted field loads and zero stores / zero ZST loads.
+    (define stxs (map (λ (f) (datum->syntax #f f)) forms))
+    (for ([opt? (in-list '(#f #t))])
+      (define wm (compile-pre-racket-wasm stxs #:opt? opt?))
+      (define (find-fn sym)
+        (for/first ([f (in-list (wasm-module-functions wm))]
+                    #:when (eq? (wasm-func-id f) sym))
+          f))
+      ;; read-pt-only: pt is at byte offsets 8 and 12 (a=0, s=4, pt=8,12, u=ZST, tail=16).
+      ;; Must emit only offset=8 and offset=12 loads, no sibling loads, and zero stores.
+      (define read-pt-body (wasm-func-body (find-fn '$read-pt-only)))
+      (define pt-loads (filter (λ (i) (and (pair? i) (eq? (car i) 'i32.load))) read-pt-body))
+      (define pt-stores (filter (λ (i) (and (pair? i) (eq? (car i) 'i32.store))) read-pt-body))
+      (check-equal? pt-loads '((i32.load offset=8) (i32.load offset=12)))
+      (check-equal? pt-stores '())
+      ;; read-zst-field & read-zst-struct: 0-slot fields emit zero loads and zero stores.
+      (for ([fn-sym (in-list '($read-zst-field $read-zst-struct))])
+        (define body (wasm-func-body (find-fn fn-sym)))
+        (check-equal? (filter (λ (i) (and (pair? i) (memq (car i) '(i32.load i32.store)))) body)
+                      '()))))
+
+  (test-case "Struct <ctor>-<field>-ref: linear fields, chained borrow, subview helper, polymorphism, and inst-at"
+    (define forms
+      '((struct (a b) pair ([first : a] [second : b]) #:type-name Pair)
+
+        (: get-second-view (→ (View (Box (Pair i32 (Box i32)))) (View (Box i32))))
+        (define (get-second-view p)
+          (pair-second-ref p))
+
+        (: read-copy-first (∀ ([a : Copy] [b : Word]) (→ (View (Box (Pair a b))) a)))
+        (define (read-copy-first p)
+          (pair-first-ref p))
+
+        (: read-linear-second-via-box (→ (View (Box (Pair i32 (Box i32)))) i32))
+        (define (read-linear-second-via-box p)
+          (box-ref (get-second-view p)))
+
+        (: unbox-i32 (→ (Box i32) i32))
+        (define (unbox-i32 b)
+          (define n (take! b))
+          (debox! b)
+          n)
+
+        (: probe (→ (Values i32 i32 i32 i32 i32)))
+        (define (probe)
+          ;; Monomorphic linear second field + chained view + subview helper + inst-at.
+          (define p : (Empty-Boxof (Pair i32 (Box i32))) (ebox))
+          (pair-put! p 11 (put (ebox) 22))
+          (define-values (r1 r2 r3 r4)
+            (view (p)
+              (values
+               (pair-first-ref p)
+               (box-ref (pair-second-ref p))
+               (read-linear-second-via-box p)
+               (i32+ (read-copy-first p)
+                     (box-ref ((inst-at (inst-at pair-second-ref 0 i32) 0 (Box i32)) p))))))
+          (define-values (a b) (pair-take! p))
+          (debox! p)
+          ;; Same polymorphic Pair instantiated with two Copy fields.
+          (define q : (Empty-Boxof (Pair i32 i32)) (ebox))
+          (pair-put! q 3 4)
+          (define r5
+            (view (q)
+              (i32+ ((inst-at (inst-at pair-first-ref 0 i32) 0 i32) q)
+                    (pair-second-ref q))))
+          (define-values (qx qy) (pair-take! q))
+          (debox! q)
+          (values r1 r2 r3 r4 (i32+ (i32+ r5 (i32+ a (unbox-i32 b))) (i32+ qx qy))))))
+    ;; r1=11, r2=22, r3=22, r4=11+22=33, r5=7, a=11, b=22, qx=3, qy=4 -> 7+11+22+3+4 = 47
+    (check-path-a-and-c! forms `(("probe" . ,(eval-ok '(11 22 22 33 47))))))
+
+  (test-case "Struct <ctor>-<field>-ref: static rejections (kernel tier, unborrowed Box/EBox, escaping View)"
+    ;; 1. Rejected in pre-racket/kernel.
+    (check-rejected
+     '((struct point ([x : i32] [y : i32]) #:type-name Point)
+       (: bad (→ (View (Box Point)) i32))
+       (define (bad p) (point-x-ref p)))
+     #rx"not available in pre-racket/kernel"
+     #:tier 'kernel)
+    ;; 2. Rejected on unborrowed (Box S).
+    (check-rejected
+     '((struct point ([x : i32] [y : i32]) #:type-name Point)
+       (: bad (→ (Box Point) i32))
+       (define (bad p)
+         (define x (point-x-ref p))
+         (define-values (_a _b) (point-take! p))
+         (debox! p)
+         x))
+     #rx"point-x-ref argument 1: expected")
+    ;; 3. Rejected on (EBox S) and (View (EBox S)).
+    (check-rejected
+     '((struct point ([x : i32] [y : i32]) #:type-name Point)
+       (: bad (→ (Empty-Boxof Point) i32))
+       (define (bad eb)
+         (define x (point-x-ref eb))
+         (debox! eb)
+         x))
+     #rx"point-x-ref argument 1: expected")
+    (check-rejected
+     '((struct point ([x : i32] [y : i32]) #:type-name Point)
+       (: bad (→ (View (Empty-Boxof Point)) i32))
+       (define (bad veb) (point-x-ref veb)))
+     #rx"point-x-ref argument 1: expected")
+    ;; 4. Rejects escaping a linear field's (View ...) out of (view (p) ...).
+    (check-rejected
+     '((struct (a b) pair ([first : a] [second : b]) #:type-name Pair)
+       (: bad (→ (Box (Pair i32 (Box i32))) (View (Box i32))))
+       (define (bad p)
+         (define leaked (view (p) (pair-second-ref p)))
+         (define-values (_a b) (pair-take! p))
+         (define _v (take! b))
+         (debox! b)
+         (debox! p)
+         leaked))
+     #rx"view: result type cannot contain View")))
