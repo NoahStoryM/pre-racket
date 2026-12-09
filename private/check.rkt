@@ -1114,15 +1114,23 @@
                             (format "cannot overwrite live non-Copy binding ~a via set!; only Copy or consumed bindings may be assigned"
                                     (binding-name binder))
                             set-source))))
-  ;; Verify Copy-element requirement for box-set! and vector-set! after full unification.
+  ;; Verify Copy-element (box-set!/vector-set!) and unrestricted-discard (c[ad]{1,4}r)
+  ;; requirements after full unification.
   (for ([cc (in-list (reverse (check-ctx-copy-checks ctx)))])
-    (match-define (list call-expr op elem-var cc-source cc-reachable?) cc)
+    (match-define (list* call-expr op elem-var cc-source cc-reachable? rest) cc)
+    (define unrestricted? (and (pair? rest) (car rest)))
     (when (and cc-reachable? (not (dead-expr? ctx call-expr)))
       (define rt (resolve ctx elem-var))
-      (unless (copyable-type? rt)
-        (raise-syntax-error 'pre-racket
-                            (format "~a: element type must be Copy, got ~s" op (type-datum rt))
-                            cc-source))))
+      (if unrestricted?
+          (unless (unrestricted-type? rt)
+            (raise-syntax-error 'pre-racket
+                                (format "~a: cannot discard non-Copy element of type ~s; use match or split-at to preserve linear elements"
+                                        op (type-datum rt))
+                                cc-source))
+          (unless (copyable-type? rt)
+            (raise-syntax-error 'pre-racket
+                                (format "~a: element type must be Copy, got ~s" op (type-datum rt))
+                                cc-source)))))
   (define (apply-rewrites e [seen (seteq)])
     (define e* (and (not (set-member? seen e)) (hash-ref rewritten e #f)))
     (if e*
