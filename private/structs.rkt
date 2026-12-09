@@ -3,10 +3,13 @@
 (require racket/list racket/match "types.rkt")
 
 (provide nominal-declaration? parse-nominals (struct-out nominal-operation)
-         struct-field-slot-offsets)
+         nominal-bang-operation? struct-field-slot-offsets)
 
 (struct nominal-operation (scheme action layout offset field-index variant-name field-slots) #:transparent)
 (struct declaration (ctor head members source))
+
+(define (nominal-bang-operation? op)
+  (and op (memq (nominal-operation-action op) '(put! take! swap! set!))))
 
 ;; Prefix-sum byte offsets for each field of a struct (a list of slot-offset lists).
 (define (struct-field-slot-offsets field-types [names '()])

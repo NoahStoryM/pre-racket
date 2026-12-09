@@ -79,6 +79,11 @@
   (define bool-facts (check-ctx-bool-facts ctx))
   (define binder-bool-facts (check-ctx-binder-bool-facts ctx))
 
+  (define (resolve-annotation type substitutions env source)
+    (match type
+      [(checked-loop-type checked) (substitute-type checked substitutions)]
+      [_ (validate-refine-type! ctx (substitute-type type substitutions) env source)]))
+
   (define (infer expr env [expected #f] [reachable? #t] [gamma-in '()])
     (define gamma (current-gamma ctx gamma-in))
     (match-define (expression form source) expr)
@@ -153,6 +158,7 @@
         [`(inst-call ,name ,insts ,args) #:when (memq name '(put take swap peek))
          (types->check-result (infer-heap-op ctx expr name args env source expected reachable? insts gamma))]
         [`(apply ,callee ,insts ,prefix-args ,last-arg)
+         (check-ordinary-call! ctx callee source)
          (define literal-elems
            (match (expression-form last-arg)
              [`(list ,es) es]
@@ -554,7 +560,7 @@
                                             tag (length target-types))
                                     source))])]
         [`(ann ,value ,type)
-         (define annotated (validate-refine-type! ctx (substitute-type type (current-rigid-types)) env source))
+         (define annotated (resolve-annotation type (current-rigid-types) env source))
          (define want-types (unpack-channel-type annotated))
          (define got-res (parameterize ([current-tail-loop #f]) (infer value env want-types reachable? gamma)))
          (unless (result-dead? got-res)
@@ -572,16 +578,30 @@
          (elaborate-for-loop ctx expr 'for-fold dir acc-clauses len-expr seq-clauses body env source expected reachable? gamma)]
         [`(for-vector ,len-expr ,seq-clauses ,body)
          (elaborate-for-loop ctx expr 'for-vector 'fold '() len-expr seq-clauses body env source expected reachable? gamma)]
+        [`(for-vector-element ,body ,allowed)
+         ;; This internal form occurs only when the vector element type is
+         ;; being inferred. Widen an escaping scalar Refine, but leave
+         ;; aggregates and their invariant element types intact.
+         (define got (infer body env expected reachable? gamma))
+         (hash-set! rewritten expr body)
+         (define val (hash-ref expr-vals body #f))
+         (when val (hash-set! expr-vals expr val))
+         (define bf (hash-ref bool-facts body 'none))
+         (unless (eq? bf 'none) (hash-set! bool-facts expr bf))
+         (match (check-result-types got)
+           [(list (app (λ (t) (walk-norm ctx t)) `(Refine ,_ ,pred)))
+            #:when (ormap (λ (b) (not (set-member? allowed b)))
+                          (refine-pred-bindings pred))
+            (check-result (result-dead? got) '(i32))]
+           [_ got])]
         [`(named-let ,lb ,nat-names ,param-binders ,raw-param-types ,inits ,raw-ret-type ,body)
          (define outer-rigid (current-rigid-types))
          (define template-subs
            (for/fold ([s outer-rigid]) ([n (in-list nat-names)])
              (hash-set s n (lin-var n))))
-         (define param-types-template
-           (map (λ (t) (validate-refine-type! ctx (substitute-type t template-subs) env source)) raw-param-types))
-         (define ret-types-template
-           (map (λ (t) (validate-refine-type! ctx t env source))
-                (unpack-channel-type (substitute-type raw-ret-type template-subs))))
+         (define (resolve-loop-type t) (resolve-annotation t template-subs env source))
+         (define param-types-template (map resolve-loop-type raw-param-types))
+         (define ret-types-template (map resolve-loop-type (unpack-channel-type raw-ret-type)))
          ;; Entry check: instantiate fresh Nat unknowns and check inits left-to-right in outer env.
          (define init-nat-pairs
            (for/list ([n (in-list nat-names)])
@@ -1131,6 +1151,11 @@
             (raise-syntax-error 'pre-racket
                                 (format "~a: element type must be Copy, got ~s" op (type-datum rt))
                                 cc-source)))))
+  (define (unwrap-loop-type t)
+    (match t
+      [(checked-loop-type tt) tt]
+      [`(Values ,types ...) `(Values ,@(map unwrap-loop-type types))]
+      [_ t]))
   (define (apply-rewrites e [seen (seteq)])
     (define e* (and (not (set-member? seen e)) (hash-ref rewritten e #f)))
     (if e*
@@ -1143,7 +1168,7 @@
           (define form*
             (match form
               [(or `(const ,_) `(bool ,_) `(var ,_)) form]
-              [`(ann ,v ,t) `(ann ,(rw v) ,t)]
+              [`(ann ,v ,t) `(ann ,(rw v) ,(unwrap-loop-type t))]
               [`(view ,pairs ,b) `(view ,pairs ,(rw b))]
               [`(set-version! ,nv ,vt ,r) `(set-version! ,nv ,(and vt (resolve ctx vt)) ,(rw r))]
               [`(bang-op ,op ,ov ,nv ,ot ,nt ,as)
@@ -1160,7 +1185,7 @@
               [`(inst-call ,c ,is ,as) `(inst-call ,c ,is ,(map rw as))]
               [`(if ,t ,y ,n) `(if ,(rw t) ,(rw y) ,(rw n))]
               [`(named-let ,lb ,ns ,ps ,pts ,inits ,rt ,b)
-               `(named-let ,lb ,ns ,ps ,pts ,(map rw inits) ,rt ,(rw b))]
+               `(named-let ,lb ,ns ,ps ,(map unwrap-loop-type pts) ,(map rw inits) ,(unwrap-loop-type rt) ,(rw b))]
               [`(loop-call ,lb ,as) `(loop-call ,lb ,(map rw as))]
               [`(let-values ,bs ,rb ,r ,b) `(let-values ,bs ,rb ,(rw r) ,(rw b))]
               [`(match ,s ,arms)

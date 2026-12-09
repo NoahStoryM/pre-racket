@@ -445,7 +445,7 @@
                         '(put! take! swap! box-set! debox! drop-empty-vector!
                           vector-push! vector-pop! vector-swap! vector-set!))
                   (let ([op (hash-ref (current-parse-operations) sym #f)])
-                    (and op (memq (nominal-operation-action op) '(put! take! swap! set!))))))
+                    (nominal-bang-operation? op))))
      (define op-sym (syntax-e head))
      (match parts
        [(cons (? identifier? target) rest-args)

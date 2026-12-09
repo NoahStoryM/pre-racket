@@ -26,9 +26,8 @@
    (λ (e) (and (exn:fail:syntax? e) (regexp-match? pattern (exn-message e))))
    (λ () (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms) #:tier tier))))
 
-(define wat2wasm (find-executable-path "wat2wasm"))
-(define wasm-validate (find-executable-path "wasm-validate"))
-(define wasm-interp (find-executable-path "wasm-interp"))
+(define-values (wat2wasm wasm-validate wasm-interp)
+  (require-or-find-wabt "view Path C checks"))
 
 (define (run-process exe args)
   (define out (open-output-string))

@@ -581,9 +581,8 @@
     (define branch-fn (func-by-id branch-mut-opt '$branch-snap))
     (check-true (and (assoc '$snap (wasm-func-locals branch-fn)) #t)))
 
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "wasm-opt Path C checks"))
 
   (cond
     [(and wat2wasm wasm-validate wasm-interp)
@@ -737,5 +736,4 @@
        (check-true (< (total-locals demo-opt) (total-locals demo-unopt)))
        (check-equal? (run-wasm-exports wat2wasm wasm-validate wasm-interp demo-opt)
                      (run-wasm-exports wat2wasm wasm-validate wasm-interp demo-unopt)))]
-    [else
-     (eprintf "Skipping wasm-opt WABT checks: wat2wasm, wasm-validate, and wasm-interp are required.\n")]))
+    [else (void)]))

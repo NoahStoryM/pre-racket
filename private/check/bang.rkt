@@ -311,10 +311,10 @@
         (live-result (list (resolve ctx elem-var)))])]
     [else
      (define nom-op (hash-ref (check-ctx-operations ctx) op #f))
-     (unless (and nom-op (memq (nominal-operation-action nom-op) '(put! take! swap! set!)))
+     (unless (nominal-bang-operation? nom-op)
        (raise-syntax-error 'pre-racket (format "unknown ! operation: ~a" op) source))
      (define action (nominal-operation-action nom-op))
-     (define arrow (call-signature ctx expr op source reachable? cur-gamma))
+     (define arrow (call-signature ctx expr op source reachable? cur-gamma #:direct-bang? #t))
      (define-values (inst-inputs inst-outputs) (signature-parts arrow))
      (define expected-extra (sub1 (length inst-inputs)))
      (unless (= (length args) expected-extra)

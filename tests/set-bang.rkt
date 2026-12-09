@@ -8,13 +8,13 @@
          racket/system
          rackunit
          "../main.rkt"
-         "../eval.rkt")
+         "../eval.rkt"
+         (only-in "support.rkt" require-or-find-wabt))
 
 (define-runtime-path repo-root "..")
 
-(define wat2wasm (find-executable-path "wat2wasm"))
-(define wasm-validate (find-executable-path "wasm-validate"))
-(define wasm-interp (find-executable-path "wasm-interp"))
+(define-values (wat2wasm wasm-validate wasm-interp)
+  (require-or-find-wabt "set-bang Path C checks"))
 
 (define (compile-datums forms #:tier [tier 'main] #:opt? [opt? #t])
   (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms) #:tier tier #:opt? opt?))
@@ -1156,3 +1156,40 @@
             (define (bad p)
               (Point-put! p 1 2)
               p)))
+
+  (test-case "struct ! operations reject ordinary inst-at and apply, including a dead apply tail"
+    (for ([body (in-list
+                 '(((inst-at item-put! 0 i32) eb 17)
+                   (apply item-put! eb (list 17))
+                   (let ([fields (list 17)]) (apply item-put! eb fields))
+                   (apply item-put! eb (absurd (diverge)))))])
+      (check-exn #rx"item-put!: use a direct ! operation"
+                 (λ ()
+                   (compile-datums-checked
+                    `((struct ([a : Word]) item ([val : a]) #:type-name Item)
+                      (: diverge (→ 0))
+                      (define (diverge) (diverge))
+                      (: demo (→ i32))
+                      (define (demo)
+                        (define eb (ann (ebox) (EBox (Item i32))))
+                        ,body
+                        7)))))))
+
+  (test-case "only registered struct setters take precedence over ordinary functions"
+    (check-path-a-and-c!
+     '((define-type Owned (Box i32))
+       (define-type Number i32)
+       (struct hold ([owned : Owned]) #:type-name Hold)
+       (struct meter ([n : Number]) #:type-name Meter)
+       (: set-hold-owned! (→ i32))
+       (define (set-hold-owned!) 23)
+       (: probe (→ (Values i32 i32)))
+       (define (probe)
+         (define m (ann (ebox) (EBox Meter)))
+         (meter-put! m 5)
+         (set-meter-n! m 37)
+         (define n (meter-take! m))
+         (debox! m)
+         (values (set-hold-owned!) n)))
+     (list (cons "set-hold-owned!" (eval-ok '(23)))
+           (cons "probe" (eval-ok '(23 37))))))

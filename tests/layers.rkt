@@ -10,7 +10,8 @@
          "../main.rkt"
          "../wasm-ir.rkt"
          "../eval.rkt"
-         "../wat.rkt")
+         "../wat.rkt"
+         (only-in "support.rkt" require-or-find-wabt))
 
 (define-runtime-path repo-root "..")
 
@@ -170,9 +171,8 @@ SOURCE
   )
 
 (module+ test
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "layers Path C checks"))
 
   (test-case "#lang pre-racket/kernel compiles pure kernel programs and runs via WABT when available"
     (define wat (eval-lang-module kernel-source))

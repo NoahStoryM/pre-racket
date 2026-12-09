@@ -23,6 +23,7 @@
          (struct-out rpat-list)
          (struct-out rpat-struct)
          (struct-out loop-info)
+         (struct-out checked-loop-type)
          (struct-out bstate-live)
          (struct-out bstate-consumed)
          (struct-out bstate-acquired)
@@ -119,6 +120,10 @@
 (struct bstate-live (version type) #:transparent)
 (struct bstate-consumed (last-ver last-ty) #:transparent)
 (struct bstate-acquired () #:transparent)
+
+;; Marker used only by generated for-loop annotations whose term references
+;; were already resolved by the checker (not by the surface parser).
+(struct checked-loop-type (type) #:transparent)
 
 ;; Explicit per-definition checker state threaded through all check submodules.
 (struct check-ctx
@@ -584,6 +589,8 @@
       [`(list-append ,as) `(list-append ,(map (λ (a) (clone-expr a subst)) as))]
       [`(list-append* ,as) `(list-append* ,(map (λ (a) (clone-expr a subst)) as))]
       [`(list-flatten ,x) `(list-flatten ,(clone-expr x subst))]
+      [`(for-vector-element ,body ,allowed)
+       `(for-vector-element ,(clone-expr body subst) ,allowed)]
       [`(list-cxr ,op ,x) `(list-cxr ,op ,(clone-expr x subst))]
       [`(variant ,k ,a) `(variant ,k ,(clone-expr a subst))]
       [`(values ,as) `(values ,(map (λ (a) (clone-expr a subst)) as))]

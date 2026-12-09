@@ -499,9 +499,8 @@
           (: bad (→ i32))
           (define (bad) (take-alpha (put (ebox) (variant 0 (beta-nil))))))))))
 
-  (define wat2wasm (find-executable-path "wat2wasm"))
-  (define wasm-validate (find-executable-path "wasm-validate"))
-  (define wasm-interp (find-executable-path "wasm-interp"))
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt "tlv Path C checks"))
 
   (when (and wat2wasm wasm-interp)
     (for ([fixture (in-list
