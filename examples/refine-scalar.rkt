@@ -14,8 +14,11 @@
 ;;   - Missing guards: `ASCII(c)` alone cannot prove `ASCII(i32+ c 32)`
 ;;   - Unsigned comparisons: `(u32< x 128)` never narrows signed predicates
 ;;   - Host boundary: functions taking or returning `Refine` are not exported to Wasm
+;;   - Executable rejection tests: tests/refine.rkt
 ;;
-;; Run: racket examples/refine-scalar.rkt
+;; Emit WAT: racket examples/refine-scalar.rkt
+;; WAT snapshot: examples/wat/refine-scalar.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (define-type Byte    (Refine [b : i32] (and (>= b 0) (< b 256))))
 (define-type ASCII   (Refine [c : i32] (and (>= c 0) (< c 128))))

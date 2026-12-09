@@ -9,7 +9,9 @@
 ;;     `Void` (1, inhabited, 0 logical vals), and 0-field `struct Unit` (1 logical val)
 ;;   - Embedding niche sums inside structs and nested sums
 ;;
-;; Run: racket examples/niche-and-zst.rkt
+;; Emit WAT: racket examples/niche-and-zst.rkt
+;; WAT snapshot: examples/wat/niche-and-zst.wat
+;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
 (struct unit () #:type-name Unit)
