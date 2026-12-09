@@ -13,6 +13,7 @@
          "check/match.rkt"
          "check/bang.rkt"
          "check/for.rkt"
+         "check/list.rkt"
          "check/linearity.rkt")
 
 (provide check-module
@@ -485,6 +486,18 @@
                                              (type-datum (resolve ctx other)))
                                      (expression-source arg))]))
             (check-result (result-dead? arg-res) elems)])]
+        [`(list-cons ,x ,xs)
+         (check-list-cons ctx infer expr x xs source env expected reachable? gamma)]
+        [`(list-split-at ,xs ,k)
+         (check-list-split-at ctx infer expr xs k source env expected reachable? gamma)]
+        [`(list-append ,args)
+         (check-list-append ctx infer expr args source env expected reachable? gamma)]
+        [`(list-append* ,args)
+         (check-list-append* ctx infer expr args source env expected reachable? gamma)]
+        [`(list-flatten ,x)
+         (check-list-flatten ctx infer expr x source env expected reachable? gamma)]
+        [`(list-cxr ,op ,x)
+         (check-list-cxr ctx infer expr op x source env expected reachable? gamma)]
         [`(variant ,tag ,arg)
          (cond
            [(not expected)
