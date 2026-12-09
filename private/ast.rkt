@@ -338,6 +338,47 @@
        [_ (raise-syntax-error 'pre-racket
                               (format "list->values: expected 1 argument(s), got ~a" (length args))
                               source)])]
+    [`(,head ,args ...) #:when (memq (syntax-e head) list-op-names)
+     (define op-sym (syntax-e head))
+     (cond
+       [(eq? op-sym 'cons)
+        (match args
+          [(list x xs) (expression `(list-cons ,(subexpression x) ,(subexpression xs)) source)]
+          [_ (raise-syntax-error 'pre-racket
+                                 (format "cons: expected 2 argument(s), got ~a" (length args))
+                                 source)])]
+       [(eq? op-sym 'split-at)
+        (match args
+          [(list xs k-stx)
+           (define k-val (syntax-e k-stx))
+           (unless (exact-nonnegative-integer? k-val)
+             (raise-syntax-error 'pre-racket
+                                 "split-at: second argument must be a compile-time non-negative integer constant"
+                                 k-stx))
+           (expression `(list-split-at ,(subexpression xs) ,k-val) source)]
+          [_ (raise-syntax-error 'pre-racket
+                                 (format "split-at: expected 2 argument(s), got ~a" (length args))
+                                 source)])]
+       [(eq? op-sym 'append)
+        (expression `(list-append ,(map subexpression args)) source)]
+       [(eq? op-sym 'append*)
+        (when (null? args)
+          (raise-syntax-error 'pre-racket
+                              "append*: expected at least 1 argument(s), got 0"
+                              source))
+        (expression `(list-append* ,(map subexpression args)) source)]
+       [(eq? op-sym 'flatten)
+        (match args
+          [(list x) (expression `(list-flatten ,(subexpression x)) source)]
+          [_ (raise-syntax-error 'pre-racket
+                                 (format "flatten: expected 1 argument(s), got ~a" (length args))
+                                 source)])]
+       [else
+        (match args
+          [(list x) (expression `(list-cxr ,op-sym ,(subexpression x)) source)]
+          [_ (raise-syntax-error 'pre-racket
+                                 (format "~a: expected 1 argument(s), got ~a" op-sym (length args))
+                                 source)])])]
     [`(,head-form ,args ...) #:when (inst-at-form? head-form)
      (define-values (callee insts) (parse-inst-head head-form type-bindings nominals aliases))
      (expression `(inst-call ,callee ,insts ,(map subexpression args)) source)]

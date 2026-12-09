@@ -14,6 +14,7 @@
          (struct-out nominal) nominal-struct-head? nominal-instantiated-fields
          void-nominal void-type
          current-pre-racket-tier current-refine-var-scope unbound-nat-key unbound-prov-key reserved-forms reserved-name?
+         list-cxr-names list-op-names cxr-steps
          (struct-out refine-self) (struct-out refine-var) (struct-out refine-nat) (struct-out refine-idx)
          refine-type? refine-alpha-equal? refine-pred-bindings
          vector-type? slice-type?
@@ -223,14 +224,34 @@
      (equal? p1 p2)]
     [(_ _) #f]))
 
+(define list-cxr-names
+  '(car cdr
+    caar cadr cdar cddr
+    caaar caadr cadar caddr cdaar cdadr cddar cdddr
+    caaaar caaadr caadar caaddr cadaar cadadr caddar cadddr
+    cdaaar cdaadr cdadar cdaddr cddaar cddadr cdddar cddddr))
+
+(define list-op-names
+  (append '(cons split-at append append* flatten) list-cxr-names))
+
+(define (cxr-steps sym)
+  (and (memq sym list-cxr-names)
+       (let* ([s (symbol->string sym)]
+              [mid (substring s 1 (sub1 (string-length s)))])
+         (reverse
+          (for/list ([ch (in-string mid)])
+            (if (char=? ch #\a) 'a 'd))))))
+
 (define reserved-forms
-  '(let let* let-values let*-values values list list->values begin if cond and or ann ⊗ ⊕ :
-        define define-values match-define define/match define-syntax define-syntax-rule syntax-rules
-        define-type struct match match+ match* match-let* match-let*-values
-        variant tag match/values absurd apply inst-at view named-let set! set!-values
-        for/fold for/foldr for/vector in-range in-vector
-        put! take! swap! box-set! debox! drop-empty-vector!
-        vector-push! vector-pop! vector-swap! vector-set!))
+  (append
+   '(let let* let-values let*-values values list list->values begin if cond and or ann ⊗ ⊕ :
+         define define-values match-define define/match define-syntax define-syntax-rule syntax-rules
+         define-type struct match match+ match* match-let* match-let*-values
+         variant tag match/values absurd apply inst-at view named-let set! set!-values
+         for/fold for/foldr for/vector in-range in-vector
+         put! take! swap! box-set! debox! drop-empty-vector!
+         vector-push! vector-pop! vector-swap! vector-set!)
+   list-op-names))
 
 (define (reserved-name? name)
   (or (memq name reserved-forms)

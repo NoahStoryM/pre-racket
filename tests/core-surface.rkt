@@ -222,14 +222,14 @@
      (λ ()
        (compile-datums
         '((struct nil () #:type-name Nil)
-          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
           (: mk-nil (∀ (a) (→ (Listof a))))
           (define (mk-nil)
             (put (ebox) (variant 0 (nil))))
           (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
           (define (mk-cons x xs)
-            (put (ebox) (variant 1 (cons x xs)))))))))
+            (put (ebox) (variant 1 (lcons x xs)))))))))
 
   ;; --- Sol review regressions for Issue #22 Stage 1 ---
 
@@ -469,7 +469,7 @@
           (struct nil () #:type-name Nil)
           (struct point ([x : i32] [y : i32]) #:type-name Point)
           (struct segment ([etag : Nil] [start : Point] [end : Point]) #:type-name Segment)
-          (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+          (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
           (define-type (Listof a) (Box (⊕ Nil (Cons a))))
           (: zero-elim (→ (⊕ 0 i32) i32))
           (define (zero-elim s)
@@ -490,8 +490,8 @@
             (let-values ([(eb node) (take xs)])
               (match+ node
                 [(nil) (debox eb) acc]
-                [(cons h t)
-                 (rev-onto t (put eb (variant 1 (cons h acc))))]))))))))
+                [(lcons h t)
+                 (rev-onto t (put eb (variant 1 (lcons h acc))))]))))))))
 
   (reject "match/values rejects explicit integer tags in arm patterns"
           #rx"expected a pattern identifier|list pattern requires"
@@ -548,7 +548,7 @@
        (define-type Bool (⊕ False True))
        (struct point ([x : i32] [y : i32]) #:type-name Point)
        (struct nil () #:type-name Nil)
-       (struct (a) cons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
+       (struct (a) lcons ([head : a] [tail : (Box (⊕ Nil (Cons a)))]) #:type-name Cons)
        (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
        (: from-zero (→ (⊕ 0 i32) i32))
@@ -580,8 +580,8 @@
          (let*-values ([(eb node) (take xs)])
            (match+ node
              [(nil) (debox eb) acc]
-             [(cons h t)
-              (rev-onto t (put eb (variant 1 (cons h acc))))]))))))))
+             [(lcons h t)
+              (rev-onto t (put eb (variant 1 (lcons h acc))))]))))))))
 
 (reject "match rejects multi-value scrutinees"
           #rx"match requires a single-value scrutinee, got 2 value[(]s[)]"

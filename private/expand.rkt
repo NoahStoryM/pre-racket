@@ -663,6 +663,7 @@
                                      set!-values
                                      put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
                                      for/fold for/foldr for/vector in-range in-vector))
+                             (memq (syntax-e #'kw) list-op-names)
                              (hash-has-key? struct-bang-ops (syntax-e #'kw))))
              (raise-syntax-error 'pre-racket
                                  (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
@@ -743,6 +744,38 @@
                                  (format "list->values: expected 1 argument(s), got ~a"
                                          (length (syntax->list #'(arg ...))))
                                  site)]
+            [(op:id arg ...)
+             #:when (memq (syntax-e #'op) list-op-names)
+             (define op-sym (syntax-e #'op))
+             (define raw-args (syntax->list #'(arg ...)))
+             (cond
+               [(eq? op-sym 'cons)
+                (unless (= (length raw-args) 2)
+                  (raise-syntax-error 'pre-racket
+                                      (format "cons: expected 2 argument(s), got ~a" (length raw-args))
+                                      site))
+                (rebuild (list #'op (sub (car raw-args)) (sub (cadr raw-args))))]
+               [(eq? op-sym 'split-at)
+                (unless (= (length raw-args) 2)
+                  (raise-syntax-error 'pre-racket
+                                      (format "split-at: expected 2 argument(s), got ~a" (length raw-args))
+                                      site))
+                (rebuild (list #'op (sub (car raw-args)) (sub (cadr raw-args))))]
+               [(eq? op-sym 'append)
+                (rebuild (cons #'op (map sub raw-args)))]
+               [(eq? op-sym 'append*)
+                (when (null? raw-args)
+                  (raise-syntax-error 'pre-racket
+                                      "append*: expected at least 1 argument(s), got 0"
+                                      site))
+                (rebuild (cons #'op (map sub raw-args)))]
+               [else
+                ;; flatten and c[ad]{1,4}r all take 1 argument
+                (unless (= (length raw-args) 1)
+                  (raise-syntax-error 'pre-racket
+                                      (format "~a: expected 1 argument(s), got ~a" op-sym (length raw-args))
+                                      site))
+                (rebuild (list #'op (sub (car raw-args))))])]
             [(apply fn arg ...+)
              (define fn*
                (cond

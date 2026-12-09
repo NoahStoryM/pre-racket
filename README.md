@@ -82,6 +82,7 @@ Each file below can replace `examples/demo.rkt` in the commands above.
 | [Linear pipeline](examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
 | [Patterns and defines](examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
 | [Slices and ranges](examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
+| [List operations](examples/list-ops.rkt) | Static heterogeneous `List` `cons`, `split-at`, `append`/`append*`, parametric `flatten`, and `c[ad]{1,4}r` on owned and `View` lists |
 
 ## Core Model (v0.1.0)
 
@@ -290,6 +291,12 @@ as hygienic `syntax-rules` prelude macros.
   a static `(List Tk ... Tn)`, while `(apply f arg ... xs)` unpacks `xs : (List ...)`
   with zero runtime overhead. `define` in `base` also supports irrefutable
   parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
+- **Static heterogeneous `List` operations** (`base`/`main` only; type-directed front-end elaboration onto kernel `let-values` / `list->values` / `list` with zero runtime overhead; see `examples/list-ops.rkt`):
+  - `(cons x xs)`: prepends `x : A` onto `xs : (List T1 ... Tn)` → `(List A T1 ... Tn)` (left-to-right, purely linear).
+  - `(split-at xs k)`: splits `xs : (List T1 ... Tn)` or `(View (List T1 ... Tn))` at compile-time integer constant `0 <= k <= n` into `(Values (List T1 ... Tk) (List Tk+1 ... Tn))` (or the corresponding `(View ...)` pair).
+  - `(append xs ...)` and `(append* xs ... xss)`: concatenate 0+ owned `List`s left-to-right (`append*` requires at least 1 argument and flattens one level of its trailing `List` of `List`s).
+  - `(flatten x)`: recursively flattens nested `List`s left-to-right without recursing into `struct`, `Box`, `⊕`, `Slice`, or uninstantiated type variables `a` (preserving parametricity).
+  - `c[ad]{1,4}r` (`car`, `cdr`, `caar`, `cadr`, ..., `cddddr`): all 30 standard 1-to-4-step accessors composing right-to-left. On owned `List`s, every discarded element at each step must be `Copy` (otherwise rejected with a linearity error suggesting `match` or `split-at`); on `(View (List ...))`, unconditionally allowed since every projected element is unrestricted.
 - **Sequential internal definitions** (`define`, `define-values`, and `match-define` in
   `base`/`main`; `define` and `define-values` in `kernel`): any sequential expression
   body (`define`, `let`/`let*`/`let*-values`, `match`/`match+`/`match*`/`match/values`

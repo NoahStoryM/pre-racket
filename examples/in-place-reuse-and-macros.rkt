@@ -14,7 +14,7 @@
 ;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
 
 (struct nil () #:type-name Nil)
-(struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
 (struct empty () #:type-name Empty)
@@ -39,21 +39,21 @@
 
 (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
 (define (mk-cons h t)
-  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (cons h t))))
+  (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 
 ;; In-place list reversal: reuses each node shell via `put eb ...`, 0 allocations.
 (: rev-onto (→ (Listof i32) (Listof i32) (Listof i32)))
 (define (rev-onto xs acc)
   (unbox-match [eb xs]
     [(nil) (debox eb) acc]
-    [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))]))
+    [(lcons h t) (rev-onto t (put eb (variant 1 (lcons h acc))))]))
 
 ;; Fold digits base-10 while freeing each node.
 (: fold-digits (→ (Listof i32) i32 i32))
 (define (fold-digits xs acc)
   (unbox-match [eb xs]
     [(nil) (debox eb) acc]
-    [(cons h t) (debox eb) (fold-digits t (i32+ (i32* acc 10) h))]))
+    [(lcons h t) (debox eb) (fold-digits t (i32+ (i32* acc 10) h))]))
 
 ;; Asymmetric sum: immediate in-place field reversal on the same 20-byte shell.
 (: reverse-quad-in-place (→ Asym i32))

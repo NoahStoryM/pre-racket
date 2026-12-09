@@ -1076,7 +1076,7 @@
       (compile-datums
        `(,aggregate-declaration
          (struct nil () #:type-name Nil)
-         (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          (: mk-nil (∀ (a) (→ (Listof a))))
          (define (mk-nil) (put (ebox) (variant 0 (nil))))
@@ -1089,7 +1089,7 @@
            (let-values ([(eb v) (take xs)])
              (match+ v
                [(nil) (debox eb)]
-               [(cons _h t) (debox eb) (free-list t)])))
+               [(lcons _h t) (debox eb) (free-list t)])))
          (: probe (→ i32))
          (define (probe)
            (let*-values ([(x) ((inst-at id 0 i32) 10)]
@@ -1112,7 +1112,7 @@
                         (i32+ (i32+ n2 v2)
                            (i32+ (match s1 [(variant 0 k) k] [(variant 1 _u) 0])
                               (match s2 [(variant 0 k) k] [(variant 1 _u) 0])))]
-                 [(cons h t) (debox eb) (free-list t) h])))))))
+                 [(lcons h t) (debox eb) (free-list t) h])))))))
     (check-regexp-match #rx"call \\$alloc-8" wat)
     (check-regexp-match #rx"call \\$alloc-12" wat))
 
@@ -1166,14 +1166,14 @@
          (define-type (Option a) (⊕ a Unit))
          (define-type (Opt2 a) (Option (Option a)))
          (struct nil () #:type-name Nil)
-         (struct (a) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct (a) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
          (: mk-nil (∀ (a) (→ (Listof a))))
          (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
          (: mk-cons (∀ (a) (→ a (Listof a) (Listof a))))
-         (define (mk-cons x xs) (put (ebox) (variant 1 (cons x xs))))
+         (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
          (: unwrap-opt (→ (Option Int) Int))
          (define (unwrap-opt o)
@@ -1190,14 +1190,14 @@
            (let-values ([(eb v) (take xs)])
              (match+ v
                [(nil) (debox eb) acc]
-               [(cons h t) (rev-onto t (put eb (variant 1 (cons h acc))))])))
+               [(lcons h t) (rev-onto t (put eb (variant 1 (lcons h acc))))])))
 
          (: sum-list (→ (Listof Int) Int))
          (define (sum-list xs)
            (let-values ([(eb v) (take xs)])
              (match+ v
                [(nil) (debox eb) 0]
-               [(cons h t) (debox eb) (i32+ h (sum-list t))])))
+               [(lcons h t) (debox eb) (i32+ h (sum-list t))])))
 
          (: probe (→ Int))
          (define (probe)
