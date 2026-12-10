@@ -2,6 +2,7 @@
 
 (require racket/runtime-path
          syntax/strip-context
+         (only-in syntax/parse)
          "private/ast.rkt"
          "private/check.rkt"
          "private/lower.rkt"
@@ -28,6 +29,7 @@
 (define compile-namespace
   (let ([ns (make-base-empty-namespace)])
     (namespace-attach-module base-namespace 'racket/base ns)
+    (namespace-attach-module base-namespace 'syntax/parse ns)
     (namespace-attach-module base-namespace wasm-ir-path ns)
     (namespace-attach-module base-namespace wasm-opt-path ns)
     (namespace-attach-module base-namespace language-path ns)

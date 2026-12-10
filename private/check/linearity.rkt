@@ -10,24 +10,57 @@
 
 (provide check-linearity)
 
+;; Track currently available linear bindings alongside unique straight-line
+;; consumption sites (`syntax?` for a single known first consumption, or
+;; `'multiple` when merged across distinct control-flow paths).
+(struct lin-state (available consumed-at) #:transparent)
+
 (define (check-linearity def inputs results resolved-matches loop-param-types version-owners)
   (define (dead? state) (eq? state 'dead))
+  (define empty-state (lin-state (seteq) (hasheq)))
   (define linear-binders (mutable-seteq))
   (define (owner-of v) (hash-ref version-owners v v))
 
-  (define (available-add available binders types)
-    (for/fold ([available available])
+  (define (raise-already-consumed! binder source first-src)
+    (if (and (syntax? first-src) (not (eq? first-src source)))
+        (raise-syntax-error 'pre-racket
+                            (format "linear binding already consumed: ~a" (binding-name binder))
+                            source
+                            #f
+                            (list first-src))
+        (raise-syntax-error 'pre-racket
+                            (format "linear binding already consumed: ~a" (binding-name binder))
+                            source)))
+
+  (define (available-add state binders types)
+    (for/fold ([avail (lin-state-available state)]
+               [consumed (lin-state-consumed-at state)]
+               #:result (lin-state avail consumed))
               ([binder (in-list binders)] [type (in-list types)] #:unless (unrestricted-type? type))
       (set-add! linear-binders binder)
-      (set-add available binder)))
+      (values (set-add avail binder) (hash-remove consumed binder))))
+
+  (define (consume-binder state binder source)
+    (define avail (lin-state-available state))
+    (define consumed (lin-state-consumed-at state))
+    (if (set-member? avail binder)
+        (lin-state (set-remove avail binder) (hash-set consumed binder source))
+        (raise-already-consumed! binder source (hash-ref consumed binder #f))))
+
+  (define (merge-consumed-at c1 c2)
+    (for/fold ([acc c1]) ([(b v2) (in-hash c2)])
+      (define v1 (hash-ref acc b #f))
+      (cond
+        [(and (syntax? v1) (eq? v1 v2)) acc]
+        [else (hash-set acc b 'multiple)])))
 
   (define (show-bindings binders)
     (define names (sort (map binding-name (set->list binders)) symbol<?))
     (if (null? names) "(none)" (string-join (map symbol->string names) ", ")))
 
-  (define (check-exit available binders)
+  (define (check-exit state binders)
     (define binder-set (for/seteq ([b (in-list binders)]) b))
-    (for ([v (in-set available)] #:when (set-member? binder-set (owner-of v)))
+    (for ([v (in-set (lin-state-available state))] #:when (set-member? binder-set (owner-of v)))
       (raise-syntax-error 'pre-racket
                           (format "unused linear binding: ~a" (binding-name v))
                           (binding-source v))))
@@ -38,7 +71,10 @@
       (cond
         [(dead? state) expected]
         [(dead? expected) state]
-        [(set=? expected state) expected]
+        [(set=? (lin-state-available expected) (lin-state-available state))
+         (lin-state (lin-state-available expected)
+                    (merge-consumed-at (lin-state-consumed-at expected)
+                                       (lin-state-consumed-at state)))]
         [else (raise-syntax-error 'pre-racket error-message arm-source)])))
 
   (define (use expr state)
@@ -49,13 +85,9 @@
           (match form
             [(or `(const ,_) `(bool ,_)) state]
             [`(var ,binder)
-             (cond
-               [(unrestricted-type? (car (hash-ref results expr))) state]
-               [(set-member? state binder) (set-remove state binder)]
-               [else
-                (raise-syntax-error 'pre-racket
-                                    (format "linear binding already consumed: ~a" (binding-name binder))
-                                    source)])]
+             (if (unrestricted-type? (car (hash-ref results expr)))
+                 state
+                 (consume-binder state binder source))]
             [`(ann ,value ,_) (use value state)]
             [`(set-version! ,new-ver ,val-ty ,rhs)
              (define after-rhs (use rhs state))
@@ -65,13 +97,9 @@
                [else after-rhs])]
             [`(bang-op ,_op ,old-ver ,new-ver ,old-ty ,new-ty ,args)
              (define after-acquire
-               (cond
-                 [(unrestricted-type? old-ty) state]
-                 [(set-member? state old-ver) (set-remove state old-ver)]
-                 [else
-                  (raise-syntax-error 'pre-racket
-                                      (format "linear binding already consumed: ~a" (binding-name old-ver))
-                                      source)]))
+               (if (unrestricted-type? old-ty)
+                   state
+                   (consume-binder state old-ver source)))
              (define after-args
                (for/fold ([st after-acquire]) ([arg (in-list args)])
                  (use arg st)))
@@ -85,30 +113,33 @@
              (define after-body (use body state))
              (if (dead? after-body)
                  'dead
-                 (for/fold ([st after-body]) ([mv (in-list moves)])
+                 (for/fold ([avail (lin-state-available after-body)]
+                            #:result (lin-state avail (lin-state-consumed-at after-body)))
+                           ([mv (in-list moves)])
                    (match-define (cons v-join v-src) mv)
-                   (if (set-member? st v-src)
+                   (if (set-member? avail v-src)
                        (begin
                          (set-add! linear-binders v-join)
-                         (set-add (set-remove st v-src) v-join))
-                       st)))]
+                         (set-add (set-remove avail v-src) v-join))
+                       avail)))]
             [`(view ,frozen-pairs ,body)
-             (define-values (inner-state frozen-linear)
-               (for/fold ([st state] [fl (seteq)]) ([pair (in-list frozen-pairs)])
+             (define-values (inner-avail frozen-linear)
+               (for/fold ([avail (lin-state-available state)] [fl (seteq)]) ([pair (in-list frozen-pairs)])
                  (match-define (cons _inner outer) pair)
                  (cond
                    [(not (set-member? linear-binders outer))
-                    (values st fl)]
-                   [(set-member? st outer)
-                    (values (set-remove st outer) (set-add fl outer))]
+                    (values avail fl)]
+                   [(set-member? avail outer)
+                    (values (set-remove avail outer) (set-add fl outer))]
                    [else
-                    (raise-syntax-error 'pre-racket
-                                        (format "linear binding already consumed: ~a" (binding-name outer))
-                                        (binding-source outer))])))
-             (define after-body (use body inner-state))
+                    (raise-already-consumed! outer
+                                             (binding-source outer)
+                                             (hash-ref (lin-state-consumed-at state) outer #f))])))
+             (define after-body (use body (lin-state inner-avail (lin-state-consumed-at state))))
              (if (dead? after-body)
                  'dead
-                 (set-union after-body frozen-linear))]
+                 (lin-state (set-union (lin-state-available after-body) frozen-linear)
+                            (lin-state-consumed-at after-body)))]
             [(or `(list->values ,arg) `(variant ,_ ,arg)) (use arg state)]
             [(or `(call ,_ ,args) `(inst-call ,_ ,_ ,args) `(values ,args) `(list ,args))
              (for/fold ([state state]) ([arg (in-list args)])
@@ -123,13 +154,18 @@
                 (cond
                   [(dead? after-yes) after-no]
                   [(dead? after-no) after-yes]
-                  [(set=? after-yes after-no) after-yes]
+                  [(set=? (lin-state-available after-yes) (lin-state-available after-no))
+                   (lin-state (lin-state-available after-yes)
+                              (merge-consumed-at (lin-state-consumed-at after-yes)
+                                                 (lin-state-consumed-at after-no)))]
                   [else
                    (raise-syntax-error
                     'pre-racket
                     (format "if branches consume different linear bindings; then only: ~a; else only: ~a"
-                            (show-bindings (set-subtract after-no after-yes))
-                            (show-bindings (set-subtract after-yes after-no)))
+                            (show-bindings (set-subtract (lin-state-available after-no)
+                                                         (lin-state-available after-yes)))
+                            (show-bindings (set-subtract (lin-state-available after-yes)
+                                                         (lin-state-available after-no))))
                     source)])])]
             [`(match ,scrutinee ,arms)
              (define after-scrutinee (use scrutinee state))
@@ -179,25 +215,25 @@
                [(dead? after-inits) 'dead]
                [else
                 (define ptypes (hash-ref loop-param-types expr raw-param-types))
-                (define loop-linear (available-add (seteq) params ptypes))
+                (define loop-linear (available-add empty-state params ptypes))
                 (define after-body (use body loop-linear))
                 (cond
                   [(dead? after-body) 'dead]
                   [else
-                   (unless (set-empty? after-body)
+                   (unless (set-empty? (lin-state-available after-body))
                      (raise-syntax-error 'pre-racket
                                          (format "unused linear binding in named-let body: ~a"
-                                                 (show-bindings after-body))
+                                                 (show-bindings (lin-state-available after-body)))
                                          source))
                    after-inits])])]
             [`(loop-call ,_lb ,args)
              (define after-args
                (for/fold ([st state]) ([arg (in-list args)])
                  (use arg st)))
-             (unless (or (dead? after-args) (set-empty? after-args))
+             (unless (or (dead? after-args) (set-empty? (lin-state-available after-args)))
                (raise-syntax-error 'pre-racket
                                    (format "unused linear binding before loop back-edge: ~a"
-                                           (show-bindings after-args))
+                                           (show-bindings (lin-state-available after-args)))
                                    source))
              'dead]
             [`(let-values ,binders ,rest-binder ,rhs ,body)
@@ -222,11 +258,11 @@
 
   (match-define (definition _ fixed-params rest-param _ body _) def)
   (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
-  (define final-state (use body (available-add (seteq) params inputs)))
+  (define final-state (use body (available-add empty-state params inputs)))
   (unless (dead? final-state)
     (check-exit final-state params)
-    (unless (set-empty? final-state)
-      (define leaked (car (set->list final-state)))
+    (unless (set-empty? (lin-state-available final-state))
+      (define leaked (car (set->list (lin-state-available final-state))))
       (raise-syntax-error 'pre-racket
                           (format "unused linear binding: ~a" (binding-name leaked))
                           (binding-source leaked)))))

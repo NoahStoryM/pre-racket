@@ -522,22 +522,29 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
   with `(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)`), while direct or
   indirect alias-only cycles are rejected.
 
-### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules`)
+### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules` / `syntax-parse`)
 
 Modules in `#lang pre-racket/base` and `#lang pre-racket` can define top-level hygienic macros with
-`(define-syntax name (syntax-rules (literal ...) clause ...))` or the single-clause shorthand
-`(define-syntax-rule (name pat ...) template)`, reusing Racket's
-`syntax-rules` transformer and lexical scope system (`...` and `_` are bound at
-phase 1):
+`(define-syntax name transformer-expr)`, `(define-syntax (name stx) body ...)`, or the shorthand
+`(define-syntax-rule (name pat ...) template)`, reusing Racket's compile-time
+phase-1 expander (`racket/base` and `syntax/parse`, including `syntax-rules`,
+`...`, and `_`, are available at phase 1; `#lang pre-racket/kernel` rejects
+macro definitions):
 
 - Top-level macros may reference each other in any order (forward and mutual
-  references are supported across both `define-syntax` and `define-syntax-rule`).
+  references are supported across `define-syntax` and `define-syntax-rule`).
 - Macro-introduced binders are hygienically α-renamed so they never capture
   caller variables or collide across repeated invocations; free identifiers in a
-  template cannot capture caller locals.
+  template cannot capture caller locals, and host Racket runtime bindings are
+  rejected if leaked into PreRacket phase-0 code.
 - Expansion skips type positions (`:`, `ann` and `inst-at` types, `define-type`,
-  and `struct` declarations) and preserves source locations so type and linearity errors
-  point to either the offending macro argument or the invoking macro call site.
+  and `struct` declarations) and preserves source locations so syntax, type, and
+  linearity errors point to the offending macro argument or the invoking macro
+  call site (with straight-line linear double-consumption attaching the first
+  use as related evidence).
+- **Build-time trust boundary:** Procedural macro transformers execute real
+  Racket code at compile time (just like Racket's own macro system) and are not
+  sandboxed; compiled WebAssembly output has zero Racket runtime dependency.
 
 ```racket
 #lang pre-racket
