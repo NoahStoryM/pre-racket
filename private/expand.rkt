@@ -356,13 +356,10 @@
                             (format "duplicate definition in body: ~a" (syntax-e id))
                             (or (syntax-property id source-key) call id)))))
 
-  (define (expand-let-values-form form pat-stx rhs-stx ctx call site
-                                  #:check-raw [check-raw! void]
-                                  #:body k)
+  (define (expand-let-values-form form pat-stx rhs-stx ctx call site #:body k)
+    (define rhs* (walk rhs-stx ctx call))
     (define-values (fixed-raw rest-raw) (parse-let-values-formals pat-stx call))
     (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
-    (check-raw! all-raw)
-    (define rhs* (walk rhs-stx ctx call))
     (define child (syntax-local-make-definition-context ctx))
     (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
     (define all* (bind-group! all-in child call))
@@ -444,13 +441,13 @@
               (raise-syntax-error 'pre-racket
                                   "body cannot end with a definition; a final expression is required"
                                   site))
+            (check-body-duplicates! (list id-stx) seen call)
             (define ann-rhs
               (datum->syntax first
                              (list (datum->syntax first 'ann site) rhs-stx ty-stx)
                              site))
             (expand-let-values-form
              first (datum->syntax first (list id-stx) site) ann-rhs ctx call site
-             #:check-raw (λ (ids) (check-body-duplicates! ids seen call))
              #:body (λ (child all-in)
                       (walk-body-after-bind child all-in rest seen next-pending call))))
           (syntax-parse first
@@ -477,10 +474,10 @@
             [_
              (define lowered (lower-unannotated-internal-define first rest site source-key))
              (syntax-parse lowered
-               [(_ ([pat rhs]) rest-body ...+)
+               [(_ ([(id:id) rhs]) rest-body ...+)
+                (check-body-duplicates! (list #'id) seen call)
                 (expand-let-values-form
-                 lowered #'pat #'rhs ctx call site
-                 #:check-raw (λ (ids) (check-body-duplicates! ids seen call))
+                 lowered #'(id) #'rhs ctx call site
                  #:body (λ (child all-in)
                           (walk-body-after-bind child all-in (syntax->list #'(rest-body ...))
                                                 seen pending-annots call)))])])]

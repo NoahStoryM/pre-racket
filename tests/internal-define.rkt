@@ -873,5 +873,39 @@
         "  1)\n")))
     (check-true (exn:fail:syntax? e-host-define))
     (check-regexp-match #rx"host Racket runtime binding define cannot be used in PreRacket code"
-                        (exn-message e-host-define)))
+                        (exn-message e-host-define))
+
+    ;; 5. Ordinary let-values keeps RHS-before-formals ordering: when both binder
+    ;;    and RHS are bad, unresolved-rhs is reported first at its own span.
+    (define e-lv-order
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (let-values ([(123) unresolved-rhs]) 0))\n")))
+    (check-true (exn:fail:syntax? e-lv-order))
+    (check-regexp-match #rx"unbound variable" (exn-message e-lv-order))
+    (define lv-order-stx (car (exn:fail:syntax-exprs e-lv-order)))
+    (check-equal? (syntax->datum lv-order-stx) 'unresolved-rhs)
+    (check-equal? (syntax-source lv-order-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line lv-order-stx) 4)
+    (check-equal? (syntax-column lv-order-stx) 22)
+
+    ;; 6. Internal define still checks same-body duplicates before expanding the second RHS
+    (define e-dup-before-rhs
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define x 1)\n"
+        "  (define x unresolved-rhs)\n"
+        "  x)\n")))
+    (check-true (exn:fail:syntax? e-dup-before-rhs))
+    (check-regexp-match #rx"duplicate definition in body: x" (exn-message e-dup-before-rhs))
+    (define dup-rhs-stx (car (exn:fail:syntax-exprs e-dup-before-rhs)))
+    (check-equal? (syntax->datum dup-rhs-stx) 'x)
+    (check-equal? (syntax-line dup-rhs-stx) 5)
+    (check-equal? (syntax-column dup-rhs-stx) 10))
 )
