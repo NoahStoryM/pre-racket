@@ -159,13 +159,13 @@
             99))
 
         ;; define with . rest + flat calls + apply
-        (: sum-rest (→ i32 (List i32 i32 Boolean) i32))
+        (: sum-rest (→ i32 i32 i32 Boolean i32))
         (define (sum-rest base . rest)
           (match rest
             [(list x y flag) (if flag (i32+ base (i32+ x y)) base)]))
 
         ;; base parameter destructuring with struct, list, and . rest
-        (: destruct-params (→ Point (List i32 i32) (List i32 i32) i32))
+        (: destruct-params (→ Point (List i32 i32) i32 i32 i32))
         (define (destruct-params (point px py) (list a b) . rs)
           (match rs
             [(list r1 r2) (i32+ (i32+ px py) (i32+ (i32+ a b) (i32+ r1 r2)))]))
@@ -290,10 +290,10 @@
             (define/match (bad (point x y))
               [(p) 0])))
 
-  (reject "define . rest requires (List ...) type in signature"
-          #rx"rest parameter requires a [(]List ...[)] type in signature"
-          '((: bad (→ i32 i32 i32))
-            (define (bad a . rest) a)))
+  (reject "define . rest rejects overlong fixed parameter prefix"
+          #rx"too many fixed parameters for signature: expected at most 1, got 2"
+          '((: bad (→ i32 i32))
+            (define (bad a b . rest) a)))
 
   (test-case "kernel tier rejects base/main forms from Slice 1b"
     (for ([src (in-list

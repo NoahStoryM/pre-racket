@@ -12,6 +12,21 @@
 - Migrate formerly bare binders mechanically from `a` to `[a : Word]`. Existing
   `[a : Type]` annotations remain supported as a compatibility alias for `Word`.
   No ABI, representation, or kind-lattice semantics changed.
+- Function headers with dotted `. rest` parameters
+  (`(define (f p0 ... pk-1 . rest) ...)`) now bind from the function's declared
+  `→`/`->` input channel (`T0 ... Tn-1`, logical value positions) rather than
+  expecting a trailing `(List ...)` parameter in the signature. Fixed formals
+  bind the first `k` logical inputs (`k <= n`), and `rest` binds one static
+  `(List Tk ... Tn-1)` (including `(List)` when `k = n`). The declared `→`
+  signature is the sole source of call arity and types: `. rest` does not make
+  arity variable, and a declared `(List ...)` input is always a single value
+  (never implicitly spliced).
+- Migrate existing dotted-parameter signatures mechanically by flattening the
+  former trailing `(List ...)` into the `→` input channel (for example,
+  `(: combine-fees (→ i32 (List i32 i32 Boolean) i32))` becomes
+  `(: combine-fees (→ i32 i32 i32 Boolean i32))`, keeping callers and bodies
+  unchanged). `let-values`/`match` `. rest` and `apply` trailing-`List`
+  splicing remain unchanged; no ABI or lowering representation changed.
 
 ### Builtin Signatures & Diagnostics
 

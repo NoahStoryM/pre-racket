@@ -67,9 +67,14 @@
   (define u (i32-bits n))
   (if (>= u #x80000000) (- u #x100000000) u))
 
+(define (definition-declared-arity def)
+  (define-values (_type-bindings arrow) (scheme-parts (definition-scheme def)))
+  (define-values (inputs _outputs) (signature-parts arrow))
+  (length inputs))
+
 (define (zero-arg-scalar-export? def)
   (and (scalar-export-scheme? (definition-scheme def))
-       (null? (definition-params def))))
+       (zero? (definition-declared-arity def))))
 
 (define (sum-result-type? type)
   (or (match type [`(⊕ ,_ ...) #t] [_ #f])
@@ -101,9 +106,10 @@
                            "function is not eligible for scalar host export (requires monomorphic i32-only inputs and outputs)"
                            "name" export-name
                            "scheme" (type-datum (definition-scheme target-def))))
-  (unless (= (length args) (length (definition-params target-def)))
+  (define expected-arity (definition-declared-arity target-def))
+  (unless (= (length args) expected-arity)
     (raise-arguments-error 'eval-pre-racket-export "argument count mismatch"
-                           "expected" (length (definition-params target-def))
+                           "expected" expected-arity
                            "got" (length args)))
 
   (let/ec escape
@@ -627,11 +633,19 @@
     (define (call-definition def arg-vals)
       (define fixed-params (definition-params def))
       (define rest-param (definition-rest-param def))
-      (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
-      (unless (= (length params) (length arg-vals)) (trap! 'arity))
-      (define env
-        (for/hasheq ([param (in-list params)] [val (in-list arg-vals)])
+      (define expected-arity (definition-declared-arity def))
+      (define k (length fixed-params))
+      (unless (= (length arg-vals) expected-arity)
+        (trap! 'arity))
+      (unless (if rest-param (>= expected-arity k) (= expected-arity k))
+        (trap! 'arity))
+      (define env1
+        (for/hasheq ([param (in-list fixed-params)] [val (in-list (take arg-vals k))])
           (values param val)))
+      (define env
+        (if rest-param
+            (hash-set env1 rest-param (vec-tuple-val (drop arg-vals k)))
+            env1))
       (parameterize ([current-version-env (make-hasheq)])
         (eval-expr (definition-body def) env)))
 

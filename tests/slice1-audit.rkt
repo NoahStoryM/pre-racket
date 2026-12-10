@@ -242,13 +242,13 @@
     (check-path-a-and-c! prog `(("run" . ,(eval-ok '(9 7))))))
 
   ;; ------------------------------------------------------------------
-  ;; A5: Unannotated Dead-tail apply validates flattened static rest prefix
+  ;; A5: Unannotated Dead-tail apply validates declared input channel prefix
   ;; ------------------------------------------------------------------
   (reject "A5: unannotated dead-tail apply rejects over-arity rest prefix"
           #rx"f: expected 1 argument[(]s[)], got at least 2"
           '((: stop (→ 0))
             (define (stop) (stop))
-            (: f (→ (List i32) i32))
+            (: f (→ i32 i32))
             (define (f . xs) 9)
             (: bad (→ i32))
             (define (bad) (apply f #t #t (absurd (stop))))))
@@ -257,7 +257,7 @@
           #rx"expected i32, got Boolean"
           '((: stop (→ 0))
             (define (stop) (stop))
-            (: f (→ (List i32) i32))
+            (: f (→ i32 i32))
             (define (f . xs) 9)
             (: bad (→ i32))
             (define (bad) (apply f #t (absurd (stop))))))
@@ -266,7 +266,7 @@
           #rx"g: type parameter requires a Copy type, got [(]Box i32[)]"
           '((: stop (→ 0))
             (define (stop) (stop))
-            (: g (∀ ([t : Copy]) (→ (List t) i32)))
+            (: g (∀ ([t : Copy]) (→ t i32)))
             (define (g . xs) 9)
             (: bad (→ i32))
             (define (bad) (apply g (put (ebox) 1) (absurd (stop))))))
@@ -278,7 +278,7 @@
         (: make-tag (→ i32 2))
         (define (make-tag n)
           (if (i32= n 0) (tag 0) (tag 1)))
-        (: h (→ (EBox i32) (List 2 i32) i32))
+        (: h (→ (EBox i32) 2 i32 i32))
         (define (h eb . xs)
           (debox eb)
           (match xs

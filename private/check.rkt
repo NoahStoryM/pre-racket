@@ -31,22 +31,19 @@
         (when (hash-has-key? primitive-types name)
           (raise-syntax-error 'pre-racket "cannot redefine a primitive" (definition-source def)))
         (hash-set schemes name (definition-scheme def))))
-    (define rest-arities
-      (for/hasheq ([def (in-list definitions)] #:when (definition-rest-param def))
-        (values (definition-name def) (length (definition-params def)))))
     (define results (make-hasheq))
     (define dead (make-hasheq))
     (define resolved-matches (make-hasheq))
     (define vector-sizes (make-hasheq))
     (define checked-defs
       (for/list ([def (in-list definitions)])
-        (define-values (inputs def* loop-param-types version-owners)
-          (check-types def schemes rest-arities operations results dead resolved-matches vector-sizes))
-        (check-linearity def* inputs results resolved-matches loop-param-types version-owners)
+        (define-values (param-types def* loop-param-types version-owners)
+          (check-types def schemes operations results dead resolved-matches vector-sizes))
+        (check-linearity def* param-types results resolved-matches loop-param-types version-owners)
         def*))
     (checked-module checked-defs operations results dead resolved-matches vector-sizes)))
 
-(define (check-types def schemes rest-arities operations results dead resolved-matches vector-sizes)
+(define (check-types def schemes operations results dead resolved-matches vector-sizes)
   (match-define (definition name fixed-params rest-param scheme body _) def)
   (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
   (define-values (type-bindings arrow) (scheme-parts scheme))
@@ -59,9 +56,8 @@
                 [(eq? kind 'Prov) (rigid bname 'Prov)]
                 [else (rigid bname kind)]))))
   (define ctx
-    (make-check-ctx schemes rest-arities operations results dead resolved-matches vector-sizes rigid-types))
+    (make-check-ctx schemes operations results dead resolved-matches vector-sizes rigid-types))
   (define rewritten (check-ctx-rewritten ctx))
-  (define packed-rest-calls (check-ctx-packed-rest-calls ctx))
   (define current-rigid-types (check-ctx-current-rigid-types ctx))
   (define links (check-ctx-links ctx))
   (define nat-origins (check-ctx-nat-origins ctx))
@@ -192,7 +188,7 @@
                    (let-values ([(inputs _outputs)
                                  (signature-parts (call-signature ctx expr callee source reachable? gamma insts
                                                                   #:register-instances? #f))])
-                     (flatten-call-inputs ctx callee inputs))))
+                     inputs)))
             (when (and hint-inputs (> (length prefix-args) (length hint-inputs)))
               (raise-syntax-error 'pre-racket
                                   (format "~a: expected ~a argument(s), got at least ~a"
@@ -220,24 +216,23 @@
             (define last-res (infer-single-result last-arg "apply last argument" #f last-live? gamma))
             (cond
               [(not (result-has-shape? last-res))
-               ;; Unannotated dead tail: tail arity is unknown; validate callee, flattened
-               ;; fixed + static rest prefix arity, subtypes, and prefix-resolved kind
-               ;; constraints without re-inferring any prefix argument.
+               ;; Unannotated dead tail: tail arity is unknown; validate callee, declared
+               ;; input prefix arity, subtypes, and prefix-resolved kind constraints
+               ;; without re-inferring any prefix argument.
                (when (or (hash-has-key? schemes callee)
                          callee-op
                          (not special-builtin?))
                  (define-values (inputs _outputs)
                    (signature-parts (call-signature ctx expr callee source reachable? gamma insts)))
-                 (define flat-inputs (flatten-call-inputs ctx callee inputs))
-                 (when (> (length prefix-args) (length flat-inputs))
+                 (when (> (length prefix-args) (length inputs))
                    (raise-syntax-error 'pre-racket
                                        (format "~a: expected ~a argument(s), got at least ~a"
-                                               callee (length flat-inputs) (length prefix-args))
+                                               callee (length inputs) (length prefix-args))
                                        source))
                  (for/fold ([dead? #f])
                            ([arg (in-list prefix-args)]
                             [arg-res (in-list prefix-results)]
-                            [want (in-list (take flat-inputs (length prefix-args)))]
+                            [want (in-list (take inputs (length prefix-args)))]
                             [index (in-naturals 1)])
                    (define context (format "~a argument ~a" callee index))
                    (define arg-live? (and reachable? (not dead?)))
@@ -340,26 +335,6 @@
                     overall-res expected reachable?)))
                (hash-set! rewritten expr full-expr)
                overall-res])])]
-        [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
-         #:when (and (hash-has-key? rest-arities name)
-                     (not (hash-has-key? packed-rest-calls expr)))
-         (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
-         (define fixed-k (hash-ref rest-arities name))
-         (unless (>= (length args) fixed-k)
-           (raise-syntax-error 'pre-racket
-                               (format "~a: expected at least ~a argument(s), got ~a"
-                                       name fixed-k (length args))
-                               source))
-         (define packed-rest (expression `(list ,(drop args fixed-k)) source))
-         (define packed-args (append (take args fixed-k) (list packed-rest)))
-         (define new-call
-           (expression (if (null? call-insts)
-                           `(call ,name ,packed-args)
-                           `(inst-call ,name ,call-insts ,packed-args))
-                       source))
-         (hash-set! packed-rest-calls new-call #t)
-         (hash-set! rewritten expr new-call)
-         (infer new-call env expected reachable? gamma)]
         [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
          (define-values (inputs outputs) (signature-parts (call-signature ctx expr name source reachable? gamma call-insts)))
@@ -1050,10 +1025,15 @@
   (set-check-ctx-infer-proc! ctx infer)
 
   (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
-  (define env (for/hasheq ([param (in-list params)] [type (in-list inputs)])
+  (define param-types
+    (if rest-param
+        (let ([k (length fixed-params)])
+          (append (take inputs k) (list `(List ,@(drop inputs k)))))
+        inputs))
+  (define env (for/hasheq ([param (in-list params)] [type (in-list param-types)])
                 (values param type)))
   (set-box! state-cell
-            (for/hasheq ([param (in-list params)] [type (in-list inputs)])
+            (for/hasheq ([param (in-list params)] [type (in-list param-types)])
               (values param (bstate-live param type))))
   (define nat-gamma
     (for/fold ([g '()]) ([binding (in-list type-bindings)])
@@ -1061,7 +1041,7 @@
       (if (eq? kind 'Nat)
           (cons (pred-cmp '>= (lin-var (rigid bname 'Nat)) (lin-const 0)) g)
           g)))
-  (define init-gamma (gamma-add-binders ctx nat-gamma params inputs))
+  (define init-gamma (gamma-add-binders ctx nat-gamma params param-types))
   (define body-res (infer body env outputs #t init-gamma))
   (unless (result-dead? body-res)
     (check-subtype-results! ctx outputs (check-result-types body-res) body init-gamma #t (expression-source body) (format "~a return" name)))
@@ -1234,4 +1214,4 @@
   (define body* (apply-rewrites body))
   (for ([(k v) (in-hash loop-param-types)])
     (hash-set! loop-param-types k (map (λ (t) (resolve ctx t)) v)))
-  (values inputs (struct-copy definition def [body body*]) loop-param-types version-owners))
+  (values param-types (struct-copy definition def [body body*]) loop-param-types version-owners))

@@ -1675,7 +1675,13 @@
             [(assq callee scalar-ops) => (λ (pair) `((,(cdr pair))))]
             [else `((call ,(hash-ref names callee)))])])]))
 
-  (define env (for/hasheq ([param (in-list params)] [group (in-list param-local-groups)])
+  (define param-groups
+    (if rest-param
+        (let ([k (length fixed-params)])
+          (append (take param-local-groups k)
+                  (list (append* (drop param-local-groups k)))))
+        param-local-groups))
+  (define env (for/hasheq ([param (in-list params)] [group (in-list param-groups)])
                 (values param group)))
   (define raw-code (lower body env (hasheq)))
   (define-values (reads _refs0) (collect-local-uses raw-code))

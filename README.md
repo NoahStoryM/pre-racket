@@ -305,11 +305,17 @@ as hygienic `syntax-rules` prelude macros.
   `let-values` and forwards to `match` (supporting `. rest`).
 - `(begin e ...+)` desugars via `(let-values ([_ e1]) (begin e2 ...))`, allowing any
   `Copy` value or channel to be discarded while rejecting dropped linear bindings.
-- `(let-values ([(id ... [. rest]) rhs] ...) body ...+)`, `let*-values`, and
-  `(define (f arg ... . rest) ...)` pack trailing channel values/arguments into
-  a static `(List Tk ... Tn)`, while `(apply f arg ... xs)` unpacks `xs : (List ...)`
-  with zero runtime overhead. `define` in `base` also supports irrefutable
-  parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
+- `(let-values ([(id ... [. rest]) rhs] ...) body ...+)` and `let*-values` pack
+  trailing return-channel values into a static `(List Tk ... Tn)`.
+- `(define (f p0 ... pk-1 . rest) ...)` binds its fixed prefix against the first
+  `k` logical inputs of the declared `→` signature (`T0 ... Tn-1`, `k <= n`) and
+  binds `rest` to one static `(List Tk ... Tn-1)` (including `(List)` when
+  `k = n`). The declared `→` input channel is the sole source of call arity and
+  types (`. rest` does not make arity variable, and a declared `(List ...)`
+  input is always one value, never implicitly spliced). `(apply f arg ... xs)`
+  explicitly splices its single trailing `xs : (List ...)` onto the declared
+  input channel with zero runtime overhead. `define` in `base` also supports
+  irrefutable parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
 - **Static heterogeneous `List` operations** (`base`/`main` only; type-directed front-end elaboration onto kernel `let-values` / `list->values` / `list` with zero runtime overhead; see `examples/list-ops.rkt`):
   - `(cons x xs)`: prepends `x : A` onto `xs : (List T1 ... Tn)` → `(List A T1 ... Tn)` (left-to-right, purely linear).
   - `(split-at xs k)`: splits `xs : (List T1 ... Tn)` or `(View (List T1 ... Tn))` at compile-time integer constant `0 <= k <= n` into `(Values (List T1 ... Tk) (List Tk+1 ... Tn))` (or the corresponding `(View ...)` pair).
