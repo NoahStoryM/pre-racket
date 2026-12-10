@@ -580,4 +580,332 @@
             (define (bad)
               (define-values (x y) : (Values i32 i32) (values 1 2))
               (i32+ x y))))
+
+  ;; ------------------------------------------------------------------
+  ;; RFC #101 Slice C: syntax-parse lowering of unannotated `(define x rhs)`
+  ;; ------------------------------------------------------------------
+  (test-case "Slice C: real #lang (base/main/kernel) + programmatic Path A & WABT opt off/on for shadowing, linear Box, once-only order, hygiene, and grouped pending annotations"
+    (define body-src
+      (string-append
+       "(define-syntax (with-temp stx)\n"
+       "  (syntax-parse stx\n"
+       "    [(_ e body)\n"
+       "     #'(begin\n"
+       "         (define tmp e)\n"
+       "         (i32+ tmp body))]))\n"
+       "(: shadow-chain (-> i32 i32))\n"
+       "(define (shadow-chain x)\n"
+       "  (define x (i32+ x 1))\n"
+       "  (let ([y (i32+ x 2)])\n"
+       "    (define x (i32+ x y))\n"
+       "    (begin\n"
+       "      (define x (i32+ x 10))\n"
+       "      x)))\n"
+       "(: linear-box-chain (-> i32 i32))\n"
+       "(define (linear-box-chain init)\n"
+       "  (define b1 (put (ebox) init))\n"
+       "  (define b2\n"
+       "    (let-values ([(eb v) (take b1)])\n"
+       "      (put eb (i32+ v 5))))\n"
+       "  (define out\n"
+       "    (let-values ([(eb v) (take b2)])\n"
+       "      (begin (debox eb) v)))\n"
+       "  out)\n"
+       "(: hygienic-macro-define (-> i32))\n"
+       "(define (hygienic-macro-define)\n"
+       "  (define tmp 100)\n"
+       "  (with-temp 7 tmp))\n"
+       "(: pending-across-unannotated (-> i32))\n"
+       "(define (pending-across-unannotated)\n"
+       "  (: y i32)\n"
+       "  (define x 10)\n"
+       "  (define y (i32+ x 5))\n"
+       "  y)\n"
+       "(: run (-> (Values i32 i32 i32 i32)))\n"
+       "(define (run)\n"
+       "  (values (shadow-chain 5)\n"
+       "          (linear-box-chain 37)\n"
+       "          (hygienic-macro-define)\n"
+       "          (pending-across-unannotated)))\n"))
+    (for ([lang-line (in-list '("#lang pre-racket/base\n" "#lang pre-racket\n"))])
+      (define full-src (string-append lang-line body-src))
+      (define in (open-input-string full-src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'slice-c-lang-test in)))
+      (define ns (make-base-namespace))
+      (parameterize ([current-namespace ns]
+                     [current-load-relative-directory repo-root])
+        (eval stx)
+        (define mod-name (syntax-e (cadr (syntax->list stx))))
+        (define wat (dynamic-require `',mod-name 'wat))
+        (check-true (string? wat))
+        (check-false (regexp-match? #rx"\\(import\\b" wat)
+                     "Slice C #lang output must have zero runtime imports")
+        (when (and wat2wasm wasm-validate wasm-interp)
+          (define tmp-dir (make-temporary-file "pre-racket-slicec-~a" 'directory))
+          (dynamic-wind
+            void
+            (λ ()
+              (define wat-path (build-path tmp-dir "m.wat"))
+              (define wasm-path (build-path tmp-dir "m.wasm"))
+              (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+              (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+              (check-true ok1 e1)
+              (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+              (check-true ok2 e2)
+              (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+              (check-true ok3 e3)
+              (check-equal? (hash-ref (parse-wabt-output o3) "run") (eval-ok '(24 42 107 15))))
+            (λ () (delete-directory/files tmp-dir))))))
+    ;; Programmatic compilation (Path A <-> WABT opt?=#f and opt?=#t)
+    (define prog-forms
+      '((: shadow-chain (-> i32 i32))
+        (define (shadow-chain x)
+          (define x (i32+ x 1))
+          (let ([y (i32+ x 2)])
+            (define x (i32+ x y))
+            (begin
+              (define x (i32+ x 10))
+              x)))
+        (: linear-box-chain (-> i32 i32))
+        (define (linear-box-chain init)
+          (define b1 (put (ebox) init))
+          (define b2
+            (let-values ([(eb v) (take b1)])
+              (put eb (i32+ v 5))))
+          (define out
+            (let-values ([(eb v) (take b2)])
+              (begin (debox eb) v)))
+          out)
+        (: pending-across-unannotated (-> i32))
+        (define (pending-across-unannotated)
+          (: y i32)
+          (define x 10)
+          (define y (i32+ x 5))
+          y)
+        (: run (-> (Values i32 i32 i32)))
+        (define (run)
+          (values (shadow-chain 5)
+                  (linear-box-chain 37)
+                  (pending-across-unannotated)))))
+    (check-path-a-and-c! prog-forms `(("run" . ,(eval-ok '(24 42 15)))) #:tier 'base)
+    (check-path-a-and-c! prog-forms `(("run" . ,(eval-ok '(24 42 15)))) #:tier 'main))
+
+  (test-case "Slice C: diagnostics preserve original source spans for malformed internal define and linear Box double-use"
+    (define (capture-syntax-exn src)
+      (define in (open-input-string src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'slice-c-diag.rkt in)))
+      (define ns (make-base-namespace))
+      (with-handlers ([exn:fail:syntax? values])
+        (parameterize ([current-namespace ns]
+                       [current-load-relative-directory repo-root])
+          (eval stx))
+        #f))
+    ;; 1a. Handwritten malformed binder keeps primary blame on exact token `123`
+    (define e-bad-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define 123 456)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-bad-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-bad-binder))
+    (define bad-binder-exprs (exn:fail:syntax-exprs e-bad-binder))
+    (check-equal? (length bad-binder-exprs) 1)
+    (define bad-binder-stx (car bad-binder-exprs))
+    (check-equal? (syntax->datum bad-binder-stx) 123)
+    (check-equal? (syntax-source bad-binder-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line bad-binder-stx) 4)
+    (check-equal? (syntax-column bad-binder-stx) 10)
+    (check-equal? (syntax-span bad-binder-stx) 3)
+
+    ;; 1b. Macro-forwarded malformed binder keeps primary blame on exact argument token `123`
+    (define e-forwarded-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax-rule (bad-bind b v)\n"
+        "  (define b v))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-bind 123 456)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-forwarded-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-forwarded-binder))
+    (define forwarded-exprs (exn:fail:syntax-exprs e-forwarded-binder))
+    (check-equal? (length forwarded-exprs) 1)
+    (define forwarded-stx (car forwarded-exprs))
+    (check-equal? (syntax->datum forwarded-stx) 123)
+    (check-equal? (syntax-source forwarded-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line forwarded-stx) 6)
+    (check-equal? (syntax-column forwarded-stx) 12)
+    (check-equal? (syntax-span forwarded-stx) 3)
+
+    ;; 1c. Macro-template-synthesized malformed binder blames call site `(bad-def)` as primary
+    ;;     (with template token `123` as secondary span)
+    (define e-template-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax-rule (bad-def)\n"
+        "  (define 123 456))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-def)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-template-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-template-binder))
+    (define template-exprs (exn:fail:syntax-exprs e-template-binder))
+    (check-equal? (length template-exprs) 2)
+    (define template-primary (car template-exprs))
+    (define template-secondary (cadr template-exprs))
+    (check-equal? (syntax->datum template-primary) '(bad-def))
+    (check-equal? (syntax-source template-primary) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line template-primary) 6)
+    (check-equal? (syntax-column template-primary) 2)
+    (check-equal? (syntax-span template-primary) 9)
+    (check-equal? (syntax->datum template-secondary) 123)
+    (check-equal? (syntax-line template-secondary) 3)
+    (check-equal? (syntax-column template-secondary) 10)
+    (check-equal? (syntax-span template-secondary) 3)
+
+    ;; 1d. Procedural syntax-parse macro-template-synthesized malformed binder also blames call site
+    (define e-proc-template-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax (bad-proc-def stx)\n"
+        "  (syntax-parse stx\n"
+        "    [(_) #'(define 123 456)]))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-proc-def)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-proc-template-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-proc-template-binder))
+    (define proc-template-exprs (exn:fail:syntax-exprs e-proc-template-binder))
+    (check-equal? (length proc-template-exprs) 2)
+    (check-equal? (syntax->datum (car proc-template-exprs)) '(bad-proc-def))
+    (check-equal? (syntax-line (car proc-template-exprs)) 7)
+    (check-equal? (syntax-column (car proc-template-exprs)) 2)
+    (check-equal? (syntax-span (car proc-template-exprs)) 14)
+    (check-equal? (syntax->datum (cadr proc-template-exprs)) 123)
+    (check-equal? (syntax-line (cadr proc-template-exprs)) 4)
+
+    ;; 1e. Macro-template-synthesized missing RHS blames call site without duplicate span
+    (define e-template-missing-rhs
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax-rule (bad-def2)\n"
+        "  (define x))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-def2)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-template-missing-rhs))
+    (check-regexp-match #rx"define:" (exn-message e-template-missing-rhs))
+    (define tmpl-missing-exprs (exn:fail:syntax-exprs e-template-missing-rhs))
+    (check-equal? (length tmpl-missing-exprs) 1)
+    (check-equal? (syntax->datum (car tmpl-missing-exprs)) '(bad-def2))
+    (check-equal? (syntax-line (car tmpl-missing-exprs)) 6)
+    (check-equal? (syntax-column (car tmpl-missing-exprs)) 2)
+    (check-equal? (syntax-span (car tmpl-missing-exprs)) 10)
+
+    ;; 2. Missing RHS points at `(define x)`
+    (define e-missing-rhs
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define x)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-missing-rhs))
+    (check-regexp-match #rx"define:" (exn-message e-missing-rhs))
+    (define missing-rhs-stx (car (exn:fail:syntax-exprs e-missing-rhs)))
+    (check-equal? (syntax-source missing-rhs-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line missing-rhs-stx) 4)
+    (check-equal? (syntax-column missing-rhs-stx) 2)
+
+    ;; 3. Linear Box double-use preserves primary (2nd use) and related (1st use) spans
+    (define e-double-box
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define b (put (ebox) 42))\n"
+        "  (define-values (eb1 v1) (take b))\n"
+        "  (debox eb1)\n"
+        "  (define-values (eb2 v2) (take b))\n"
+        "  (debox eb2)\n"
+        "  (i32+ v1 v2))\n")))
+    (check-true (exn:fail:syntax? e-double-box))
+    (check-regexp-match #rx"linear binding already consumed: b" (exn-message e-double-box))
+    (define box-spans (exn:fail:syntax-exprs e-double-box))
+    (check-equal? (length box-spans) 2)
+    (check-equal? (syntax-line (car box-spans)) 7)
+    (check-equal? (syntax-column (car box-spans)) 32)
+    (check-equal? (syntax-line (cadr box-spans)) 5)
+    (check-equal? (syntax-column (cadr box-spans)) 32)
+
+    ;; 4. Host Racket phase-0 `define` emitted by a macro is rejected
+    (define e-host-define
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax (emit-host-def stx)\n"
+        "  (syntax-parse stx\n"
+        "    [(_)\n"
+        "     (define host-def (syntax-shift-phase-level #'define -1))\n"
+        "     #`(#,host-def x 1)]))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (emit-host-def)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-host-define))
+    (check-regexp-match #rx"host Racket runtime binding define cannot be used in PreRacket code"
+                        (exn-message e-host-define))
+
+    ;; 5. Ordinary let-values keeps RHS-before-formals ordering: when both binder
+    ;;    and RHS are bad, unresolved-rhs is reported first at its own span.
+    (define e-lv-order
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (let-values ([(123) unresolved-rhs]) 0))\n")))
+    (check-true (exn:fail:syntax? e-lv-order))
+    (check-regexp-match #rx"unbound variable" (exn-message e-lv-order))
+    (define lv-order-stx (car (exn:fail:syntax-exprs e-lv-order)))
+    (check-equal? (syntax->datum lv-order-stx) 'unresolved-rhs)
+    (check-equal? (syntax-source lv-order-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line lv-order-stx) 4)
+    (check-equal? (syntax-column lv-order-stx) 22)
+
+    ;; 6. Internal define still checks same-body duplicates before expanding the second RHS
+    (define e-dup-before-rhs
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define x 1)\n"
+        "  (define x unresolved-rhs)\n"
+        "  x)\n")))
+    (check-true (exn:fail:syntax? e-dup-before-rhs))
+    (check-regexp-match #rx"duplicate definition in body: x" (exn-message e-dup-before-rhs))
+    (define dup-rhs-stx (car (exn:fail:syntax-exprs e-dup-before-rhs)))
+    (check-equal? (syntax->datum dup-rhs-stx) 'x)
+    (check-equal? (syntax-line dup-rhs-stx) 5)
+    (check-equal? (syntax-column dup-rhs-stx) 10))
 )

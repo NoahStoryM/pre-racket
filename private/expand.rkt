@@ -3,6 +3,7 @@
 (require racket/list
          racket/match
          syntax/parse
+         "internal-define.rkt"
          "structs.rkt"
          "types.rkt")
 
@@ -355,6 +356,24 @@
                             (format "duplicate definition in body: ~a" (syntax-e id))
                             (or (syntax-property id source-key) call id)))))
 
+  (define (expand-let-values-form form pat-stx rhs-stx ctx call site #:body k)
+    (define rhs* (walk rhs-stx ctx call))
+    (define-values (fixed-raw rest-raw) (parse-let-values-formals pat-stx call))
+    (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
+    (define child (syntax-local-make-definition-context ctx))
+    (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
+    (define all* (bind-group! all-in child call))
+    (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
+    (datum->syntax form
+                   (list #'let-values (list (list pat* rhs*)) (k child all-in))
+                   site))
+
+  (define (walk-body-after-bind child new-in rest seen pending call)
+    (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+    (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+    (define pending-in (scope-pending child pending))
+    (walk-body rest-in child call (append new-in seen-in) pending-in))
+
   ;; Sequential body expansion: supports internal `define`, `define-values`, and
   ;; `match-define` (let*-style: RHS evaluates in the prior scope, new names are
   ;; visible only to subsequent forms, duplicates in the same body are rejected),
@@ -417,6 +436,20 @@
              (walk-body rest ctx call seen (cons (list #'ann-id #'ty site) pending-annots))]
             [_ (raise-syntax-error 'pre-racket "expected (: id Type)" site)])]
          [(local-def-head? 'define)
+          (define (expand-annotated-define id-stx ty-stx rhs-stx next-pending)
+            (when (null? rest)
+              (raise-syntax-error 'pre-racket
+                                  "body cannot end with a definition; a final expression is required"
+                                  site))
+            (check-body-duplicates! (list id-stx) seen call)
+            (define ann-rhs
+              (datum->syntax first
+                             (list (datum->syntax first 'ann site) rhs-stx ty-stx)
+                             site))
+            (expand-let-values-form
+             first (datum->syntax first (list id-stx) site) ann-rhs ctx call site
+             #:body (λ (child all-in)
+                      (walk-body-after-bind child all-in rest seen next-pending call))))
           (syntax-parse first
             #:datum-literals (:)
             [(_ (fn:id . _) _ ...)
@@ -433,57 +466,21 @@
                                    (format "duplicate type annotation for ~a; cannot combine (: ~a ...) with (define ~a : ...)"
                                            (syntax-e #'id) (syntax-e #'id) (syntax-e #'id))
                                    site))
-             (when (null? rest)
-               (raise-syntax-error 'pre-racket
-                                   "body cannot end with a definition; a final expression is required"
-                                   site))
-             (check-body-duplicates! (list #'id) seen call)
-             (define ann-rhs
-               (datum->syntax first
-                              (list (datum->syntax first 'ann site) #'rhs #'ty)
-                              site))
-             (define rhs* (walk ann-rhs ctx call))
-             (define child (syntax-local-make-definition-context ctx))
-             (define id-in (internal-definition-context-add-scopes child #'id))
-             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
-             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
-             (define pending-in (scope-pending child pending-annots))
-             (define id* (car (bind-group! (list id-in) child call)))
-             (define seen* (cons id-in seen-in))
-             (datum->syntax first
-                            (list #'let-values
-                                  (list (list (list id*) rhs*))
-                                  (walk-body rest-in child call seen* pending-in))
-                            site)]
+             (expand-annotated-define #'id #'ty #'rhs pending-annots)]
             [(_ id:id rhs)
-             (when (null? rest)
-               (raise-syntax-error 'pre-racket
-                                   "body cannot end with a definition; a final expression is required"
-                                   site))
-             (check-body-duplicates! (list #'id) seen call)
+             #:when (find-pending #'id pending-annots)
              (define pending-entry (find-pending #'id pending-annots))
-             (define rhs-to-walk
-               (if pending-entry
-                   (datum->syntax first
-                                  (list (datum->syntax first 'ann site) #'rhs (cadr pending-entry))
-                                  site)
-                   #'rhs))
-             (define rhs* (walk rhs-to-walk ctx call))
-             (define remaining-pending
-               (if pending-entry (remove-pending #'id pending-annots) pending-annots))
-             (define child (syntax-local-make-definition-context ctx))
-             (define id-in (internal-definition-context-add-scopes child #'id))
-             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
-             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
-             (define pending-in (scope-pending child remaining-pending))
-             (define id* (car (bind-group! (list id-in) child call)))
-             (define seen* (cons id-in seen-in))
-             (datum->syntax first
-                            (list #'let-values
-                                  (list (list (list id*) rhs*))
-                                  (walk-body rest-in child call seen* pending-in))
-                            site)]
-            [_ (raise-syntax-error 'pre-racket "expected (define id expr) or (define id : Type expr)" site)])]
+             (expand-annotated-define #'id (cadr pending-entry) #'rhs (remove-pending #'id pending-annots))]
+            [_
+             (define lowered (lower-unannotated-internal-define first rest site source-key))
+             (syntax-parse lowered
+               [(_ ([(id:id) rhs]) rest-body ...+)
+                (check-body-duplicates! (list #'id) seen call)
+                (expand-let-values-form
+                 lowered #'(id) #'rhs ctx call site
+                 #:body (λ (child all-in)
+                          (walk-body-after-bind child all-in (syntax->list #'(rest-body ...))
+                                                seen pending-annots call)))])])]
          [(local-def-head? 'define-values)
           (syntax-parse first
             #:datum-literals (:)
@@ -744,36 +741,10 @@
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
                [(([pat rhs]) body)
-                (define rhs* (sub #'rhs))
-                (define child (syntax-local-make-definition-context ctx))
-                (define-values (fixed-raw rest-raw)
-                  (cond
-                    [(identifier? #'pat) (values '() #'pat)]
-                    [else
-                     (define-values (fps rp) (parse-improper-syntax-list #'pat))
-                     (when (and rp (null? fps))
-                       (raise-syntax-error 'pre-racket "expected (id ...), (id ...+ . rest), or id"
-                                           (or (syntax-property #'pat source-key) call #'pat)))
-                     (values fps rp)]))
-                (for ([id (in-list (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))])
-                  (unless (identifier? id)
-                    (raise-syntax-error 'pre-racket "expected binding identifiers"
-                                        (or (syntax-property id source-key) call id))))
-                (define all-in
-                  (map (λ (x) (internal-definition-context-add-scopes child x))
-                       (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw)))
-                (define body-stx (internal-definition-context-add-scopes child #'body))
-                (define all* (bind-group! all-in child call))
-                (define pat*
-                  (cond
-                    [(and (null? fixed-raw) rest-raw) (car all*)]
-                    [rest-raw
-                     (let loop ([xs all*])
-                       (if (null? (cddr xs))
-                           (cons (car xs) (cadr xs))
-                           (cons (car xs) (loop (cdr xs)))))]
-                    [else all*]))
-                (rebuild (list #'let-values (list (list pat* rhs*)) (walk body-stx child call)))]
+                (expand-let-values-form
+                 form #'pat #'rhs ctx call site
+                 #:body (λ (child _all-in)
+                          (walk (internal-definition-context-add-scopes child #'body) child call)))]
                [_ (raise-syntax-error 'pre-racket
                                       "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
                                       site)])]
