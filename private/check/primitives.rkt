@@ -12,6 +12,7 @@
 (provide fixed-slot-primitives
          primitive-types
          builtin-sequence-types
+         builtin-type-descriptors
          resolve-inst-arg
          call-signature
          check-ordinary-call!
@@ -103,6 +104,38 @@
           'list->values
           (normalize-builtin-sequence-scheme
            '(All (A ...) (-> (List A ... A) (Values A ... A))))))
+
+;; Compiler-owned structured type descriptors for `append`, `append*`, `flatten`, and `apply`.
+;; Kept adjacent to `builtin-sequence-types` (and separate from fixed-arity `primitive-types`)
+;; so the checker instantiates them directly against existing static tuple and ordinary call rules.
+(define builtin-type-descriptors
+  (hasheq 'append
+          (builtin-type-descriptor
+           'append
+           '((P . group-pack))
+           (list (arg-splice (tuple-each 'P)))
+           (list-of-seq (pack-concat '(P))))
+          'append*
+          (builtin-type-descriptor
+           'append*
+           '((P . group-pack) (Q . group-pack))
+           (list (arg-splice (tuple-each 'P))
+                 (arg-value `(List ,(tuple-each 'Q))))
+           (list-of-seq (pack-concat '(P Q))))
+          'flatten
+          (builtin-type-descriptor
+           'flatten
+           '((A . pack))
+           (list (arg-value (tree-shape 'A)))
+           (list-of-seq (pack-ref 'A)))
+          'apply
+          (builtin-type-descriptor
+           'apply
+           '((f . static-callee) (A . pack) (B . pack))
+           (list (static-callee 'f)
+                 (arg-splice (pack-ref 'A))
+                 (arg-value `(List ,(pack-ref 'B))))
+           (call-channel 'f (pack-concat '(A B))))))
 
 (define (resolve-inst-arg ctx raw-arg kind callee inst-source)
   (match-define (raw-inst-arg type-stx tbindings nominals aliases) raw-arg)
