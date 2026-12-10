@@ -356,6 +356,27 @@
                             (format "duplicate definition in body: ~a" (syntax-e id))
                             (or (syntax-property id source-key) call id)))))
 
+  (define (expand-let-values-form form pat-stx rhs-stx ctx call site
+                                  #:check-raw [check-raw! void]
+                                  #:body k)
+    (define-values (fixed-raw rest-raw) (parse-let-values-formals pat-stx call))
+    (define all-raw (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))
+    (check-raw! all-raw)
+    (define rhs* (walk rhs-stx ctx call))
+    (define child (syntax-local-make-definition-context ctx))
+    (define all-in (map (λ (x) (internal-definition-context-add-scopes child x)) all-raw))
+    (define all* (bind-group! all-in child call))
+    (define pat* (rebuild-let-values-formals fixed-raw rest-raw all*))
+    (datum->syntax form
+                   (list #'let-values (list (list pat* rhs*)) (k child all-in))
+                   site))
+
+  (define (walk-body-after-bind child new-in rest seen pending call)
+    (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+    (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+    (define pending-in (scope-pending child pending))
+    (walk-body rest-in child call (append new-in seen-in) pending-in))
+
   ;; Sequential body expansion: supports internal `define`, `define-values`, and
   ;; `match-define` (let*-style: RHS evaluates in the prior scope, new names are
   ;; visible only to subsequent forms, duplicates in the same body are rejected),
@@ -423,24 +444,15 @@
               (raise-syntax-error 'pre-racket
                                   "body cannot end with a definition; a final expression is required"
                                   site))
-            (check-body-duplicates! (list id-stx) seen call)
             (define ann-rhs
               (datum->syntax first
                              (list (datum->syntax first 'ann site) rhs-stx ty-stx)
                              site))
-            (define rhs* (walk ann-rhs ctx call))
-            (define child (syntax-local-make-definition-context ctx))
-            (define id-in (internal-definition-context-add-scopes child id-stx))
-            (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
-            (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
-            (define pending-in (scope-pending child next-pending))
-            (define id* (car (bind-group! (list id-in) child call)))
-            (define seen* (cons id-in seen-in))
-            (datum->syntax first
-                           (list #'let-values
-                                 (list (list (list id*) rhs*))
-                                 (walk-body rest-in child call seen* pending-in))
-                           site))
+            (expand-let-values-form
+             first (datum->syntax first (list id-stx) site) ann-rhs ctx call site
+             #:check-raw (λ (ids) (check-body-duplicates! ids seen call))
+             #:body (λ (child all-in)
+                      (walk-body-after-bind child all-in rest seen next-pending call))))
           (syntax-parse first
             #:datum-literals (:)
             [(_ (fn:id . _) _ ...)
@@ -463,10 +475,15 @@
              (define pending-entry (find-pending #'id pending-annots))
              (expand-annotated-define #'id (cadr pending-entry) #'rhs (remove-pending #'id pending-annots))]
             [_
-             (define-values (binder-id lowered)
-               (lower-unannotated-internal-define first rest seen pending-annots site))
-             (check-body-duplicates! (list binder-id) seen call)
-             (walk lowered ctx call)])]
+             (define lowered (lower-unannotated-internal-define first rest site source-key))
+             (syntax-parse lowered
+               [(_ ([pat rhs]) rest-body ...+)
+                (expand-let-values-form
+                 lowered #'pat #'rhs ctx call site
+                 #:check-raw (λ (ids) (check-body-duplicates! ids seen call))
+                 #:body (λ (child all-in)
+                          (walk-body-after-bind child all-in (syntax->list #'(rest-body ...))
+                                                seen pending-annots call)))])])]
          [(local-def-head? 'define-values)
           (syntax-parse first
             #:datum-literals (:)
@@ -676,15 +693,6 @@
          [rule
           (walk (apply-pre-racket-rule rule #'head ctx form site)
                 ctx site)]
-         [(eq? (syntax-e #'head) body-seq-tag)
-          (syntax-parse form
-            [(_ (seen-id ...) ((ann-id ann-ty ann-site) ...) rest-form ...+)
-             (walk-body (syntax->list #'(rest-form ...))
-                        ctx
-                        call
-                        (syntax->list #'(seen-id ...))
-                        (for/list ([entry (in-list (syntax->list #'((ann-id ann-ty ann-site) ...)))])
-                          (syntax->list entry)))])]
          [else
           (check-not-host-racket-binding! #'head (or (syntax-property #'head source-key) site) ctx)
           (syntax-parse form
@@ -736,36 +744,10 @@
             [(let-values parts ...)
              (syntax-parse #'(parts ...)
                [(([pat rhs]) body)
-                (define rhs* (sub #'rhs))
-                (define child (syntax-local-make-definition-context ctx))
-                (define-values (fixed-raw rest-raw)
-                  (cond
-                    [(identifier? #'pat) (values '() #'pat)]
-                    [else
-                     (define-values (fps rp) (parse-improper-syntax-list #'pat))
-                     (when (and rp (null? fps))
-                       (raise-syntax-error 'pre-racket "expected (id ...), (id ...+ . rest), or id"
-                                           (or (syntax-property #'pat source-key) call #'pat)))
-                     (values fps rp)]))
-                (for ([id (in-list (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw))])
-                  (unless (identifier? id)
-                    (raise-syntax-error 'pre-racket "expected binding identifiers"
-                                        (or (syntax-property id source-key) call id))))
-                (define all-in
-                  (map (λ (x) (internal-definition-context-add-scopes child x))
-                       (if rest-raw (append fixed-raw (list rest-raw)) fixed-raw)))
-                (define body-stx (internal-definition-context-add-scopes child #'body))
-                (define all* (bind-group! all-in child call))
-                (define pat*
-                  (cond
-                    [(and (null? fixed-raw) rest-raw) (car all*)]
-                    [rest-raw
-                     (let loop ([xs all*])
-                       (if (null? (cddr xs))
-                           (cons (car xs) (cadr xs))
-                           (cons (car xs) (loop (cdr xs)))))]
-                    [else all*]))
-                (rebuild (list #'let-values (list (list pat* rhs*)) (walk body-stx child call)))]
+                (expand-let-values-form
+                 form #'pat #'rhs ctx call site
+                 #:body (λ (child _all-in)
+                          (walk (internal-definition-context-add-scopes child #'body) child call)))]
                [_ (raise-syntax-error 'pre-racket
                                       "let-values requires exactly one binding and one body expression; use let*-values or begin for sequences"
                                       site)])]

@@ -706,7 +706,7 @@
                        [current-load-relative-directory repo-root])
           (eval stx))
         #f))
-    ;; 1. Malformed binder points directly at `123`
+    ;; 1a. Handwritten malformed binder keeps primary blame on exact token `123`
     (define e-bad-binder
       (capture-syntax-exn
        (string-append
@@ -717,11 +717,107 @@
         "  1)\n")))
     (check-true (exn:fail:syntax? e-bad-binder))
     (check-regexp-match #rx"define:.*binding identifier" (exn-message e-bad-binder))
-    (define bad-binder-stx (car (exn:fail:syntax-exprs e-bad-binder)))
+    (define bad-binder-exprs (exn:fail:syntax-exprs e-bad-binder))
+    (check-equal? (length bad-binder-exprs) 1)
+    (define bad-binder-stx (car bad-binder-exprs))
+    (check-equal? (syntax->datum bad-binder-stx) 123)
     (check-equal? (syntax-source bad-binder-stx) 'slice-c-diag.rkt)
     (check-equal? (syntax-line bad-binder-stx) 4)
     (check-equal? (syntax-column bad-binder-stx) 10)
     (check-equal? (syntax-span bad-binder-stx) 3)
+
+    ;; 1b. Macro-forwarded malformed binder keeps primary blame on exact argument token `123`
+    (define e-forwarded-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax-rule (bad-bind b v)\n"
+        "  (define b v))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-bind 123 456)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-forwarded-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-forwarded-binder))
+    (define forwarded-exprs (exn:fail:syntax-exprs e-forwarded-binder))
+    (check-equal? (length forwarded-exprs) 1)
+    (define forwarded-stx (car forwarded-exprs))
+    (check-equal? (syntax->datum forwarded-stx) 123)
+    (check-equal? (syntax-source forwarded-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line forwarded-stx) 6)
+    (check-equal? (syntax-column forwarded-stx) 12)
+    (check-equal? (syntax-span forwarded-stx) 3)
+
+    ;; 1c. Macro-template-synthesized malformed binder blames call site `(bad-def)` as primary
+    ;;     (with template token `123` as secondary span)
+    (define e-template-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax-rule (bad-def)\n"
+        "  (define 123 456))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-def)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-template-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-template-binder))
+    (define template-exprs (exn:fail:syntax-exprs e-template-binder))
+    (check-equal? (length template-exprs) 2)
+    (define template-primary (car template-exprs))
+    (define template-secondary (cadr template-exprs))
+    (check-equal? (syntax->datum template-primary) '(bad-def))
+    (check-equal? (syntax-source template-primary) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line template-primary) 6)
+    (check-equal? (syntax-column template-primary) 2)
+    (check-equal? (syntax-span template-primary) 9)
+    (check-equal? (syntax->datum template-secondary) 123)
+    (check-equal? (syntax-line template-secondary) 3)
+    (check-equal? (syntax-column template-secondary) 10)
+    (check-equal? (syntax-span template-secondary) 3)
+
+    ;; 1d. Procedural syntax-parse macro-template-synthesized malformed binder also blames call site
+    (define e-proc-template-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax (bad-proc-def stx)\n"
+        "  (syntax-parse stx\n"
+        "    [(_) #'(define 123 456)]))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-proc-def)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-proc-template-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-proc-template-binder))
+    (define proc-template-exprs (exn:fail:syntax-exprs e-proc-template-binder))
+    (check-equal? (length proc-template-exprs) 2)
+    (check-equal? (syntax->datum (car proc-template-exprs)) '(bad-proc-def))
+    (check-equal? (syntax-line (car proc-template-exprs)) 7)
+    (check-equal? (syntax-column (car proc-template-exprs)) 2)
+    (check-equal? (syntax-span (car proc-template-exprs)) 14)
+    (check-equal? (syntax->datum (cadr proc-template-exprs)) 123)
+    (check-equal? (syntax-line (cadr proc-template-exprs)) 4)
+
+    ;; 1e. Macro-template-synthesized missing RHS blames call site without duplicate span
+    (define e-template-missing-rhs
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax-rule (bad-def2)\n"
+        "  (define x))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (bad-def2)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-template-missing-rhs))
+    (check-regexp-match #rx"define:" (exn-message e-template-missing-rhs))
+    (define tmpl-missing-exprs (exn:fail:syntax-exprs e-template-missing-rhs))
+    (check-equal? (length tmpl-missing-exprs) 1)
+    (check-equal? (syntax->datum (car tmpl-missing-exprs)) '(bad-def2))
+    (check-equal? (syntax-line (car tmpl-missing-exprs)) 6)
+    (check-equal? (syntax-column (car tmpl-missing-exprs)) 2)
+    (check-equal? (syntax-span (car tmpl-missing-exprs)) 10)
 
     ;; 2. Missing RHS points at `(define x)`
     (define e-missing-rhs
