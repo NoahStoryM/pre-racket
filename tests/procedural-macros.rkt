@@ -730,4 +730,150 @@ SOURCE
     (check-equal? (eval-source pos-src 'run-proc) (eval-ok '(28)))
     (check-equal? (eval-source pos-src 'run-decl) (eval-ok '(7)))
     (check-equal? (eval-source pos-src 'run-legal-binders) (eval-ok '(100))))
+
+  (test-case "host phase-0 lexical bindings are rejected while PreRacket local/hygienic bindings work"
+    ;; 1. Sol repro: host lexical phase-0 callee `step` cannot silently rebind to PreRacket `step`
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding step cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (forward stx)
+  (syntax-parse stx
+    [(_ h:id n)
+     (unless (eq? (identifier-binding #'h 0) 'lexical)
+       (error 'test "expected the host lexical binding after expansion"))
+     #'(h n)]))
+(define-syntax (emit stx)
+  (let ([step (lambda (n) (+ n 10))])
+    (define h (syntax-shift-phase-level (quote-syntax step #:local) -1))
+    (syntax-parse stx [(_ n) #`(forward #,h n)])))
+(: step (-> i32 i32))
+(define (step x) (i32+ x 100))
+(: run (-> i32))
+(define (run) (emit 4))
+SOURCE
+        )))
+
+    ;; 2. Host lexical phase-0 `in-range` in for/fold sequence clause
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding in-range cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-lex-range stx)
+  (let ([in-range (lambda (n) n)])
+    (define h (syntax-shift-phase-level (quote-syntax in-range #:local) -1))
+    (unless (eq? (identifier-binding h 0) 'lexical)
+      (error 'test "expected host lexical binding for in-range"))
+    (syntax-parse stx
+      [(_ n) #`(for/fold ([s 0]) ([i (#,h n)]) (i32+ s i))])))
+(: run (-> i32))
+(define (run) (emit-lex-range 4))
+SOURCE
+        )))
+
+    ;; 3. Host lexical phase-0 `list` in match pattern head
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding list cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-lex-list-pat stx)
+  (let ([list (lambda (a b) a)])
+    (define h (syntax-shift-phase-level (quote-syntax list #:local) -1))
+    (unless (eq? (identifier-binding h 0) 'lexical)
+      (error 'test "expected host lexical binding for list"))
+    (syntax-parse stx
+      [(_ e) #`(match e [(#,h a b) (i32+ a b)])])))
+(: run (-> i32))
+(define (run) (emit-lex-list-pat (list 10 20)))
+SOURCE
+        )))
+
+    ;; 4. Host lexical phase-0 value reference in argument position
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding x cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-lex-val stx)
+  (let ([x 99])
+    (define h (syntax-shift-phase-level (quote-syntax x #:local) -1))
+    (unless (eq? (identifier-binding h 0) 'lexical)
+      (error 'test "expected host lexical binding for x"))
+    (syntax-parse stx
+      [(_) #`(i32+ 1 #,h)])))
+(: run (-> i32))
+(define (run) (emit-lex-val))
+SOURCE
+        )))
+
+    ;; Positive controls in real #lang pre-racket/base and #lang pre-racket:
+    ;; - PreRacket local bindings (including shadowing top-level `step`, `else`, `in-range`, `list`)
+    ;; - Hygienic macro-introduced local bindings and forwarded PreRacket local/loop references
+    ;; - Phase-1 lexical helper named `step` alongside PreRacket top-level `step`
+    (define lex-pos-src
+      #<<SOURCE
+#lang pre-racket/base
+(: step (-> i32 i32))
+(define (step x) (i32+ x 100))
+
+(define-syntax (forward-ref stx)
+  (syntax-parse stx
+    [(_ v:id) #'(i32+ v 1)]))
+
+(define-syntax (with-local-step stx)
+  (let ([step (lambda (n) (+ n 10))])
+    (define phase1-delta (step 5))
+    (syntax-parse stx
+      [(_ x)
+       #`(let ([step (i32+ x #,phase1-delta)])
+           (i32+ (forward-ref step)
+                 (named-let loop () ([k : i32 2] [acc : i32 0]) : i32
+                   (if (i32= k 0)
+                       acc
+                       (loop (i32- k 1) (i32+ acc k))))))])))
+
+(: run (-> i32))
+(define (run)
+  ;; step(4) = 104
+  ;; with-local-step(4): step = 4 + 15 = 19, forward-ref(step) = 20, loop(2) = 2 + 1 = 3 -> 23
+  ;; shadowed else: (let ([else #f]) (cond [else 999] [#t 5])) -> 5
+  (i32+ (step 4)
+        (i32+ (with-local-step 4)
+              (let ([else #f])
+                (if else 999 5)))))
+SOURCE
+      )
+    (define wat (eval-lang-file lex-pos-src))
+    (check-false (regexp-match? #rx"\\(import " wat))
+    (define out (run-wat-with-wabt wat))
+    (when out
+      (check-regexp-match #rx"run\\(\\) => i32:132" out))
+    (check-equal? (eval-source lex-pos-src 'run) (eval-ok '(132)))
+
+    (define main-pos-src (string-replace lex-pos-src "#lang pre-racket/base" "#lang pre-racket"))
+    (define wat-main (eval-lang-file main-pos-src))
+    (check-false (regexp-match? #rx"\\(import " wat-main))
+    (define out-main (run-wat-with-wabt wat-main))
+    (when out-main
+      (check-regexp-match #rx"run\\(\\) => i32:132" out-main))
+    (check-equal? (eval-source main-pos-src 'run) (eval-ok '(132))))
 )

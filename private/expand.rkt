@@ -23,14 +23,23 @@
                         src))
   (pre-racket-rule proc))
 
-(define (host-racket-binding? id)
-  (define b (identifier-binding id 0))
-  (and (list? b)
-       (let ([v (syntax-local-value id (λ () #f))])
-         (not (or (pre-racket-rule? v) (pre-racket-literal? v))))))
+(define (pre-racket-binding-value? v)
+  (or (symbol? v)
+      (and (pair? v) (memq (car v) '(nat prov loop)))
+      (pre-racket-rule? v)
+      (pre-racket-literal? v)))
 
-(define (check-not-host-racket-binding! id site)
-  (when (and (identifier? id) (host-racket-binding? id))
+(define (host-racket-binding? id [ctx #f])
+  (define b (identifier-binding id 0))
+  (cond
+    [(list? b)
+     (not (pre-racket-binding-value? (syntax-local-value id (λ () #f) ctx)))]
+    [(eq? b 'lexical)
+     (not (and ctx (pre-racket-binding-value? (syntax-local-value id (λ () #f) ctx))))]
+    [else #f]))
+
+(define (check-not-host-racket-binding! id site [ctx #f])
+  (when (and (identifier? id) (host-racket-binding? id ctx))
     (raise-syntax-error 'pre-racket
                         (format "host Racket runtime binding ~a cannot be used in PreRacket code"
                                 (syntax-e id))
@@ -193,7 +202,7 @@
       (datum->syntax id name (or (syntax-property id source-key) call id))))
   (define (reference id ctx [call #f])
     (define site (or (syntax-property id source-key) call id))
-    (check-not-host-racket-binding! id site)
+    (check-not-host-racket-binding! id site ctx)
     (define name (binding id ctx))
     (when (and (pair? name) (eq? (car name) 'loop))
       (raise-syntax-error 'pre-racket
@@ -207,7 +216,7 @@
     (syntax-parse form
       [(kw:id callee k type)
        #:when (eq? (syntax-e #'kw) 'inst-at)
-       (check-not-host-racket-binding! #'kw (or (syntax-property #'kw source-key) call #'kw))
+       (check-not-host-racket-binding! #'kw (or (syntax-property #'kw source-key) call #'kw) ctx)
        (define idx (syntax-e #'k))
        (unless (exact-nonnegative-integer? idx)
          (raise-syntax-error 'pre-racket "inst-at requires a non-negative integer literal index"
@@ -215,7 +224,7 @@
        (define callee*
          (cond
            [(identifier? #'callee)
-            (check-not-host-racket-binding! #'callee (or (syntax-property #'callee source-key) call #'callee))
+            (check-not-host-racket-binding! #'callee (or (syntax-property #'callee source-key) call #'callee) ctx)
             (when (match (binding #'callee ctx) [(cons 'loop _) #t] [_ #f])
               (raise-syntax-error 'pre-racket
                                   (format "named-let loop ~a cannot be explicitly instantiated with inst-at; call it directly in tail position"
@@ -247,7 +256,7 @@
          => (λ (parts)
               (match parts
                 [(cons head args)
-                 (check-not-host-racket-binding! head (or (syntax-property head source-key) call head))
+                 (check-not-host-racket-binding! head (or (syntax-property head source-key) call head) pred-ctx)
                  (datum->syntax p-stx
                                 (cons head (map (λ (sub) (rewrite-pred sub pred-ctx)) args))
                                 psite)]
@@ -377,7 +386,7 @@
            [_ #f]))
        (define (local-def-head? sym)
          (syntax-parse first
-           [(h:id . _) (and (not (host-racket-binding? #'h)) (eq? (syntax-e #'h) sym))]
+           [(h:id . _) (and (not (host-racket-binding? #'h ctx)) (eq? (syntax-e #'h) sym))]
            [_ #f]))
        (cond
          [head-macro
@@ -563,7 +572,7 @@
       (define pat-site (or (syntax-property pat source-key) call pat))
       (match (syntax->list pat)
         [(list (? identifier? head) k-stx) #:when (eq? (syntax-e head) 'tag)
-         (check-not-host-racket-binding! head (or (syntax-property head source-key) call head))
+         (check-not-host-racket-binding! head (or (syntax-property head source-key) call head) ctx)
          (define k (syntax-e k-stx))
          (unless (exact-nonnegative-integer? k)
            (raise-syntax-error 'pre-racket "tag pattern requires a non-negative integer literal"
@@ -574,7 +583,7 @@
                               (datum->syntax pat (list (datum->syntax head 'list pat-site)) pat-site))
                         pat-site)]
         [(list (? identifier? head) _ ...) #:when (eq? (syntax-e head) 'tag)
-         (check-not-host-racket-binding! head (or (syntax-property head source-key) call head))
+         (check-not-host-racket-binding! head (or (syntax-property head source-key) call head) ctx)
          (raise-syntax-error 'pre-racket "expected (tag k)" pat-site)]
         [_ pat]))
     (define (collect-leaves! raw-pat)
@@ -583,7 +592,7 @@
       (define d (syntax-e pat))
       (cond
         [(and (identifier? pat) (eq? (syntax-e pat) '_))
-         (check-not-host-racket-binding! pat pat-site)
+         (check-not-host-racket-binding! pat pat-site ctx)
          (void)]
         [(identifier? pat)
          (define leaf (internal-definition-context-add-scopes arm-ctx pat))
@@ -594,7 +603,7 @@
          (unless (identifier? head)
            (raise-syntax-error 'pre-racket "expected a pattern identifier, literal, _, (variant k pat), (tag k), (list pat ...), or (ctor pat ...)"
                                pat-site))
-         (check-not-host-racket-binding! head (or (syntax-property head source-key) call head))
+         (check-not-host-racket-binding! head (or (syntax-property head source-key) call head) ctx)
          (define hsym (syntax-e head))
          (cond
            [(eq? hsym 'variant)
@@ -681,12 +690,12 @@
           (walk (apply-pre-racket-rule rule #'head ctx form site)
                 ctx site)]
          [else
-          (check-not-host-racket-binding! #'head (or (syntax-property #'head source-key) site))
+          (check-not-host-racket-binding! #'head (or (syntax-property #'head source-key) site) ctx)
           (syntax-parse form
             #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set! set!-values
                               for/fold for/foldr for/vector in-range in-vector
                               put! take! swap! box-set! debox! drop-empty-vector! vector-push! vector-pop! vector-swap! vector-set!
-                               begin let let* let*-values absurd and or : define define-values match-define define-syntax define-syntax-rule syntax-rules)
+                              begin let let* let*-values absurd and or : define define-values match-define define-syntax define-syntax-rule syntax-rules)
             [(kw:id . _)
              #:when (and (eq? tier 'kernel)
                          (or (memq (syntax-e #'kw)
@@ -811,7 +820,7 @@
              (define fn*
                (cond
                  [(identifier? #'fn)
-                  (check-not-host-racket-binding! #'fn (or (syntax-property #'fn source-key) call #'fn))
+                  (check-not-host-racket-binding! #'fn (or (syntax-property #'fn source-key) call #'fn) ctx)
                   (when (match (binding #'fn ctx) [(cons 'loop _) #t] [_ #f])
                     (raise-syntax-error 'pre-racket
                                         (format "named-let loop ~a cannot be called via apply; call it directly in tail position"
@@ -998,7 +1007,7 @@
                (raise-syntax-error 'pre-racket "set! target must be a local variable identifier"
                                    (or (syntax-property #'target source-key) call #'target)))
              (define tsite (or (syntax-property #'target source-key) call #'target))
-             (check-not-host-racket-binding! #'target tsite)
+             (check-not-host-racket-binding! #'target tsite ctx)
              (when (or (reserved-name? (syntax-e #'target)) (eq? (syntax-e #'target) '_))
                (raise-syntax-error 'pre-racket
                                    (format "set! target must be a local variable identifier, got ~a" (syntax-e #'target))
@@ -1026,7 +1035,7 @@
                  (define tsite (or (syntax-property target source-key) call target))
                  (unless (identifier? target)
                    (raise-syntax-error 'pre-racket "set!-values target must be a local variable identifier" tsite))
-                 (check-not-host-racket-binding! target tsite)
+                 (check-not-host-racket-binding! target tsite ctx)
                  (when (or (reserved-name? (syntax-e target)) (eq? (syntax-e target) '_))
                    (raise-syntax-error 'pre-racket
                                        (format "set!-values target must be a local variable identifier, got ~a"
@@ -1085,7 +1094,7 @@
                (define ssite (or (syntax-property seq-stx source-key) call seq-stx))
                (syntax-parse seq-stx
                  [(h:id . _)
-                  (check-not-host-racket-binding! #'h (or (syntax-property #'h source-key) ssite))]
+                  (check-not-host-racket-binding! #'h (or (syntax-property #'h source-key) ssite) ctx)]
                  [_ (void)])
                (syntax-parse seq-stx
                  #:datum-literals (in-range in-vector)
@@ -1206,7 +1215,7 @@
                (raise-syntax-error 'pre-racket
                                    (format "~a: first argument must be a local variable identifier" op-sym)
                                    tsite))
-             (check-not-host-racket-binding! target tsite)
+             (check-not-host-racket-binding! target tsite ctx)
              (when (or (reserved-name? (syntax-e target)) (eq? (syntax-e target) '_))
                (raise-syntax-error 'pre-racket
                                    (format "~a: first argument must be a local variable identifier, got ~a"
