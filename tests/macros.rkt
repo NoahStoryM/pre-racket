@@ -235,13 +235,16 @@ SOURCE
           `((define-syntax ,name (syntax-rules () [(_) 0]))
             (: f (→ i32))
             (define (f) 0))))))
-    (check-exn
-     (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"expected [(]define-syntax" (exn-message e))))
-     (λ ()
-       (compile-datums
-        '((define-syntax bad (λ (stx) stx))
-          (: f (→ i32))
-          (define (f) 0))))))
+    (for ([bad-form (in-list '((define-syntax bad)
+                               (define-syntax (bad) 0)
+                               (define-syntax 123 (λ (stx) stx))))])
+      (check-exn
+       (λ (e) (and (exn:fail:syntax? e) (regexp-match? #rx"expected [(]define-syntax" (exn-message e))))
+       (λ ()
+         (compile-datums
+          `(,bad-form
+            (: f (→ i32))
+            (define (f) 0)))))))
   (test-case "Prelude absurd and hygienic macros wrapping match/values-at work"
     (define wat
       (compile-pre-racket-source
