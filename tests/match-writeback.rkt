@@ -4,6 +4,7 @@
          racket/list
          racket/match
          racket/port
+         racket/runtime-path
          racket/string
          racket/system
          rackunit
@@ -385,3 +386,404 @@
           (check-equal? (hash-ref path-c (car entry) 'missing)
                         (cdr entry)
                         (format "opt?=~a Path A ↔ Path C mismatch for ~a" opt? (car entry))))))))
+
+(define-runtime-path mw-repo-root "..")
+
+(define (eval-lang-source src)
+  (define in (open-input-string src))
+  (port-count-lines! in)
+  (define stx
+    (parameterize ([read-accept-reader #t])
+      (read-syntax 'match-shared-test in)))
+  (define ns (make-base-namespace))
+  (parameterize ([current-namespace ns]
+                 [current-load-relative-directory mw-repo-root])
+    (eval stx)))
+
+(define (compile-lang-source-wat src #:opt? [opt? #t])
+  ;; Exercise the real #lang module entry point first.
+  (eval-lang-source src)
+  (define in (open-input-string src))
+  (port-count-lines! in)
+  (define first-line (string-trim (read-line in)))
+  (define tier
+    (cond
+      [(equal? first-line "#lang pre-racket/base") 'base]
+      [(equal? first-line "#lang pre-racket") 'main]
+      [(equal? first-line "#lang pre-racket/kernel") 'kernel]
+      [else (error 'compile-lang-source-wat "unexpected header: ~a" first-line)]))
+  (define forms (port->list (λ (p) (read-syntax 'match-shared-test p)) in))
+  (compile-pre-racket forms #:tier tier #:opt? opt?))
+
+(define (check-lang-syntax-error! label src msg-rx expected-datum expected-line)
+  (test-case label
+    (define caught #f)
+    (with-handlers ([exn:fail:syntax? (λ (e) (set! caught e))])
+      (eval-lang-source src))
+    (check-true (exn:fail:syntax? caught) (format "expected syntax error for ~a" label))
+    (check-regexp-match msg-rx (exn-message caught))
+    (define exprs (exn:fail:syntax-exprs caught))
+    (check-true (pair? exprs) "expected non-empty exn:fail:syntax-exprs")
+    (define primary (car exprs))
+    (check-equal? (syntax->datum primary) expected-datum)
+    (check-equal? (syntax-line primary) expected-line)))
+
+(define (check-wat-wabt! wat wat2wasm wasm-validate wasm-interp expected-alist)
+  ;; Positive control for PCRE zero-import regex before asserting zero imports on WAT.
+  (check-regexp-match #px"\\(import\\b" "(module (import \"env\" \"f\" (func)))")
+  (check-false (regexp-match? #px"\\(import\\b" wat) "generated WAT must have zero runtime imports")
+  (when (and wat2wasm wasm-validate wasm-interp)
+    (define dir (make-temporary-file "pre-racket-ms-~a" 'directory))
+    (define wat-path (build-path dir "prog.wat"))
+    (define wasm-path (build-path dir "prog.wasm"))
+    (dynamic-wind
+      void
+      (λ ()
+        (display-to-file wat wat-path #:exists 'truncate)
+        (define (run exe . args)
+          (define out (open-output-string))
+          (define ok?
+            (parameterize ([current-output-port out]
+                           [current-error-port out]
+                           [current-input-port (open-input-string "")])
+              (apply system* exe args)))
+          (unless ok? (fail-check (format "~a failed: ~a" exe (get-output-string out))))
+          (get-output-string out))
+        (run wat2wasm (path->string wat-path) "-o" (path->string wasm-path))
+        (run wasm-validate (path->string wasm-path))
+        (define out (run wasm-interp "--run-all-exports" (path->string wasm-path)))
+        (define results
+          (for/hash ([line (in-list (string-split out "\n"))]
+                     #:when (regexp-match? #rx"^[^()]+\\(\\) =>" line))
+            (match-define (list _ name rhs) (regexp-match #rx"^([^()]+)\\(\\) =>(.*)$" line))
+            (define rhs* (string-trim rhs))
+            (define vals
+              (if (string=? rhs* "")
+                  '()
+                  (for/list ([p (in-list (string-split rhs* ","))])
+                    (define m (regexp-match #rx"i32:(-?[0-9]+)" (string-trim p)))
+                    (define n (string->number (cadr m)))
+                    (if (>= n #x80000000) (- n #x100000000) n))))
+            (values name (eval-ok vals))))
+        (for ([entry (in-list expected-alist)])
+          (check-equal? (hash-ref results (car entry) 'missing)
+                        (cdr entry)
+                        (format "WABT mismatch for ~a" (car entry)))))
+      (λ () (delete-directory/files dir)))))
+
+(module+ test
+  (define-values (wat2wasm* wasm-validate* wasm-interp*)
+    (require-or-find-wabt "shared match/match+ arm expansion checks"))
+
+  ;; 1. Malformed and empty arms via real #lang pre-racket/base reader (exact spans) and compile API
+  (check-lang-syntax-error!
+   "real reader: (match) missing scrutinee preserves match diagnostic and span"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match))\n"
+   #rx"expected \\(match expr \\[pattern body \\.\\.\\.\\+\\] \\.\\.\\.\\)"
+   '(match)
+   4)
+
+  (check-lang-syntax-error!
+   "real reader: (match+) missing scrutinee preserves match+ diagnostic and span"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match+))\n"
+   #rx"expected \\(match\\+ expr \\[pattern body \\.\\.\\.\\+\\] \\.\\.\\.\\)"
+   '(match+)
+   4)
+
+  (check-lang-syntax-error!
+   "real reader: empty match arm preserves match diagnostic and arm span"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match x\n    [a]))\n"
+   #rx"match branch requires at least one body expression"
+   '(a)
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: empty match+ arm preserves match+ diagnostic and arm span"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match+ x\n    [a]))\n"
+   #rx"match\\+ branch requires at least one body expression"
+   '(a)
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: malformed non-list match arm blames the arm"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match x\n    123))\n"
+   #rx"expected \\[pattern body \\.\\.\\.\\+\\]"
+   123
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: malformed non-list match+ arm blames the arm"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match+ x\n    123))\n"
+   #rx"expected \\[pattern body \\.\\.\\.\\+\\]"
+   123
+   5)
+
+  ;; 2. Mixed-invalid precedence (scrutinee-before-arm, first-failing-arm, kernel restrictions)
+  (check-lang-syntax-error!
+   "real reader: match scrutinee error beats malformed arm"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match missing-scrut\n    123))\n"
+   #rx"unbound variable"
+   'missing-scrut
+   4)
+
+  (check-lang-syntax-error!
+   "real reader: match+ scrutinee error beats empty arm"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match+ missing-scrut\n    [a]))\n"
+   #rx"unbound variable"
+   'missing-scrut
+   4)
+
+  (check-lang-syntax-error!
+   "real reader: match reports first failing arm before later malformed arm"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match x\n    [a]\n    123))\n"
+   #rx"match branch requires at least one body expression"
+   '(a)
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: match+ reports first failing arm before later empty arm"
+   "#lang pre-racket/base\n(: f (→ i32 i32))\n(define (f x)\n  (match+ x\n    123\n    [a]))\n"
+   #rx"expected \\[pattern body \\.\\.\\.\\+\\]"
+   123
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: pre-racket/kernel rejects match+"
+   "#lang pre-racket/kernel\n(: f (→ (⊕ i32 i32) i32))\n(define (f x)\n  (match+ x\n    [(variant 0 a) a]\n    [(variant 1 b) b]))\n"
+   #rx"match\\+ is not available in pre-racket/kernel"
+   '(match+ x ((variant 0 a) a) ((variant 1 b) b))
+   4)
+
+  (check-lang-syntax-error!
+   "real reader: pre-racket/kernel match rejects non-variant pattern with pattern span"
+   "#lang pre-racket/kernel\n(: f (→ (⊕ i32 i32) i32))\n(define (f x)\n  (match x\n    [a a]))\n"
+   #rx"in pre-racket/kernel, match clauses must be \\[\\(variant k id\\) body \\.\\.\\.\\]"
+   'a
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: pre-racket/kernel match rejects wildcard variant binder"
+   "#lang pre-racket/kernel\n(: f (→ (⊕ i32 i32) i32))\n(define (f x)\n  (match x\n    [(variant 0 _) 1]\n    [(variant 1 b) b]))\n"
+   #rx"in pre-racket/kernel, match clauses must be \\[\\(variant k id\\) body \\.\\.\\.\\]"
+   '(variant 0 _)
+   5)
+
+  (check-lang-syntax-error!
+   "real reader: pre-racket/kernel match scrutinee error still precedes kernel pattern check"
+   "#lang pre-racket/kernel\n(: f (→ (⊕ i32 i32) i32))\n(define (f x)\n  (match missing-scrut\n    [a a]))\n"
+   #rx"unbound variable"
+   'missing-scrut
+   4)
+
+  (test-case "programmatic compile API: match/match+ malformed arms, precedence, and kernel checks"
+    (define (reject-api rx forms #:tier [tier 'main])
+      (check-exn
+       (λ (e) (and (exn:fail:syntax? e) (regexp-match? rx (exn-message e))))
+       (λ () (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms) #:tier tier))))
+    (reject-api #rx"match branch requires at least one body expression"
+                '((: f (→ i32 i32)) (define (f x) (match x [a]))))
+    (reject-api #rx"match\\+ branch requires at least one body expression"
+                '((: f (→ i32 i32)) (define (f x) (match+ x [a]))))
+    (reject-api #rx"unbound variable"
+                '((: f (→ i32 i32)) (define (f x) (match nope [a]))))
+    (reject-api #rx"unbound variable"
+                '((: f (→ i32 i32)) (define (f x) (match+ nope 99))))
+    (reject-api #rx"match\\+ is not available in pre-racket/kernel"
+                '((: f (→ (⊕ i32 i32) i32))
+                  (define (f x) (match+ x [(variant 0 a) a] [(variant 1 b) b])))
+                #:tier 'kernel)
+    (reject-api #rx"in pre-racket/kernel, match clauses must be"
+                '((: f (→ (⊕ i32 i32) i32))
+                  (define (f x) (match x [(variant 0 _) 0] [(variant 1 b) b])))
+                #:tier 'kernel)
+
+    ;; Valid kernel match compiles and validates on both opt?=#f and opt?=#t
+    (define kernel-forms
+      '((: k-pick (→ (⊕ i32 i32) i32))
+        (define (k-pick x)
+          (match x
+            [(variant 0 a) (i32+ a 10)]
+            [(variant 1 b) (i32+ b 20)]))
+        (: main-k (→ i32))
+        (define (main-k)
+          (i32+ (k-pick (variant 0 5)) (k-pick (variant 1 7))))))
+    (define checked-k (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) kernel-forms) #:tier 'kernel))
+    (check-equal? (cdr (assoc "main-k" (eval-pre-racket-exports checked-k))) (eval-ok '(42)))
+    (for ([opt? (in-list '(#f #t))])
+      (check-wat-wabt! (compile-pre-racket (map (λ (f) (datum->syntax #f f)) kernel-forms) #:tier 'kernel #:opt? opt?)
+                       wat2wasm* wasm-validate* wasm-interp*
+                       (list (cons "main-k" (eval-ok '(42)))))))
+
+  ;; 3. Macro-introduced patterns & hygiene in both match and match+ via real #lang pre-racket/base
+  (test-case "real reader: procedural syntax-parse macro-introduced patterns & hygiene in match and match+"
+    (define src
+      (string-join
+       '("#lang pre-racket/base"
+         "(require (for-syntax racket/base syntax/parse))"
+         "(struct box-a ([x : i32] [y : i32]) #:type-name BoxA)"
+         "(struct box-b ([x : i32] [y : i32]) #:type-name BoxB)"
+         "(define-type PairSum (⊕ BoxA BoxB))"
+         "(define-syntax (match-bump stx)"
+         "  (syntax-parse stx"
+         "    [(_ scrut:expr extra:expr)"
+         "     #'(match scrut"
+         "         [(variant 0 (box-a tmp y)) (i32+ (i32+ tmp y) extra)]"
+         "         [(variant 1 (box-b tmp y)) (i32+ (i32- tmp y) extra)])]))"
+         "(define-syntax (match+-bump stx)"
+         "  (syntax-parse stx"
+         "    [(_ eb:expr scrut:expr extra:expr)"
+         "     #'(match+ scrut"
+         "         [(box-a tmp y) (put eb (variant 0 (box-a tmp (i32+ y extra))))]"
+         "         [(box-b tmp y) (put eb (variant 1 (box-b (i32+ tmp extra) y)))])]))"
+         "(: test-match-hygiene (→ i32))"
+         "(define (test-match-hygiene)"
+         "  (let ([tmp 100])"
+         "    (i32+ (match-bump (ann (variant 0 (box-a 3 4)) PairSum) tmp)"
+         "          (match-bump (ann (variant 1 (box-b 9 2)) PairSum) tmp))))"
+         "(: test-match+-hygiene (→ i32))"
+         "(define (test-match+-hygiene)"
+         "  (let* ([tmp 50]"
+         "         [b0 (put (ann (ebox) (Empty-Boxof PairSum)) (variant 0 (box-a 10 20)))])"
+         "    (let-values ([(eb v) (take b0)])"
+         "      (let ([b1 (match+-bump eb v tmp)])"
+         "        (let-values ([(eb2 v2) (take b1)])"
+         "          (begin"
+         "            (debox eb2)"
+         "            (match v2"
+         "              [(variant 0 (box-a x y)) (i32+ x y)]"
+         "              [(variant 1 (box-b x y)) (i32+ x y)])))))))")
+       "\n"))
+    (for ([opt? (in-list '(#f #t))])
+      (define wat (compile-lang-source-wat src #:opt? opt?))
+      (check-wat-wabt! wat wat2wasm* wasm-validate* wasm-interp*
+                       (list (cons "test-match-hygiene" (eval-ok '(214)))
+                             (cons "test-match+-hygiene" (eval-ok '(80)))))))
+
+  (check-lang-syntax-error!
+   "real reader: macro-generated empty match+ arm blames macro call site"
+   (string-join
+    '("#lang pre-racket/base"
+      "(require (for-syntax racket/base syntax/parse))"
+      "(define-syntax (bad-match+ stx)"
+      "  (syntax-parse stx"
+      "    [(_ e) #'(match+ e [a])]))"
+      "(: f (→ i32 i32))"
+      "(define (f x)"
+      "  (bad-match+ x))")
+    "\n")
+   #rx"match\\+ branch requires at least one body expression"
+   '(bad-match+ x)
+   8)
+
+  ;; 4. Owned/linear matching + existing match vs. match+ writeback distinction
+  (test-case "owned/linear matching preserves match vs. match+ writeback distinction across opt-off/on"
+    (define forms
+      '((struct box-a ([x : i32] [y : i32]) #:type-name BoxA)
+        (struct box-b ([x : i32] [y : i32]) #:type-name BoxB)
+        (define-type SameWidth (Box (⊕ BoxA BoxB)))
+
+        (: read-sw (→ SameWidth (Values i32 i32 i32)))
+        (define (read-sw s)
+          (let-values ([(eb v) (take s)])
+            (begin
+              (debox eb)
+              (match v
+                [(variant 0 (box-a x y)) (values 0 x y)]
+                [(variant 1 (box-b x y)) (values 1 x y)]))))
+
+        (: update-via-match (→ SameWidth SameWidth))
+        (define (update-via-match s)
+          (let-values ([(eb v) (take s)])
+            (match v
+              [(variant 0 (box-a x y)) (put eb (variant 0 (box-a x (i32+ y 1))))]
+              [(variant 1 (box-b x y)) (put eb (variant 1 (box-b x y)))])))
+
+        (: update-via-match+ (→ SameWidth SameWidth))
+        (define (update-via-match+ s)
+          (let-values ([(eb v) (take s)])
+            (match+ v
+              [(box-a x y) (put eb (variant 0 (box-a x (i32+ y 1))))]
+              [(box-b x y) (put eb (variant 1 (box-b x y)))])))
+
+        (: run-match (→ (Values i32 i32 i32)))
+        (define (run-match)
+          (read-sw (update-via-match (put (ann (ebox) (Empty-Boxof (⊕ BoxA BoxB))) (variant 0 (box-a 10 20))))))
+
+        (: run-match+ (→ (Values i32 i32 i32)))
+        (define (run-match+)
+          (read-sw (update-via-match+ (put (ann (ebox) (Empty-Boxof (⊕ BoxA BoxB))) (variant 0 (box-a 10 20))))))))
+
+    (define checked (compile-pre-racket-checked (map (λ (f) (datum->syntax #f f)) forms)))
+    (define path-a (eval-pre-racket-exports checked))
+    (check-equal? (cdr (assoc "run-match" path-a)) (eval-ok '(0 10 21)))
+    (check-equal? (cdr (assoc "run-match+" path-a)) (eval-ok '(0 10 21)))
+
+    (define mod-off (lower-to-wasm checked #:opt? #f))
+    (define mod-on  (lower-to-wasm checked #:opt? #t))
+    (define match-stores-off  (collect-mem-offsets (func-body-by-id mod-off '$update-via-match) 'i32.store))
+    (define match-stores-on   (collect-mem-offsets (func-body-by-id mod-on  '$update-via-match) 'i32.store))
+    (define match+-stores-off (collect-mem-offsets (func-body-by-id mod-off '$update-via-match+) 'i32.store))
+    (define match+-stores-on  (collect-mem-offsets (func-body-by-id mod-on  '$update-via-match+) 'i32.store))
+
+    ;; Both match (with explicit variant patterns) and match+ (positional sum arms)
+    ;; preserve writeback elision under opt-on (6 stores -> 1 store at offset 8).
+    (check-equal? match-stores-off '(0 4 8 0 4 8))
+    (check-equal? match-stores-on '(8))
+    (check-equal? match+-stores-off '(0 4 8 0 4 8))
+    (check-equal? match+-stores-on '(8))
+
+    ;; Distinct emitted operators are preserved (neither translated into the other):
+    ;; 1) match on a sum type rejects bare positional struct patterns.
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e)
+                 (regexp-match? #rx"expected variant or tag pattern for sum type" (exn-message e))))
+     (λ ()
+       (compile-pre-racket
+        (map (λ (f) (datum->syntax #f f))
+             '((struct box-a ([x : i32] [y : i32]) #:type-name BoxA)
+               (struct box-b ([x : i32] [y : i32]) #:type-name BoxB)
+               (: bad-match (→ (⊕ BoxA BoxB) i32))
+               (define (bad-match v)
+                 (match v
+                   [(box-a x y) x]
+                   [(box-b x y) y])))))))
+    ;; 2) match+ rejects a non-sum scrutinee (i32), while match accepts it.
+    (check-exn
+     (λ (e) (and (exn:fail:syntax? e)
+                 (regexp-match? #rx"match\\+ requires a sum or finite type scrutinee" (exn-message e))))
+     (λ ()
+       (compile-pre-racket
+        (map (λ (f) (datum->syntax #f f))
+             '((: bad-match+ (→ i32 i32))
+               (define (bad-match+ x)
+                 (match+ x [n n])))))))
+    (check-equal?
+     (cdr (assoc "ok-match"
+                 (eval-pre-racket-exports
+                  (compile-pre-racket-checked
+                   (map (λ (f) (datum->syntax #f f))
+                        '((: ok-match (→ i32))
+                          (define (ok-match) (match 7 [n (i32+ n 1)]))))))))
+     (eval-ok '(8)))
+
+    (for ([opt? (in-list '(#f #t))])
+      (define wat (wasm-module->wat (if opt? mod-on mod-off)))
+      (check-wat-wabt! wat wat2wasm* wasm-validate* wasm-interp*
+                       (list (cons "run-match" (eval-ok '(0 10 21)))
+                             (cons "run-match+" (eval-ok '(0 10 21))))))
+
+    ;; Duplicate consumption of linear Empty-Box in a match+ arm is still rejected
+    (check-exn
+     exn:fail:syntax?
+     (λ ()
+       (compile-pre-racket
+        (map (λ (f) (datum->syntax #f f))
+             '((struct box-a ([x : i32] [y : i32]) #:type-name BoxA)
+               (struct box-b ([x : i32] [y : i32]) #:type-name BoxB)
+               (define-type SameWidth (Box (⊕ BoxA BoxB)))
+               (: bad (→ SameWidth SameWidth))
+               (define (bad s)
+                 (let-values ([(eb v) (take s)])
+                   (match+ v
+                     [(box-a x y) (debox eb) (put eb (variant 0 (box-a x y)))]
+                     [(box-b x y) (put eb (variant 1 (box-b x y)))]))))))))))

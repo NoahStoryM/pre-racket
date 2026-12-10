@@ -825,7 +825,8 @@
                                (datum->syntax #'k tag (or (syntax-property #'k source-key) call #'k))
                                (sub #'arg)))]
                [_ (raise-syntax-error 'pre-racket "expected (variant k expr)" site)])]
-            [(match parts ...)
+            [((~and op (~or match match+)) parts ...)
+             (define op-sym (syntax-e #'op))
              (syntax-parse #'(parts ...)
                [(scrutinee arm ...)
                 (define scrutinee* (sub #'scrutinee))
@@ -836,8 +837,10 @@
                       [(pat body ...)
                        (define bodies (syntax->list #'(body ...)))
                        (when (null? bodies)
-                         (raise-syntax-error 'pre-racket "match branch requires at least one body expression" arm-site))
-                       (when (eq? tier 'kernel)
+                         (raise-syntax-error 'pre-racket
+                                             (format "~a branch requires at least one body expression" op-sym)
+                                             arm-site))
+                       (when (and (eq? op-sym 'match) (eq? tier 'kernel))
                          (syntax-parse #'pat
                            #:datum-literals (variant)
                            [(variant k:nat id:id)
@@ -851,27 +854,9 @@
                          (expand-pattern-arm (list #'pat) bodies ctx call))
                        (datum->syntax arm (list (car pats*) body*) arm-site)]
                       [_ (raise-syntax-error 'pre-racket "expected [pattern body ...+]" arm-site)])))
-                (rebuild (list* #'match scrutinee* arms*))]
-               [_ (raise-syntax-error 'pre-racket "expected (match expr [pattern body ...+] ...)"
-                                      site)])]
-            [(match+ parts ...)
-             (syntax-parse #'(parts ...)
-               [(scrutinee arm ...)
-                (define scrutinee* (sub #'scrutinee))
-                (define arms*
-                  (for/list ([arm (in-list (syntax->list #'(arm ...)))])
-                    (define arm-site (or (syntax-property arm source-key) call arm))
-                    (syntax-parse arm
-                      [(pat body ...)
-                       (define bodies (syntax->list #'(body ...)))
-                       (when (null? bodies)
-                         (raise-syntax-error 'pre-racket "match+ branch requires at least one body expression" arm-site))
-                       (define-values (pats* body*)
-                         (expand-pattern-arm (list #'pat) bodies ctx call))
-                       (datum->syntax arm (list (car pats*) body*) arm-site)]
-                      [_ (raise-syntax-error 'pre-racket "expected [pattern body ...+]" arm-site)])))
-                (rebuild (list* #'match+ scrutinee* arms*))]
-               [_ (raise-syntax-error 'pre-racket "expected (match+ expr [pattern body ...+] ...)"
+                (rebuild (list* (if (eq? op-sym 'match) #'match #'match+) scrutinee* arms*))]
+               [_ (raise-syntax-error 'pre-racket
+                                      (format "expected (~a expr [pattern body ...+] ...)" op-sym)
                                       site)])]
             [(named-let parts ...)
              (syntax-parse #'(parts ...)
