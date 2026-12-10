@@ -25,6 +25,13 @@
 - User-written dotted type-sequence binders such as `(All (A ...) ...)`,
   `(∀ (A ...) ...)`, and `(struct (A ...) ...)` remain rejected with an
   explicit diagnostic.
+- Added structured compiler-owned builtin type descriptors
+  (`builtin-type-descriptors` in `private/types.rkt` /
+  `private/check/primitives.rkt`) for `append`, `append*`, `flatten`, and
+  `apply`, instantiated directly by `private/check/list.rkt` and
+  `private/check.rkt` without changing source acceptance, `*` identifiers,
+  `Tree` non-value status, static-callee-only `apply`, evaluation, linearity,
+  ABI, or lowering.
 
 ## 0.3.0
 
