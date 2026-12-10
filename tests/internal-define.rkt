@@ -908,4 +908,279 @@
     (check-equal? (syntax->datum dup-rhs-stx) 'x)
     (check-equal? (syntax-line dup-rhs-stx) 5)
     (check-equal? (syntax-column dup-rhs-stx) 10))
+
+  ;; ------------------------------------------------------------------
+  ;; RFC #101: shared let-values binding construction for internal define-values
+  ;; ------------------------------------------------------------------
+  (test-case "define-values shared binder: real #lang (base/main/kernel) + Path A & WABT opt off/on for zero-binder, multi-value, dot-rest, inline/pending annotations, hygiene, and linear transfer"
+    (define body-src
+      (string-append
+       "(define-syntax (with-pair stx)\n"
+       "  (syntax-parse stx\n"
+       "    [(_ e1 e2 body)\n"
+       "     #'(begin\n"
+       "         (define-values (tmp1 tmp2) (values e1 e2))\n"
+       "         (i32+ (i32+ tmp1 tmp2) body))]))\n"
+       "(: dv-zero-and-effects (-> i32 i32))\n"
+       "(define (dv-zero-and-effects init)\n"
+       "  (define-values (eb) : (EBox i32) (ebox))\n"
+       "  (define-values () (values))\n"
+       "  (define-values () (void->values (put! eb init)))\n"
+       "  (define-values (v) (values (take! eb)))\n"
+       "  (define-values () (void->values (debox! eb)))\n"
+       "  v)\n"
+       "(: dv-linear-and-rest (-> i32 i32))\n"
+       "(define (dv-linear-and-rest init)\n"
+       "  (define b0 (put (ebox) init))\n"
+       "  (define-values (eb0 v0) (take b0))\n"
+       "  (define-values (b1 . tail) (values (put eb0 (i32+ v0 5)) 10 20))\n"
+       "  (match-define (list a b) tail)\n"
+       "  (define-values (eb1 v1) (take b1))\n"
+       "  (debox eb1)\n"
+       "  (i32+ v1 (i32+ a b)))\n"
+       "(: dv-hygiene-and-pending (-> i32))\n"
+       "(define (dv-hygiene-and-pending)\n"
+       "  (: y i32)\n"
+       "  (define tmp1 100)\n"
+       "  (define-values (p q) (values 3 4))\n"
+       "  (define y (i32+ p q))\n"
+       "  (with-pair 10 20 (i32+ tmp1 y)))\n"
+       "(: run (-> (Values i32 i32 i32)))\n"
+       "(define (run)\n"
+       "  (values (dv-zero-and-effects 11)\n"
+       "          (dv-linear-and-rest 7)\n"
+       "          (dv-hygiene-and-pending)))\n"))
+    (for ([lang-line (in-list '("#lang pre-racket/base\n" "#lang pre-racket\n"))])
+      (define full-src (string-append lang-line body-src))
+      (define in (open-input-string full-src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'dv-shared-lang-test in)))
+      (define ns (make-base-namespace))
+      (parameterize ([current-namespace ns]
+                     [current-load-relative-directory repo-root])
+        (eval stx)
+        (define mod-name (syntax-e (cadr (syntax->list stx))))
+        (define wat (dynamic-require `',mod-name 'wat))
+        (check-true (string? wat))
+        (check-false (regexp-match? #rx"\\(import\\b" wat)
+                     "define-values #lang output must have zero runtime imports")
+        (when (and wat2wasm wasm-validate wasm-interp)
+          (define tmp-dir (make-temporary-file "pre-racket-dv-~a" 'directory))
+          (dynamic-wind
+            void
+            (λ ()
+              (define wat-path (build-path tmp-dir "m.wat"))
+              (define wasm-path (build-path tmp-dir "m.wasm"))
+              (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+              (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+              (check-true ok1 e1)
+              (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+              (check-true ok2 e2)
+              (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+              (check-true ok3 e3)
+              (check-equal? (hash-ref (parse-wabt-output o3) "run") (eval-ok '(11 42 137))))
+            (λ () (delete-directory/files tmp-dir))))))
+    ;; Kernel tier real #lang reader check (zero-binder + linear Box transfer)
+    (define kernel-src
+      (string-append
+       "#lang pre-racket/kernel\n"
+       "(: kdv (→ i32 i32))\n"
+       "(define (kdv x)\n"
+       "  (define-values () (values))\n"
+       "  (define-values (b) (put (ebox) x))\n"
+       "  (define-values (eb v) (take b))\n"
+       "  (define-values () (void->values (debox eb)))\n"
+       "  (i32+ v 3))\n"
+       "(: run (→ i32))\n"
+       "(define (run) (kdv 39))\n"))
+    (let ()
+      (define in (open-input-string kernel-src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'dv-shared-kernel-test in)))
+      (define ns (make-base-namespace))
+      (parameterize ([current-namespace ns]
+                     [current-load-relative-directory repo-root])
+        (eval stx)
+        (define mod-name (syntax-e (cadr (syntax->list stx))))
+        (define wat (dynamic-require `',mod-name 'wat))
+        (check-true (string? wat))
+        (check-false (regexp-match? #rx"\\(import\\b" wat))
+        (when (and wat2wasm wasm-validate wasm-interp)
+          (define tmp-dir (make-temporary-file "pre-racket-dvk-~a" 'directory))
+          (dynamic-wind
+            void
+            (λ ()
+              (define wat-path (build-path tmp-dir "m.wat"))
+              (define wasm-path (build-path tmp-dir "m.wasm"))
+              (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+              (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+              (check-true ok1 e1)
+              (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+              (check-true ok2 e2)
+              (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+              (check-true ok3 e3)
+              (check-equal? (hash-ref (parse-wabt-output o3) "run") (eval-ok '(42))))
+            (λ () (delete-directory/files tmp-dir))))))
+    ;; Programmatic compile API (Path A <-> WABT opt?=#f and opt?=#t)
+    (define prog-forms
+      '((: dv-zero-and-effects (-> i32 i32))
+        (define (dv-zero-and-effects init)
+          (define-values (eb) : (EBox i32) (ebox))
+          (define-values () (values))
+          (define-values () (void->values (put! eb init)))
+          (define-values (v) (values (take! eb)))
+          (define-values () (void->values (debox! eb)))
+          v)
+        (: dv-linear-and-rest (-> i32 i32))
+        (define (dv-linear-and-rest init)
+          (define b0 (put (ebox) init))
+          (define-values (eb0 v0) (take b0))
+          (define-values (b1 . tail) (values (put eb0 (i32+ v0 5)) 10 20))
+          (match-define (list a b) tail)
+          (define-values (eb1 v1) (take b1))
+          (debox eb1)
+          (i32+ v1 (i32+ a b)))
+        (: dv-pending (-> i32))
+        (define (dv-pending)
+          (: y i32)
+          (define-values (p q) (values 3 4))
+          (define y (i32+ p q))
+          y)
+        (: run (-> (Values i32 i32 i32)))
+        (define (run)
+          (values (dv-zero-and-effects 11)
+                  (dv-linear-and-rest 7)
+                  (dv-pending)))))
+    (check-path-a-and-c! prog-forms `(("run" . ,(eval-ok '(11 42 7)))) #:tier 'base)
+    (check-path-a-and-c! prog-forms `(("run" . ,(eval-ok '(11 42 7)))) #:tier 'main))
+
+  (test-case "define-values shared binder: mixed-invalid precedence, multi-value arity, kernel restriction, and linear double-use spans"
+    (define (capture-syntax-exn src)
+      (define in (open-input-string src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'dv-diag.rkt in)))
+      (define ns (make-base-namespace))
+      (with-handlers ([exn:fail:syntax? values])
+        (parameterize ([current-namespace ns]
+                       [current-load-relative-directory repo-root])
+          (eval stx))
+        #f))
+
+    ;; 1. Unannotated define-values: malformed binder is reported BEFORE unresolved RHS
+    (define e-unann-formals
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define-values (123) unresolved-rhs)\n"
+        "  0)\n")))
+    (check-true (exn:fail:syntax? e-unann-formals))
+    (check-regexp-match #rx"expected binding identifiers" (exn-message e-unann-formals))
+    (define unann-formals-stx (car (exn:fail:syntax-exprs e-unann-formals)))
+    (check-equal? (syntax->datum unann-formals-stx) 123)
+    (check-equal? (syntax-source unann-formals-stx) 'dv-diag.rkt)
+    (check-equal? (syntax-line unann-formals-stx) 4)
+    (check-equal? (syntax-column unann-formals-stx) 18)
+
+    ;; 2. Annotated define-values: malformed binder is reported BEFORE unresolved RHS
+    (define e-ann-formals
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define-values (123) : i32 unresolved-rhs)\n"
+        "  0)\n")))
+    (check-true (exn:fail:syntax? e-ann-formals))
+    (check-regexp-match #rx"expected binding identifiers" (exn-message e-ann-formals))
+    (define ann-formals-stx (car (exn:fail:syntax-exprs e-ann-formals)))
+    (check-equal? (syntax->datum ann-formals-stx) 123)
+    (check-equal? (syntax-line ann-formals-stx) 4)
+    (check-equal? (syntax-column ann-formals-stx) 18)
+
+    ;; 3. Unannotated define-values: duplicate body name is reported BEFORE unresolved RHS
+    (define e-unann-dup
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define x 1)\n"
+        "  (define-values (a x) unresolved-rhs)\n"
+        "  a)\n")))
+    (check-true (exn:fail:syntax? e-unann-dup))
+    (check-regexp-match #rx"duplicate definition in body: x" (exn-message e-unann-dup))
+    (define unann-dup-stx (car (exn:fail:syntax-exprs e-unann-dup)))
+    (check-equal? (syntax->datum unann-dup-stx) 'x)
+    (check-equal? (syntax-line unann-dup-stx) 5)
+    (check-equal? (syntax-column unann-dup-stx) 20)
+
+    ;; 4. Annotated define-values: duplicate body name is reported BEFORE unresolved RHS
+    (define e-ann-dup
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define x 1)\n"
+        "  (define-values (x) : i32 unresolved-rhs)\n"
+        "  x)\n")))
+    (check-true (exn:fail:syntax? e-ann-dup))
+    (check-regexp-match #rx"duplicate definition in body: x" (exn-message e-ann-dup))
+    (define ann-dup-stx (car (exn:fail:syntax-exprs e-ann-dup)))
+    (check-equal? (syntax->datum ann-dup-stx) 'x)
+    (check-equal? (syntax-line ann-dup-stx) 5)
+    (check-equal? (syntax-column ann-dup-stx) 18)
+
+    ;; 5. Kernel tier rejects inline annotated define-values before formals/RHS checks
+    (define e-kernel-ann
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/kernel\n"
+        "(: bad (→ i32))\n"
+        "(define (bad)\n"
+        "  (define-values (123) : i32 unresolved-rhs))\n")))
+    (check-true (exn:fail:syntax? e-kernel-ann))
+    (check-regexp-match #rx"not available in pre-racket/kernel" (exn-message e-kernel-ann))
+
+    ;; 6. Multi-value arity mismatch on define-values is still rejected
+    (define e-arity
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define-values (a b c) (values 1 2))\n"
+        "  a)\n")))
+    (check-true (exn:fail:syntax? e-arity))
+    (check-regexp-match #rx"expected 3|arity|values" (exn-message e-arity))
+
+    ;; 7. Linear Box double-consumption across define-values preserves both source spans
+    (define e-dv-double-box
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define-values (b k) (values (put (ebox) 42) 1))\n"
+        "  (define-values (eb1 v1) (take b))\n"
+        "  (debox eb1)\n"
+        "  (define-values (eb2 v2) (take b))\n"
+        "  (debox eb2)\n"
+        "  (i32+ (i32+ v1 v2) k))\n")))
+    (check-true (exn:fail:syntax? e-dv-double-box))
+    (check-regexp-match #rx"linear binding already consumed: b" (exn-message e-dv-double-box))
+    (define dv-box-spans (exn:fail:syntax-exprs e-dv-double-box))
+    (check-equal? (length dv-box-spans) 2)
+    (check-equal? (syntax-line (car dv-box-spans)) 7)
+    (check-equal? (syntax-column (car dv-box-spans)) 32)
+    (check-equal? (syntax-line (cadr dv-box-spans)) 5)
+    (check-equal? (syntax-column (cadr dv-box-spans)) 32))
 )
