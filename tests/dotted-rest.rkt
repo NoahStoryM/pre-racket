@@ -44,10 +44,11 @@
 
 (define (check-path-a-and-c! datums calls #:tier [tier 'main])
   (define wat2wasm (find-executable-path "wat2wasm"))
+  (define wasm-validate (find-executable-path "wasm-validate"))
   (define wasm-interp (find-executable-path "wasm-interp"))
   (define require-wabt? (and (getenv "PRE_RACKET_REQUIRE_WABT") #t))
-  (when (and require-wabt? (not (and wat2wasm wasm-interp)))
-    (fail "PRE_RACKET_REQUIRE_WABT is set but wat2wasm/wasm-interp not found"))
+  (when (and require-wabt? (not (and wat2wasm wasm-validate wasm-interp)))
+    (fail "PRE_RACKET_REQUIRE_WABT is set but wat2wasm/wasm-validate/wasm-interp not found"))
   (for ([call (in-list calls)])
     (match-define (list name args expected) call)
     (check-equal? (eval-datums datums (string->symbol name) args #:tier tier)
@@ -64,6 +65,9 @@
           (display-to-file wat tmp-wat #:exists 'replace)
           (define-values (ok1 _o1 e1) (run-tool "wat2wasm" (path->string tmp-wat) "-o" (path->string tmp-wasm)))
           (check-true ok1 (format "wat2wasm failed (opt=~a): ~a" opt? e1))
+          (when wasm-validate
+            (define-values (okv _ov ev) (run-tool "wasm-validate" (path->string tmp-wasm)))
+            (check-true okv (format "wasm-validate failed (opt=~a): ~a" opt? ev)))
           (for ([call (in-list calls)])
             (match-define (list name args expected) call)
             (define arg-flags
@@ -398,4 +402,109 @@
               (match-define (list b) rest)
               (define-values (eb _v) (take b))
               (debox eb)
-              leaked))))
+              leaked)))
+
+  ;; --- Direct scalar host exports, zero-arg enumeration, and exact evaluator arity ---
+  (test-case "Direct scalar host exports with dotted . rest: Path A, Path C (opt-off/on), arity checks, and zero-arg enumeration"
+    (define prog
+      '((: sum2 (-> i32 i32 i32))
+        (define (sum2 . xs)
+          (let-values ([(x y) (list->values xs)])
+            (i32+ x y)))
+        (: sum-prefix (-> i32 i32 i32))
+        (define (sum-prefix a . xs)
+          (match-define (list b) xs)
+          (i32+ a b))
+        (: ignore-rest (-> i32 i32 i32))
+        (define (ignore-rest . _xs) 99)
+        (: zero-dot (-> i32))
+        (define (zero-dot . xs)
+          (match xs [(list) 42]))
+        (: zero-plain (-> i32))
+        (define (zero-plain) 7)
+        (: non-scalar (-> (List i32 i32) i32))
+        (define (non-scalar . xs)
+          (match-define (list (list a b)) xs)
+          (i32+ a b))
+        (: poly-dot (All ([a : Copy]) (-> a i32)))
+        (define (poly-dot . _xs) 1)))
+
+    ;; Direct calls with arguments on both Path A and Path C (opt=#f and opt=#t)
+    (check-path-a-and-c!
+     prog
+     `(("sum2" (2 3) ,(eval-ok '(5)))
+       ("sum-prefix" (10 25) ,(eval-ok '(35)))
+       ("ignore-rest" (7 8) ,(eval-ok '(99)))
+       ("zero-dot" () ,(eval-ok '(42)))
+       ("zero-plain" () ,(eval-ok '(7)))))
+
+    (define checked (compile-pre-racket-checked (map (λ (d) (datum->syntax #f d)) prog)))
+
+    ;; Zero-arg export enumeration includes truly zero-arg dotted export and excludes multi-arg dotted exports
+    (check-equal? (eval-pre-racket-exports checked)
+                  `(("zero-dot" . ,(eval-ok '(42)))
+                    ("zero-plain" . ,(eval-ok '(7)))))
+
+    ;; Direct host export arity mismatches (too few / too many)
+    (define (check-host-arity-error name args expected-n)
+      (check-exn
+       (λ (e)
+         (and (exn:fail:contract? e)
+              (regexp-match? #rx"argument count mismatch" (exn-message e))
+              (regexp-match? (pregexp (format "expected: ~a" expected-n)) (exn-message e))
+              (regexp-match? (pregexp (format "got: ~a" (length args))) (exn-message e))))
+       (λ () (eval-pre-racket-export checked name args))
+       (format "expected arity error for ~a with ~s" name args)))
+
+    (check-host-arity-error 'sum2 '() 2)
+    (check-host-arity-error 'sum2 '(2) 2)
+    (check-host-arity-error 'sum2 '(2 3 4) 2)
+    (check-host-arity-error 'sum-prefix '() 2)
+    (check-host-arity-error 'sum-prefix '(10) 2)
+    (check-host-arity-error 'sum-prefix '(10 25 1) 2)
+    (check-host-arity-error 'ignore-rest '() 2)
+    (check-host-arity-error 'ignore-rest '(7) 2)
+    (check-host-arity-error 'ignore-rest '(7 8 9) 2)
+    (check-host-arity-error 'zero-dot '(1) 0)
+
+    ;; Non-scalar / polymorphic dotted functions remain ineligible for scalar host export
+    (for ([name (in-list '(non-scalar poly-dot))])
+      (check-exn
+       (λ (e)
+         (and (exn:fail:contract? e)
+              (regexp-match? #rx"not eligible for scalar host export" (exn-message e))))
+       (λ () (eval-pre-racket-export checked name '(1 2)))))
+
+    ;; Verify lowered Wasm export set matches expected scalar exports
+    (for ([opt? (in-list '(#f #t))])
+      (define wat (compile-datums prog #:opt? opt?))
+      (define export-names
+        (for/list ([m (in-list (regexp-match* #rx"[(]export \"([^\"]+)\"" wat #:match-select cadr))])
+          m))
+      (check-equal? export-names '("sum2" "sum-prefix" "ignore-rest" "zero-dot" "zero-plain"))))
+
+  (test-case "Internal Path A call-definition enforces exact declared arity on dotted . rest"
+    (define prog
+      '((: sum2 (-> i32 i32 i32))
+        (define (sum2 . xs)
+          (let-values ([(x y) (list->values xs)])
+            (i32+ x y)))
+        (: ignore-rest (-> i32 i32 i32))
+        (define (ignore-rest . _xs) 99)
+        (: caller (-> i32))
+        (define (caller) (ignore-rest 1 2))))
+    (define checked (compile-pre-racket-checked (map (λ (d) (datum->syntax #f d)) prog)))
+    ;; Construct synthetic over-arity (3 args) and under-arity (1 arg) calls to 2-arg dotted ignore-rest
+    (for ([bad-args (in-list (list (list (expression '(const 1) #f))
+                                   (list (expression '(const 1) #f)
+                                         (expression '(const 2) #f)
+                                         (expression '(const 3) #f))))])
+      (define mutated-defs
+        (for/list ([d (in-list (checked-module-definitions checked))])
+          (if (eq? (definition-name d) 'caller)
+              (struct-copy definition d [body (expression `(call ignore-rest ,bad-args) #f)])
+              d)))
+      (define mutated (struct-copy checked-module checked [definitions mutated-defs]))
+      (check-equal? (eval-pre-racket-export mutated 'caller '())
+                    (eval-trap 'arity)
+                    (format "expected exact-arity trap for ~a arg(s)" (length bad-args))))))
