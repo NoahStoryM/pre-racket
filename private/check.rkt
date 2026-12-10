@@ -313,7 +313,15 @@
                       (coerce-expected-results! ctx expected (check-result-types call-res)
                                                 inner-call call-gamma call-live?
                                                 source "apply result"))
-                    (live-result coerced)]))
+                    (define prefix-types (map (λ (r) (car (check-result-types r))) prefix-results))
+                    (define-values (_in-types out-types)
+                      (signature-parts
+                       (instantiate-builtin-type-descriptor
+                        (hash-ref builtin-type-descriptors 'apply)
+                        (hasheq 'f (static-callee-result callee (types->channel-type coerced))
+                                'A prefix-types
+                                'B elem-types))))
+                    (live-result out-types)]))
                (define l2v-expr
                  (record-synth-expr! ctx
                   (expression `(list->values ,last-arg) (expression-source last-arg))
