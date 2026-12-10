@@ -379,4 +379,139 @@ SOURCE
                  (compile-datums
                   '((: bad (-> (List i32)))
                     (define (bad) (apply append (list (list 1)))))
-                  #:tier 'kernel)))))
+                  #:tier 'kernel))))
+
+  (test-case "annotated Dead prefix/tail preserves inferred append List shape and Dead status consistently"
+    ;; Acceptance controls: direct append, literal-tail apply, and computed-tail apply
+    ;; all preserve known non-empty & empty List shapes AND Dead status (usable under
+    ;; unrelated expected return types and guarded branches in Path A and Wasm opt-off/on).
+    (define prog
+      '((: stop (-> i32 Nothing))
+        (define (stop k) (stop k))
+        ;; Astra repro #1: annotated Dead prefix (List i32) with direct, literal, and computed empty tail
+        (: prefix-direct (-> i32 (List i32)))
+        (define (prefix-direct k)
+          (let-values ([(xs) (append (ann (absurd (stop k)) (List i32)))])
+            (flatten xs)))
+        (: prefix-literal (-> i32 (List i32)))
+        (define (prefix-literal k)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List i32)) (list))])
+            (flatten xs)))
+        (: prefix-computed (-> i32 (List) (List i32)))
+        (define (prefix-computed k groups)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List i32)) groups)])
+            (flatten xs)))
+        (: prefix-computed-nonempty (-> i32 (List (List i32)) (List i32 i32)))
+        (define (prefix-computed-nonempty k groups)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List i32)) groups)])
+            (flatten xs)))
+        ;; Preserves Dead: can satisfy an unrelated return type (Boolean)
+        (: prefix-computed-dead (-> i32 (List) Boolean))
+        (define (prefix-computed-dead k groups)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List i32)) groups)])
+            (let-values ([(_ys) (flatten xs)])
+              (car xs))))
+        ;; Annotated Dead tail with known non-empty group shape
+        (: tail-annotated-nonempty (-> i32 (List i32)))
+        (define (tail-annotated-nonempty k)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List (List i32))))])
+            (flatten xs)))
+        (: tail-annotated-with-prefix (-> i32 (List i32 i32)))
+        (define (tail-annotated-with-prefix k)
+          (let-values ([(xs) (apply append (list 1) (ann (absurd (stop k)) (List (List i32))))])
+            (flatten xs)))
+        (: tail-annotated-dead (-> i32 Boolean))
+        (define (tail-annotated-dead k)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List (List i32))))])
+            (flatten xs)))
+        ;; Annotated Dead prefix/tail with known empty (List) shape: flatten accepted
+        (: prefix-empty-flatten (-> i32 (List) (List)))
+        (define (prefix-empty-flatten k groups)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List)) groups)])
+            (flatten xs)))
+        (: tail-empty-flatten (-> i32 (List)))
+        (define (tail-empty-flatten k)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List)))])
+            (flatten xs)))
+        (: tail-empty-group-flatten (-> i32 (List)))
+        (define (tail-empty-group-flatten k)
+          (let-values ([(xs) (apply append (ann (absurd (stop k)) (List (List))))])
+            (flatten xs)))
+        ;; Truly unshaped Dead prefix/tail: direct car is accepted (unshaped Dead, not assumed empty)
+        (: unshaped-prefix-car (-> i32 (List) i32))
+        (define (unshaped-prefix-car k groups)
+          (car (apply append (absurd (stop k)) groups)))
+        (: unshaped-tail-car (-> i32 i32))
+        (define (unshaped-tail-car k)
+          (car (apply append (list 1) (absurd (stop k)))))
+        ;; Ordinary apply callee remains unchanged (unshaped Dead)
+        (: id-empty (-> (List) (List)))
+        (define (id-empty xs) xs)
+        (: ordinary-apply-dead-unchanged (-> i32 i32))
+        (define (ordinary-apply-dead-unchanged k)
+          (car (apply id-empty (ann (absurd (stop k)) (List (List))))))
+        ;; Guarded runtime smoke test on Path A and Wasm opt-off/on
+        (: test-guarded (-> i32))
+        (define (test-guarded)
+          (define empty-gs (list))
+          (define a
+            (if #f
+                (let-values ([(xs) (apply append (ann (absurd (stop 0)) (List i32)) empty-gs)])
+                  (car (flatten xs)))
+                20))
+          (define b
+            (if #f
+                (let-values ([(xs) (apply append (ann (absurd (stop 0)) (List (List i32))))])
+                  (car (flatten xs)))
+                22))
+          (i32+ a b))))
+
+    (check-equal? (eval-datums prog 'test-guarded) (eval-ok '(42)))
+    (for ([opt? (in-list '(#f #t))])
+      (define out (run-wat-with-wabt (compile-datums prog #:opt? opt?)))
+      (when out
+        (check-regexp-match #rx"test-guarded\\(\\) => i32:42" out)))
+
+    ;; Rejection controls: known empty (List) result rejects car consistently across
+    ;; direct append, literal-tail apply, computed-tail apply, and annotated Dead tail
+    (for ([body (in-list
+                 '((append (ann (absurd (stop)) (List)))
+                   (apply append (ann (absurd (stop)) (List)) (list))
+                   (apply append (ann (absurd (stop)) (List)) groups)
+                   (apply append (ann (absurd (stop)) (List)))
+                   (apply append (ann (absurd (stop)) (List (List))))))])
+      ;; Direct car rejection
+      (check-exn #rx"car: cannot apply to empty \\(List\\)"
+                 (λ ()
+                   (compile-datums
+                    `((: stop (-> Nothing))
+                      (define (stop) (stop))
+                      (: bad (-> (List) i32))
+                      (define (bad groups)
+                        (car ,body))))))
+      ;; Bound via let-values car rejection
+      (check-exn #rx"car: cannot apply to empty \\(List\\)"
+                 (λ ()
+                   (compile-datums
+                    `((: stop (-> Nothing))
+                      (define (stop) (stop))
+                      (: bad (-> (List) i32))
+                      (define (bad groups)
+                        (let-values ([(xs) ,body])
+                          (car xs))))))))
+
+    ;; Rejection controls: truly unshaped Dead prefix/tail stays unshaped (flatten rejected)
+    (for ([body (in-list
+                 '((append (absurd (stop)))
+                   (apply append (absurd (stop)) (list))
+                   (apply append (absurd (stop)) groups)
+                   (apply append (list 1) (absurd (stop)))))])
+      (check-exn #rx"flatten: cannot determine whether type is a List"
+                 (λ ()
+                   (compile-datums
+                    `((: stop (-> Nothing))
+                      (define (stop) (stop))
+                      (: bad (-> (List) (List i32)))
+                      (define (bad groups)
+                        (let-values ([(xs) ,body])
+                          (flatten xs))))))))))
