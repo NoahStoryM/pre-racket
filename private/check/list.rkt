@@ -5,6 +5,7 @@
          "../ast.rkt"
          "../types.rkt"
          "context.rkt"
+         "primitives.rkt"
          "unify.rkt")
 
 (provide check-list-cons
@@ -190,7 +191,12 @@
 (define (check-list-append ctx infer-proc expr args source env expected reachable? gamma)
   (cond
     [(null? args)
-     (define final-res (live-result '((List))))
+     (define-values (_in-types out-types)
+       (signature-parts
+        (instantiate-builtin-type-descriptor
+         (hash-ref builtin-type-descriptors 'append)
+         (hasheq 'P '()))))
+     (define final-res (live-result out-types))
      (define empty-expr
        (record-synth-expr! ctx (expression '(list ()) source) final-res expected reachable?))
      (hash-set! (check-ctx-rewritten ctx) expr empty-expr)
@@ -215,9 +221,14 @@
           (for/list ([a (in-list args)] [r (in-list arg-results)] [idx (in-naturals 1)])
             (extract-list-elems ctx (car (check-result-types r))
                                 "append" (format "argument ~a" idx) (expression-source a))))
-        (define all-elem-types (append* arg-elem-lists))
+        (define-values (_in-types out-types)
+          (signature-parts
+           (instantiate-builtin-type-descriptor
+            (hash-ref builtin-type-descriptors 'append)
+            (hasheq 'P arg-elem-lists))))
+        (define all-elem-types (match (car out-types) [`(List ,es ...) es]))
         (define overall-live? (and reachable? (not any-dead?)))
-        (define final-res (check-result any-dead? (list `(List ,@all-elem-types))))
+        (define final-res (check-result any-dead? out-types))
         (define arg-tmp-lists
           (for/list ([a (in-list args)] [es (in-list arg-elem-lists)])
             (for/list ([_ (in-list es)]) (binding (gensym 'ap) (expression-source a)))))
@@ -290,9 +301,14 @@
        (match (walk-norm ctx (car (check-result-types last-res)))
          [`(List ,es ...) es]))
      (define inner-elem-lists (extract-xss-elems last-res))
-     (define all-elem-types (append (append* prefix-elem-lists) (append* inner-elem-lists)))
+     (define-values (_in-types out-types)
+       (signature-parts
+        (instantiate-builtin-type-descriptor
+         (hash-ref builtin-type-descriptors 'append*)
+         (hasheq 'P prefix-elem-lists 'Q inner-elem-lists))))
+     (define all-elem-types (match (car out-types) [`(List ,es ...) es]))
      (define overall-live? (and reachable? (not any-dead?)))
-     (define final-res (check-result any-dead? (list `(List ,@all-elem-types))))
+     (define final-res (check-result any-dead? out-types))
      (define prefix-tmp-lists
        (for/list ([a (in-list prefix-args)] [es (in-list prefix-elem-lists)])
          (for/list ([_ (in-list es)]) (binding (gensym 'as) (expression-source a)))))
@@ -394,7 +410,17 @@
                                       final-res expected reachable?))
                 (values wrap (list tmp) (list node-ty))))]))
      (define-values (wrap leaf-binders leaf-types) (flatten-node x-expr x-ty))
-     (define final-res (check-result is-dead? (list `(List ,@leaf-types))))
+     (define-values (_in-types out-types)
+       (signature-parts
+        (instantiate-builtin-type-descriptor
+         (hash-ref builtin-type-descriptors 'flatten)
+         (hasheq 'tree x-ty 'A leaf-types)
+         #:normalize (λ (t) (walk-norm ctx t))
+         #:on-unknown (λ (_)
+                        (raise-syntax-error 'pre-racket
+                                            "flatten: cannot determine whether type is a List; add a type annotation"
+                                            source)))))
+     (define final-res (check-result is-dead? out-types))
      (define leaf-vars
        (for/list ([b (in-list leaf-binders)] [t (in-list leaf-types)])
          (make-var-expr ctx b t is-dead? live? source)))

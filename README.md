@@ -158,6 +158,10 @@ are reserved for these two builtins and remain rejected in user-written `All`/`�
 declarations. `(List A ... A)` is always a single bindable stack tuple (`(List)` is 1 empty
 tuple occupying 0 Wasm slots), whereas `(Values A ... A)` remains a top-level return channel
 (`(Values)` is 0 return values, never a value type); both lower with zero heap allocation.
+The adjacent compiler-owned descriptor registry (`builtin-type-descriptors`) similarly describes
+`append` (`TupleEach(P) → List(Concat(P))`), `append*` (`TupleEach(P), List(TupleEach(Q)) → List(Concat(P) ++ Concat(Q))`),
+`flatten` (static `Tree(A)` shape match over visible normalized `List` branches → `List(A)`, with `Tree` never a value type),
+and `apply` (statically resolved eligible callee `f` with prefix pack `A` and trailing `List(B)` feeding the ordinary call judgment on `A ++ B` and forwarding its exact return channel), without reserving `*` or introducing first-class functions.
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
