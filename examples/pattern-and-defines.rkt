@@ -8,7 +8,7 @@
 ;;   - `match`, `match+` (skipping `0` arms), and `match-define`
 ;;   - Sequential internal `define` and `define-values`
 ;;   - Multi-branch `cond`
-;;   - Variadic `. rest` parameters and `apply`
+;;   - Dotted `. rest` parameters and `apply`
 ;;
 ;; Emit WAT: racket examples/pattern-and-defines.rkt
 ;; WAT snapshot: examples/wat/pattern-and-defines.wat
@@ -55,8 +55,8 @@
     [(variant 1 surcharge) surcharge]
     [(variant 2 (tag 0)) 0]))
 
-;; Variadic `. rest` helper: combines a base amount with three extra adjustments.
-(: combine-fees (→ i32 (List i32 i32 Boolean) i32))
+;; Dotted `. rest` helper: combines a base amount with three extra adjustments.
+(: combine-fees (→ i32 i32 i32 Boolean i32))
 (define (combine-fees base . rest)
   (match-define (list shipping handling rush?) rest)
   (define extra (if rush? (i32* handling 2) handling))

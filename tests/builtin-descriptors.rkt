@@ -301,8 +301,8 @@
         (define (pair-sum-and-diff x y)
           (values (i32+ x y) (i32- x y)))
 
-        ;; Variadic `. rest` vs single `(List ...)` parameter
-        (: rest-fn (-> i32 (List i32 i32) i32))
+        ;; Dotted `. rest` binding vs single `(List ...)` parameter
+        (: rest-fn (-> i32 i32 i32 i32))
         (define (rest-fn head . rest)
           (match-define (list a b) rest)
           (i32+ head (i32+ a b)))
