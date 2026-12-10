@@ -482,4 +482,252 @@ SOURCE
 (: f (-> i32))
 (define (f) 0)
 SOURCE
-        )))))
+        ))))
+
+  (test-case "Contextual syntax markers reject host phase-0 bindings while preserving ordinary PreRacket spellings, legal binders, and phase-1 helpers"
+    ;; Negative: host phase-0 `in-range` in for/fold sequence clause
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding in-range cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-range stx)
+  (define r (syntax-shift-phase-level #'in-range -1))
+  (unless (list? (identifier-binding r 0))
+    (error 'test "expected host phase-0 binding for in-range"))
+  (syntax-parse stx
+    [(_ n) #`(for/fold ([s 0]) ([i (#,r n)]) (i32+ s i))]))
+(: run (-> i32))
+(define (run) (emit-host-range 4))
+SOURCE
+        )))
+
+    ;; Negative: host phase-0 `in-vector` in for/fold sequence clause
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding in-vector cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-in-vec stx)
+  (define iv (syntax-shift-phase-level #'in-vector -1))
+  (unless (list? (identifier-binding iv 0))
+    (error 'test "expected host phase-0 binding for in-vector"))
+  (syntax-parse stx
+    [(_ v) #`(for/fold ([s 0]) ([x (#,iv v)]) (i32+ s x))]))
+(: run (-> i32))
+(define (run)
+  (let ([v (for/vector #:length 2 ([i (in-range 2)]) i)])
+    (let ([ans (view (v) (emit-host-in-vec v))])
+      (let-values ([(ev _a) (for/foldr ([a 0]) ([x v]) (i32+ a x))])
+        (drop-empty-vector ev)
+        ans))))
+SOURCE
+        )))
+
+    ;; Negative: host phase-0 `list` as match pattern head
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding list cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-list-pat stx)
+  (define l (syntax-shift-phase-level #'list -1))
+  (unless (list? (identifier-binding l 0))
+    (error 'test "expected host phase-0 binding for list"))
+  (syntax-parse stx
+    [(_ e) #`(match e [(#,l x) x])]))
+(: run (-> i32))
+(define (run) (emit-host-list-pat (list 42)))
+SOURCE
+        )))
+
+    ;; Negative: host phase-0 `box` as struct pattern head even when PreRacket defines `struct box`
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding box cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(struct box ([h : i32] [t : i32]) #:type-name MyBox)
+(define-syntax (emit-host-box-pat stx)
+  (define c (syntax-shift-phase-level #'box -1))
+  (unless (list? (identifier-binding c 0))
+    (error 'test "expected host phase-0 binding for box"))
+  (syntax-parse stx
+    [(_ e) #`(match e [(#,c a b) (i32+ a b)])]))
+(: run (-> i32))
+(define (run) (emit-host-box-pat (box 1 2)))
+SOURCE
+        )))
+
+    ;; Negative: host phase-0 `_` wildcard marker in match pattern
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding _ cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-wild stx)
+  (define w (syntax-shift-phase-level #'_ -1))
+  (unless (list? (identifier-binding w 0))
+    (error 'test "expected host phase-0 binding for _"))
+  (syntax-parse stx
+    [(_ e) #`(match e [#,w 7])]))
+(: run (-> i32))
+(define (run) (emit-host-wild 99))
+SOURCE
+        )))
+
+    ;; Negative: host phase-0 `>=` operator head in Refine predicate
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding >= cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-refine stx)
+  (define ge (syntax-shift-phase-level #'>= -1))
+  (unless (list? (identifier-binding ge 0))
+    (error 'test "expected host phase-0 binding for >="))
+  (syntax-parse stx
+    [(_ e) #`(ann e (Refine [y : i32] (#,ge y 0)))]))
+(: run (-> i32))
+(define (run) (emit-host-refine 5))
+SOURCE
+        )))
+
+    ;; Negative: host phase-0 target in set!-values and put!
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding map cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-setv stx)
+  (define m (syntax-shift-phase-level #'map -1))
+  (unless (list? (identifier-binding m 0))
+    (error 'test "expected host phase-0 binding for map"))
+  (syntax-parse stx
+    [(_) #`(set!-values (#,m) 1)]))
+(: run (-> i32))
+(define (run)
+  (let ([map 0])
+    (emit-host-setv)
+    map))
+SOURCE
+        )))
+
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"host Racket runtime binding map cannot be used in PreRacket code"
+                           (exn-message e))))
+     (λ ()
+       (eval-lang-file
+        #<<SOURCE
+#lang pre-racket/base
+(define-syntax (emit-host-put! stx)
+  (define m (syntax-shift-phase-level #'map -1))
+  (unless (list? (identifier-binding m 0))
+    (error 'test "expected host phase-0 binding for map"))
+  (syntax-parse stx
+    [(_) #`(put! #,m 1)]))
+(: run (-> i32))
+(define (run)
+  (let ([map (ann (ebox) (EBox i32))])
+    (emit-host-put!)
+    (let*-values ([(eb v) (take map)])
+      (debox eb)
+      v)))
+SOURCE
+        )))
+
+    ;; Positive controls: ordinary unbound PreRacket sequence/pattern/Refine markers emitted by
+    ;; procedural macros (while using phase-1 Racket in-range/map), legal binders named
+    ;; in-range/in-vector/list/map, and declarative syntax-rules emitting the same forms.
+    (define pos-src
+      #<<SOURCE
+#lang pre-racket/base
+
+(struct box ([h : i32] [t : i32]) #:type-name MyBox)
+
+;; Procedural macro using phase-1 racket/base `in-range` + `for/list` while emitting
+;; ordinary PreRacket `for/fold` + `in-range`, `in-vector`, `match` + `list`/`cons`/`_`, and `Refine`.
+(define-syntax (sum-range-and-match stx)
+  (syntax-parse stx
+    [(_ n:exact-nonnegative-integer)
+     ;; Phase-1 helper call using Racket's own `in-range`
+     (define phase1-sum (for/sum ([k (in-range (syntax-e #'n))]) k))
+     #`(let* ([s (for/fold ([acc 0]) ([i (in-range n)]) (i32+ acc i))]
+             [v (for/vector #:length 3 ([j (in-range 3)]) (i32+ j 1))])
+         (let ([vs (view (v) (for/fold ([a 0]) ([x (in-vector v)]) (i32+ a x)))])
+           (let*-values ([(ev _drain) (for/foldr ([a 0]) ([x v]) (i32+ a x))])
+             (drop-empty-vector ev)
+             (let* ([p (match (list s vs)
+                        [(list a b) (i32+ a b)])]
+                   [q (match (box 10 20)
+                        [(box h _) h])]
+                   [r (ann #,phase1-sum (Refine [y : i32] (>= y 0)))])
+               (i32+ (i32+ p q) r)))))]))
+
+;; Declarative syntax-rules emitting for/fold + in-range and match + list
+(define-syntax-rule (decl-sum n)
+  (match (list (for/fold ([acc 0]) ([i (in-range n)]) (i32+ acc i)) 1)
+    [(list a b) (i32+ a b)]))
+
+(: run-proc (-> i32))
+(define (run-proc)
+  ;; s = 0+1+2+3 = 6, vs = 1+2+3 = 6, p = 12, q = 10, phase1-sum = 6 -> 28
+  (sum-range-and-match 4))
+
+(: run-decl (-> i32))
+(define (run-decl)
+  ;; (0+1+2+3) + 1 = 7
+  (decl-sum 4))
+
+;; Legal PreRacket binders with the same names as contextual markers / host bindings
+(: run-legal-binders (-> i32))
+(define (run-legal-binders)
+  (let* ([in-range 10]
+         [in-vector 20]
+         [list 30]
+         [map 40])
+    (match (box in-range in-vector)
+      [(box a b) (i32+ (i32+ a b) (i32+ list map))])))
+SOURCE
+      )
+    (define wat (eval-lang-file pos-src))
+    (check-false (regexp-match? #rx"\\(import " wat))
+    (define out (run-wat-with-wabt wat))
+    (when out
+      (check-regexp-match #rx"run-proc\\(\\) => i32:28" out)
+      (check-regexp-match #rx"run-decl\\(\\) => i32:7" out)
+      (check-regexp-match #rx"run-legal-binders\\(\\) => i32:100" out))
+    (check-equal? (eval-source pos-src 'run-proc) (eval-ok '(28)))
+    (check-equal? (eval-source pos-src 'run-decl) (eval-ok '(7)))
+    (check-equal? (eval-source pos-src 'run-legal-binders) (eval-ok '(100))))
+)
