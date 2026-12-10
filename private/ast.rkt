@@ -589,16 +589,14 @@
             (values all-bindings #f)))
       (define-values (type-bindings arrow) (scheme-parts scheme))
       (define-values (inputs _) (signature-parts arrow))
-      (unless (= (length all-bindings) (length inputs))
-        (raise-syntax-error 'pre-racket "parameter count does not match signature" source))
-      (when rest-binding
-        (match (last inputs)
-          [`(List ,_ ...) (void)]
-          [other
-           (raise-syntax-error 'pre-racket
-                               (format "rest parameter requires a (List ...) type in signature, got ~s"
-                                       (type-datum other))
-                               source)]))
+      (if rest-binding
+          (unless (<= (length bindings) (length inputs))
+            (raise-syntax-error 'pre-racket
+                                (format "too many fixed parameters for signature: expected at most ~a, got ~a"
+                                        (length inputs) (length bindings))
+                                source))
+          (unless (= (length bindings) (length inputs))
+            (raise-syntax-error 'pre-racket "parameter count does not match signature" source)))
       (definition symbol bindings rest-binding scheme
         (parameterize ([current-parse-operations operations])
           (parse-expression body (extend-scope (hasheq) all-bindings) type-bindings nominals aliases))

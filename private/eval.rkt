@@ -627,11 +627,17 @@
     (define (call-definition def arg-vals)
       (define fixed-params (definition-params def))
       (define rest-param (definition-rest-param def))
-      (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
-      (unless (= (length params) (length arg-vals)) (trap! 'arity))
-      (define env
-        (for/hasheq ([param (in-list params)] [val (in-list arg-vals)])
+      (define k (length fixed-params))
+      (if rest-param
+          (unless (>= (length arg-vals) k) (trap! 'arity))
+          (unless (= (length arg-vals) k) (trap! 'arity)))
+      (define env1
+        (for/hasheq ([param (in-list fixed-params)] [val (in-list (take arg-vals k))])
           (values param val)))
+      (define env
+        (if rest-param
+            (hash-set env1 rest-param (vec-tuple-val (drop arg-vals k)))
+            env1))
       (parameterize ([current-version-env (make-hasheq)])
         (eval-expr (definition-body def) env)))
 

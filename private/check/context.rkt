@@ -74,7 +74,6 @@
          record-synth-expr!
          rewrite-dead-match!
          lookup-struct-pack-ctor
-         flatten-call-inputs
          flatten-and-conjuncts
          wrap-branch-moves!
          wrap-with-locals!
@@ -128,14 +127,12 @@
 ;; Explicit per-definition checker state threaded through all check submodules.
 (struct check-ctx
   (schemes
-   rest-arities
    operations
    results
    dead
    resolved-matches
    vector-sizes
    rewritten
-   packed-rest-calls
    current-rigid-types
    links
    nat-links
@@ -168,15 +165,13 @@
    infer-proc)
   #:mutable #:transparent)
 
-(define (make-check-ctx schemes rest-arities operations results dead resolved-matches vector-sizes rigid-types)
+(define (make-check-ctx schemes operations results dead resolved-matches vector-sizes rigid-types)
   (check-ctx schemes
-             rest-arities
              operations
              results
              dead
              resolved-matches
              vector-sizes
-             (make-hasheq)
              (make-hasheq)
              (make-parameter rigid-types)
              (make-hasheq)
@@ -489,14 +484,6 @@
                                         [(_ outs) (signature-parts arrow)])
                             (and (pair? outs) (pair? (car outs)) (eq? (caar outs) head)))))
     op-name))
-
-(define (flatten-call-inputs ctx callee inputs)
-  (define fixed-k (hash-ref (check-ctx-rest-arities ctx) callee #f))
-  (if (and fixed-k (= (length inputs) (add1 fixed-k)))
-      (match (walk-norm ctx (list-ref inputs fixed-k))
-        [`(List ,rest-elems ...) (append (take inputs fixed-k) rest-elems)]
-        [_ inputs])
-      inputs))
 
 (define (flatten-and-conjuncts p)
   (match p
