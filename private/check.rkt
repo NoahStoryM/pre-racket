@@ -164,9 +164,13 @@
             ;; Literal (list ...) tail rewrites directly to a flat call in a single pass.
             (define all-args (append prefix-args literal-elems))
             (define direct-call
-              (expression (if (null? insts)
-                              `(call ,callee ,all-args)
-                              `(inst-call ,callee ,insts ,all-args))
+              (expression (cond
+                            [(and (eq? callee 'append) (null? insts))
+                             `(list-append ,all-args)]
+                            [(null? insts)
+                             `(call ,callee ,all-args)]
+                            [else
+                             `(inst-call ,callee ,insts ,all-args)])
                           source))
             (hash-set! rewritten expr direct-call)
             (infer direct-call env expected reachable? gamma)]
@@ -176,7 +180,15 @@
             (define special-builtin?
               (memq callee '(box-ref empty-vector drop-empty-vector vector-push vector-pop
                                      vector-swap vector-ref vector-split-at vector-append
-                                     put take swap peek)))
+                                     put take swap peek append)))
+            (define (check-append-list-arg! ty idx arg-src)
+              (match (walk-norm ctx ty)
+                [`(List ,_ ...) (void)]
+                [other
+                 (raise-syntax-error 'pre-racket
+                                     (format "append: argument ~a must be a (List ...) type, got ~s"
+                                             idx (type-datum (resolve ctx other)))
+                                     arg-src)]))
             (define callee-op (hash-ref operations callee #f))
             (define unpack-op? (and callee-op (eq? (nominal-operation-action callee-op) 'unpack)))
             (define hint-inputs
@@ -219,6 +231,10 @@
                ;; Unannotated dead tail: tail arity is unknown; validate callee, declared
                ;; input prefix arity, subtypes, and prefix-resolved kind constraints
                ;; without re-inferring any prefix argument.
+               (when (eq? callee 'append)
+                 (for ([a (in-list prefix-args)] [r (in-list prefix-results)] [idx (in-naturals 1)])
+                   (when (result-has-shape? r)
+                     (check-append-list-arg! (car (check-result-types r)) idx (expression-source a)))))
                (when (or (hash-has-key? schemes callee)
                          callee-op
                          (not special-builtin?))
@@ -266,6 +282,29 @@
                                         (format "apply: last argument must have a (List ...) type, got ~s"
                                                 (type-datum (resolve ctx other)))
                                         (expression-source last-arg))]))
+               (cond
+                 [(and (eq? callee 'append)
+                       (ormap (λ (r) (not (result-has-shape? r))) prefix-results))
+                  (for ([a (in-list prefix-args)] [r (in-list prefix-results)] [idx (in-naturals 1)])
+                    (when (result-has-shape? r)
+                      (check-append-list-arg! (car (check-result-types r)) idx (expression-source a))))
+                  (for ([et (in-list elem-types)] [idx (in-naturals (add1 (length prefix-args)))])
+                    (check-append-list-arg! et idx (expression-source last-arg)))
+                  (define tail-tmp (binding (gensym 'at) (expression-source last-arg)))
+                  (define tail-var (record-synth-expr! ctx (expression `(var ,tail-tmp) source) (dead-result) expected #f))
+                  (define dead-body
+                    (record-synth-expr! ctx
+                     (expression `(let-values ,(list tail-tmp) #f ,last-arg ,tail-var) source)
+                     (dead-result) expected #f))
+                  (define full-expr
+                    (for/fold ([acc dead-body])
+                              ([tmp (in-list (reverse prefix-tmps))] [a (in-list (reverse prefix-args))])
+                      (record-synth-expr! ctx
+                       (expression `(let-values ,(list tmp) #f ,a ,acc) source)
+                       (dead-result) expected #f)))
+                  (hash-set! rewritten expr full-expr)
+                  (dead-result)]
+                 [else
                (define tail-tmps
                  (for/list ([_ (in-list elem-types)])
                    (binding (gensym 'at) (expression-source last-arg))))
@@ -290,24 +329,32 @@
                (define all-arg-exprs
                  (for/list ([b (in-list (append prefix-tmps tail-tmps))])
                    (expression `(var ,b) source)))
+               (define append-apply? (and (eq? callee 'append) (null? insts)))
                (define inner-call
-                 (expression (if (null? insts)
-                                 `(call ,callee ,all-arg-exprs)
-                                 `(inst-call ,callee ,insts ,all-arg-exprs))
+                 (expression (cond
+                               [append-apply?
+                                `(list-append ,all-arg-exprs)]
+                               [(null? insts)
+                                `(call ,callee ,all-arg-exprs)]
+                               [else
+                                `(inst-call ,callee ,insts ,all-arg-exprs)])
                              source))
                (define call-live? (and last-live? (result-live? last-res)))
                (define call-res (infer inner-call call-env expected call-live? call-gamma))
+               (define any-dead? (or prefix-dead? (result-dead? last-res) (result-dead? call-res)))
                (define overall-res
                  (cond
-                   [(or prefix-dead? (result-dead? last-res) (result-dead? call-res))
+                   [(and any-dead? (not (and append-apply? (result-has-shape? call-res))))
                     (dead-result)]
                    [else
                     ;; Discharge any expected result refinement inside `call-gamma`,
                     ;; where synthesized prefix/tail binder facts are in scope.
                     (define coerced
-                      (coerce-expected-results! ctx expected (check-result-types call-res)
-                                                inner-call call-gamma call-live?
-                                                source "apply result"))
+                      (if any-dead?
+                          (check-result-types call-res)
+                          (coerce-expected-results! ctx expected (check-result-types call-res)
+                                                    inner-call call-gamma call-live?
+                                                    source "apply result")))
                     (define prefix-types (map (λ (r) (car (check-result-types r))) prefix-results))
                     (define-values (_in-types out-types)
                       (signature-parts
@@ -316,16 +363,23 @@
                         (hasheq 'f (static-callee-result callee (types->channel-type coerced))
                                 'A prefix-types
                                 'B elem-types))))
-                    (live-result out-types)]))
+                    (check-result any-dead? out-types)]))
                (define l2v-expr
                  (record-synth-expr! ctx
                   (expression `(list->values ,last-arg) (expression-source last-arg))
                   (check-result (result-dead? last-res) elem-types)
                   #f last-live?))
+               (define unpack-last-res
+                 (cond
+                   [(or (result-dead? last-res) (result-dead? call-res))
+                    (if (and append-apply? (result-has-shape? call-res))
+                        (dead-result (check-result-types call-res))
+                        (dead-result))]
+                   [else call-res]))
                (define unpack-last
                  (record-synth-expr! ctx
                   (expression `(let-values ,tail-tmps #f ,l2v-expr ,inner-call) source)
-                  (if (or (result-dead? last-res) (result-dead? call-res)) (dead-result) call-res)
+                  unpack-last-res
                   expected last-live?))
                (define full-expr
                  (for/fold ([acc unpack-last])
@@ -334,7 +388,7 @@
                     (expression `(let-values ,(list tmp) #f ,a ,acc) source)
                     overall-res expected reachable?)))
                (hash-set! rewritten expr full-expr)
-               overall-res])])]
+               overall-res])])])]
         [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
          (define-values (inputs outputs) (signature-parts (call-signature ctx expr name source reachable? gamma call-insts)))

@@ -392,23 +392,29 @@
                   '((: bad (-> (Tree i32) (List i32)))
                     (define (bad x) (flatten x)))))))
 
-  (test-case "apply rejects first-class function values and reserved forms; inst-at rejects append/append*/flatten/apply"
+  (test-case "apply rejects first-class function values and non-append reserved forms; inst-at rejects append/append*/flatten/apply"
     (check-exn #rx"unknown function: f"
                (λ ()
                  (compile-datums
                   '((: bad (-> i32 i32))
                     (define (bad f) (apply f (list 1)))))))
-    (for ([reserved (in-list '(append append* flatten apply list list->values))])
+    (for ([reserved (in-list '(append* flatten apply list list->values))])
       (check-exn (regexp (format "apply: cannot call reserved form ~a" (regexp-quote (symbol->string reserved))))
                  (λ ()
                    (compile-datums
                     `((: bad (-> (List i32)))
-                      (define (bad) (apply ,reserved (list (list 1))))))))
+                      (define (bad) (apply ,reserved (list (list 1)))))))))
+    (for ([reserved (in-list '(append append* flatten apply list list->values))])
       (check-exn (regexp (format "inst-at: cannot instantiate reserved form ~a" (regexp-quote (symbol->string reserved))))
                  (λ ()
                    (compile-datums
                     `((: bad (-> (List i32)))
-                      (define (bad) ((inst-at ,reserved 0 i32) (list 1)))))))))
+                      (define (bad) ((inst-at ,reserved 0 i32) (list 1))))))))
+    (check-exn #rx"inst-at: cannot instantiate reserved form append"
+               (λ ()
+                 (compile-datums
+                  '((: bad (-> (List i32)))
+                    (define (bad) (apply (inst-at append 0 i32) (list (list 1)))))))))
 
   (test-case "append/append*/flatten shape errors and linear resource violations remain rejected"
     ;; append with non-List arg

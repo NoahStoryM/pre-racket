@@ -280,7 +280,7 @@
           (cond
             [(identifier? fn-stx)
              (define sym (syntax-e fn-stx))
-             (when (memq sym reserved-forms)
+             (when (and (memq sym reserved-forms) (not (eq? sym 'append)))
                (raise-syntax-error 'pre-racket (format "apply: cannot call reserved form ~a" sym) fn-stx))
              (values sym '())]
             [(inst-at-form? fn-stx)
