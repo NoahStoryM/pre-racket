@@ -8,6 +8,13 @@
          scheme-parts signature-parts substitute-type substitute-nat-expr substitute-prov instantiate-signature
          (struct-out seq-splice) (struct-out builtin-sequence-scheme)
          normalize-builtin-sequence-scheme builtin-sequence-scheme->datum instantiate-builtin-sequence-scheme
+         (struct-out pack-ref) (struct-out group-pack-ref) (struct-out tuple-each) (struct-out pack-concat)
+         (struct-out tree-shape) (struct-out arg-splice) (struct-out arg-value)
+         (struct-out static-callee) (struct-out static-callee-result)
+         (struct-out list-of-seq) (struct-out call-channel)
+         (struct-out builtin-type-descriptor)
+         pack-of-value-types? grouped-pack-of-value-types? types->channel-type
+         match-flatten-tree-shape builtin-type-descriptor->datum instantiate-builtin-type-descriptor
          (struct-out unknown) (struct-out nat-unknown) (struct-out prov-unknown) (struct-out rigid) (struct-out layout)
          (struct-out prov-root) (struct-out prov-var) (struct-out prov-left) (struct-out prov-right) (struct-out split-id)
          prov-expr? prov->datum
@@ -1299,4 +1306,197 @@
          ['() '(Values)]
          [(list single) single]
          [_ `(Values ,@elem-types)])]))
+  `(→ ,inst-inputs ,inst-output))
+
+;; --- Builtin-only structured type descriptors (append, append*, flatten, apply) ---
+;; A pack `A` is an ordered static sequence of admissible single-value types (`value-type?`).
+;; A grouped pack `P` is a static sequence of independently inferred packs.
+;; `TupleEach(P)` maps each group to a `(List ...)`; `Concat(P)` concatenates groups in order.
+;; `arg-splice` vs `arg-value` explicitly distinguishes spliced arguments from one `List` value.
+;; `tree-shape` (`Tree(A)`) is a static shape matcher over visible normalized `List` branches,
+;; never a PreRacket value type (`value-type?` returns #f).
+;; `static-callee` is a statically resolved eligible callee, never a first-class function value.
+(struct pack-ref (var) #:transparent)
+(struct group-pack-ref (var) #:transparent)
+(struct tuple-each (group) #:transparent)
+(struct pack-concat (vars) #:transparent)
+(struct tree-shape (var) #:transparent)
+(struct arg-splice (seq) #:transparent)
+(struct arg-value (type) #:transparent)
+(struct static-callee (var) #:transparent)
+(struct static-callee-result (name return-channel) #:transparent)
+(struct list-of-seq (seq) #:transparent)
+(struct call-channel (callee arg-seq) #:transparent)
+(struct builtin-type-descriptor (name binders inputs output) #:transparent)
+
+(define (pack-of-value-types? xs [names '()])
+  (and (list? xs)
+       (andmap (λ (t) (value-type? t names)) xs)))
+
+(define (grouped-pack-of-value-types? groups [names '()])
+  (and (list? groups)
+       (andmap (λ (g) (pack-of-value-types? g names)) groups)))
+
+(define (types->channel-type types)
+  (match types
+    ['() '(Values)]
+    [(list single) single]
+    [_ `(Values ,@types)]))
+
+(define (default-flatten-normalize type)
+  (match type
+    [`(View ,inner) (view-project inner)]
+    [_ type]))
+
+(define (match-flatten-tree-shape type
+                                  #:normalize [norm default-flatten-normalize]
+                                  #:on-unknown [on-unknown
+                                                (λ (t)
+                                                  (raise-argument-error 'match-flatten-tree-shape
+                                                                        "resolved type (not unknown?)"
+                                                                        t))])
+  (let loop ([t type])
+    (define nt (norm t))
+    (cond
+      [(unknown? nt) (on-unknown nt)]
+      [(match nt [`(List ,es ...) es] [_ #f])
+       => (λ (es) (apply append (map loop es)))]
+      [else (list t)])))
+
+(define (builtin-type-descriptor->datum desc)
+  (unless (builtin-type-descriptor? desc)
+    (raise-argument-error 'builtin-type-descriptor->datum "builtin-type-descriptor?" desc))
+  (define (render-binder b)
+    (match-define (cons name kind) b)
+    (define kind-label
+      (case kind
+        [(pack) 'Pack]
+        [(group-pack) 'GroupPack]
+        [(static-callee) 'StaticCallee]
+        [else kind]))
+    `(,name : ,kind-label))
+  (define (render-seq s)
+    (match s
+      [(pack-ref v) v]
+      [(group-pack-ref v) v]
+      [(tuple-each g) `(TupleEach ,g)]
+      [(pack-concat vs) `(Concat ,@vs)]))
+  (define (render-type t)
+    (match t
+      [`(List ,inner) `(List ,(render-seq inner))]
+      [(tree-shape v) `(Tree ,v)]
+      [_ t]))
+  (define (render-input inp)
+    (match inp
+      [(arg-splice seq) `(splice ,(render-seq seq))]
+      [(arg-value t) `(value ,(render-type t))]
+      [(static-callee v) `(static-callee ,v)]))
+  (define (render-output out)
+    (match out
+      [(list-of-seq seq) `(List ,(render-seq seq))]
+      [(call-channel callee seq) `(Call ,callee ,(render-seq seq))]))
+  `(builtin-descriptor
+    ,(builtin-type-descriptor-name desc)
+    ,(map render-binder (builtin-type-descriptor-binders desc))
+    (inputs ,@(map render-input (builtin-type-descriptor-inputs desc)))
+    (output ,(render-output (builtin-type-descriptor-output desc)))))
+
+(define (instantiate-builtin-type-descriptor desc bindings [names '()]
+                                             #:normalize [norm default-flatten-normalize]
+                                             #:on-unknown [on-unknown
+                                                           (λ (t)
+                                                             (raise-argument-error 'instantiate-builtin-type-descriptor
+                                                                                   "resolved type (not unknown?)"
+                                                                                   t))])
+  (unless (builtin-type-descriptor? desc)
+    (raise-argument-error 'instantiate-builtin-type-descriptor "builtin-type-descriptor?" desc))
+  (unless (hash? bindings)
+    (raise-argument-error 'instantiate-builtin-type-descriptor "hash?" bindings))
+  (define binder-kinds (make-hasheq (builtin-type-descriptor-binders desc)))
+  ;; Validate tree-shape inputs (if any) and resolve/verify the matched leaf pack.
+  (define has-tree-input?
+    (ormap (λ (inp) (and (arg-value? inp) (tree-shape? (arg-value-type inp))))
+           (builtin-type-descriptor-inputs desc)))
+  (define tree-ty
+    (and has-tree-input?
+         (let ([t (hash-ref bindings 'tree
+                            (λ ()
+                              (raise-argument-error 'instantiate-builtin-type-descriptor
+                                                    "bindings hash containing 'tree for Tree shape descriptor"
+                                                    bindings)))])
+           (unless (value-type? t names)
+             (raise-argument-error 'instantiate-builtin-type-descriptor
+                                   "admissible single-value type for 'tree"
+                                   t))
+           t)))
+  (define resolved-bindings
+    (if has-tree-input?
+        (let* ([tree-var (for/first ([inp (in-list (builtin-type-descriptor-inputs desc))]
+                                     #:when (and (arg-value? inp) (tree-shape? (arg-value-type inp))))
+                           (tree-shape-var (arg-value-type inp)))]
+               [matched (match-flatten-tree-shape tree-ty #:normalize norm #:on-unknown on-unknown)])
+          (when (hash-has-key? bindings tree-var)
+            (unless (equal? (hash-ref bindings tree-var) matched)
+              (raise-argument-error 'instantiate-builtin-type-descriptor
+                                    "pack matching Tree(A) shape of 'tree"
+                                    (hash-ref bindings tree-var))))
+          (hash-set bindings tree-var matched))
+        bindings))
+  ;; Validate every declared binder in the descriptor.
+  (for ([b (in-list (builtin-type-descriptor-binders desc))])
+    (match-define (cons bname bkind) b)
+    (define val
+      (hash-ref resolved-bindings bname
+                (λ ()
+                  (raise-argument-error 'instantiate-builtin-type-descriptor
+                                        (format "bindings hash containing ~a" bname)
+                                        bindings))))
+    (case bkind
+      [(pack)
+       (unless (pack-of-value-types? val names)
+         (raise-argument-error 'instantiate-builtin-type-descriptor
+                               "pack of admissible single-value types"
+                               val))]
+      [(group-pack)
+       (unless (grouped-pack-of-value-types? val names)
+         (raise-argument-error 'instantiate-builtin-type-descriptor
+                               "grouped pack (list of packs of admissible single-value types)"
+                               val))]
+      [(static-callee)
+       (unless (and (static-callee-result? val)
+                    (symbol? (static-callee-result-name val))
+                    (channel-type? (static-callee-result-return-channel val) names))
+         (raise-argument-error 'instantiate-builtin-type-descriptor
+                               "static-callee-result with symbol callee name and valid return channel"
+                               val))]))
+  (define (eval-seq s)
+    (match s
+      [(pack-ref v) (hash-ref resolved-bindings v)]
+      [(tuple-each g)
+       (for/list ([grp (in-list (hash-ref resolved-bindings g))])
+         `(List ,@grp))]
+      [(pack-concat vs)
+       (apply append
+              (for/list ([v (in-list vs)])
+                (if (eq? (hash-ref binder-kinds v) 'group-pack)
+                    (apply append (hash-ref resolved-bindings v))
+                    (hash-ref resolved-bindings v))))]))
+  (define inst-inputs
+    (apply append
+           (for/list ([inp (in-list (builtin-type-descriptor-inputs desc))])
+             (match inp
+               [(static-callee _) '()]
+               [(arg-splice seq) (eval-seq seq)]
+               [(arg-value `(List ,seq)) (list `(List ,@(eval-seq seq)))]
+               [(arg-value (tree-shape _)) (list tree-ty)]))))
+  (define inst-output
+    (match (builtin-type-descriptor-output desc)
+      [(list-of-seq seq) `(List ,@(eval-seq seq))]
+      [(call-channel callee-var arg-seq)
+       (define spliced-call-args (eval-seq arg-seq))
+       (unless (pack-of-value-types? spliced-call-args names)
+         (raise-argument-error 'instantiate-builtin-type-descriptor
+                               "valid spliced call argument pack"
+                               spliced-call-args))
+       (static-callee-result-return-channel (hash-ref resolved-bindings callee-var))]))
   `(→ ,inst-inputs ,inst-output))
