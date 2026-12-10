@@ -94,6 +94,9 @@
      (λ (e) (and (exn:fail:syntax? e) (regexp-match? rx (exn-message e))))
      (λ () (compile-datums forms #:tier tier)))))
 
+(define (wat-has-import? wat)
+  (regexp-match? #px"\\(import\\b" wat))
+
 (module+ test
   ;; ------------------------------------------------------------------
   ;; Positive differential tests (Path A <-> WABT opt?=#f/#t)
@@ -641,7 +644,7 @@
         (define mod-name (syntax-e (cadr (syntax->list stx))))
         (define wat (dynamic-require `',mod-name 'wat))
         (check-true (string? wat))
-        (check-false (regexp-match? #rx"\\(import\\b" wat)
+        (check-false (wat-has-import? wat)
                      "Slice C #lang output must have zero runtime imports")
         (when (and wat2wasm wasm-validate wasm-interp)
           (define tmp-dir (make-temporary-file "pre-racket-slicec-~a" 'directory))
@@ -964,7 +967,7 @@
         (define mod-name (syntax-e (cadr (syntax->list stx))))
         (define wat (dynamic-require `',mod-name 'wat))
         (check-true (string? wat))
-        (check-false (regexp-match? #rx"\\(import\\b" wat)
+        (check-false (wat-has-import? wat)
                      "define-values #lang output must have zero runtime imports")
         (when (and wat2wasm wasm-validate wasm-interp)
           (define tmp-dir (make-temporary-file "pre-racket-dv-~a" 'directory))
@@ -1008,7 +1011,7 @@
         (define mod-name (syntax-e (cadr (syntax->list stx))))
         (define wat (dynamic-require `',mod-name 'wat))
         (check-true (string? wat))
-        (check-false (regexp-match? #rx"\\(import\\b" wat))
+        (check-false (wat-has-import? wat))
         (when (and wat2wasm wasm-validate wasm-interp)
           (define tmp-dir (make-temporary-file "pre-racket-dvk-~a" 'directory))
           (dynamic-wind
@@ -1183,4 +1186,26 @@
     (check-equal? (syntax-column (car dv-box-spans)) 32)
     (check-equal? (syntax-line (cadr dv-box-spans)) 5)
     (check-equal? (syntax-column (cadr dv-box-spans)) 32))
+
+  (test-case "wat-has-import? positive and negative controls with valid WAT modules"
+    (define wat-with-import "(module (import \"env\" \"f\" (func)))")
+    (define wat-without-import "(module (func (export \"import_helper\") (result i32) (i32.const 1)))")
+    (check-true (wat-has-import? wat-with-import)
+                "must detect a real WAT import declaration")
+    (check-false (wat-has-import? wat-without-import)
+                 "must not false-positive on valid WAT without imports")
+    (when (and wat2wasm wasm-validate)
+      (for ([wat-src (in-list (list wat-with-import wat-without-import))])
+        (define tmp-dir (make-temporary-file "pre-racket-impctl-~a" 'directory))
+        (dynamic-wind
+          void
+          (λ ()
+            (define wat-path (build-path tmp-dir "c.wat"))
+            (define wasm-path (build-path tmp-dir "c.wasm"))
+            (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat-src p)))
+            (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+            (check-true ok1 e1)
+            (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+            (check-true ok2 e2))
+          (λ () (delete-directory/files tmp-dir))))))
 )
