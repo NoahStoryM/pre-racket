@@ -115,7 +115,11 @@
   (provide let let* let*-values absurd tag match* match/values
            match-let* match-let*-values cond else and or))
 
-(require (only-in racket/base [begin rkt:begin])
+(require (only-in racket/base
+                  [begin rkt:begin]
+                  [require rkt:require]
+                  [for-syntax rkt:for-syntax]
+                  [file rkt:file])
          (submod "." prelude)
          "wasm-ir.rkt"
          (for-syntax racket/base
@@ -162,7 +166,11 @@
         (define forms (syntax->list #'(form ...)))
         (for ([f (in-list forms)])
           (syntax-parse f
-            #:datum-literals (define-syntax define-syntax-rule syntax-rules)
+            #:datum-literals (require define-syntax define-syntax-rule syntax-rules)
+            [(require . _)
+             (raise-syntax-error 'pre-racket
+                                 "require is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                 f)]
             [(define-syntax . _)
              (raise-syntax-error 'pre-racket
                                  "define-syntax is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
@@ -176,8 +184,25 @@
                                  "syntax-rules is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                  f)]
             [_ (void)]))
-        (values '() forms)])]
+        (values '() '() forms)])]
     [else
+     (define-syntax-class phase1-mod-path
+       #:description "phase-1 module path (string, module path identifier, or (file path))"
+       #:datum-literals (file)
+       (pattern p:str #:with spec #'p)
+       (pattern p:id #:with spec #'p)
+       (pattern (file p:str)
+         #:with spec (datum->syntax #'p (list #'rkt:file #'p) this-syntax this-syntax)))
+     (define-syntax-class phase1-require-clause
+       #:description "phase-1 compile-time import clause (for-syntax module-path ...+)"
+       #:datum-literals (for-syntax)
+       (pattern (for-syntax mod:phase1-mod-path ...+)
+         #:with (spec ...) #'(mod.spec ...)))
+     (define-syntax-class phase1-require
+       #:description "top-level phase-1 compile-time require"
+       #:datum-literals (require)
+       (pattern (require clause:phase1-require-clause ...+)
+         #:with (spec ...) #'(clause.spec ... ...)))
      (define-syntax-class macro-def
        #:description "top-level macro definition"
        #:datum-literals (define-syntax define-syntax-rule)
@@ -188,10 +213,22 @@
        (pattern (define-syntax-rule (name:id . pat) template)
          #:with rhs #'(syntax-rules () [(_ . pat) template])))
      (syntax-parse stx
-       [(_ (~alt m:macro-def form) ...)
+       [(_ (~alt r:phase1-require m:macro-def form) ...)
         (for ([f (in-list (syntax->list #'(form ...)))])
           (syntax-parse f
-            #:datum-literals (define-syntax define-syntax-rule)
+            #:datum-literals (require define-syntax define-syntax-rule)
+            [(require bad-clause ...)
+             (define bad-list (syntax->list #'(bad-clause ...)))
+             (define site
+               (or (for/first ([c (in-list bad-list)]
+                               #:unless (syntax-parse c
+                                          [c*:phase1-require-clause #t]
+                                          [_ #f]))
+                     c)
+                   f))
+             (raise-syntax-error 'pre-racket
+                                 "require in PreRacket only supports phase-1 compile-time imports via (require (for-syntax module-path ...+))"
+                                 site)]
             [(define-syntax . _)
              (raise-syntax-error 'pre-racket
                                  "expected (define-syntax name transformer-expr) or (define-syntax (name stx) body ...+)"
@@ -206,7 +243,9 @@
           (define m (car (syntax-e entry)))
           (when (reserved-name? (syntax-e m))
             (raise-syntax-error 'pre-racket (format "reserved macro name: ~a" (syntax-e m)) m)))
-        (values entries (syntax->list #'(form ...)))])]))
+        (values (syntax->list #'(r.spec ... ...))
+                entries
+                (syntax->list #'(form ...)))])]))
 
 (define-syntax (pre-racket-compile-module stx)
   (syntax-parse stx
@@ -236,21 +275,25 @@
          (provide expanded-forms))]))
 
 (define-for-syntax (make-tier-module-begin stx tier)
-  (define-values (macros forms) (parse-pre-racket-module-forms stx tier))
+  (define-values (req-specs macros forms) (parse-pre-racket-module-forms stx tier))
   (with-syntax ([tier-id (datum->syntax stx tier)]
                 [wat-id (datum->syntax stx 'wat)]
+                [(req-spec ...) req-specs]
                 [((macro . rhs) ...) macros]
                 [(form ...) forms])
     #'(#%plain-module-begin
+       (rkt:require (rkt:for-syntax req-spec)) ...
        (define-syntax macro (make-pre-racket-rule 'macro rhs (quote-syntax macro))) ...
        (pre-racket-compile-module tier-id wat-id form ...))))
 
 (define-for-syntax (make-tier-expand-module-begin stx tier)
-  (define-values (macros forms) (parse-pre-racket-module-forms stx tier))
+  (define-values (req-specs macros forms) (parse-pre-racket-module-forms stx tier))
   (with-syntax ([tier-id (datum->syntax stx tier)]
+                [(req-spec ...) req-specs]
                 [((macro . rhs) ...) macros]
                 [(form ...) forms])
     #'(#%plain-module-begin
+       (rkt:require (rkt:for-syntax req-spec)) ...
        (define-syntax macro (make-pre-racket-rule 'macro rhs (quote-syntax macro))) ...
        (pre-racket-expand-only-module tier-id form ...))))
 

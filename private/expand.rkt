@@ -29,13 +29,17 @@
       (pre-racket-rule? v)
       (pre-racket-literal? v)))
 
+(define (safe-syntax-local-value id ctx)
+  (with-handlers ([exn:fail:syntax? (λ (_) #f)])
+    (syntax-local-value id (λ () #f) ctx)))
+
 (define (host-racket-binding? id [ctx #f])
   (define b (identifier-binding id 0))
   (cond
     [(list? b)
-     (not (pre-racket-binding-value? (syntax-local-value id (λ () #f) ctx)))]
+     (not (pre-racket-binding-value? (safe-syntax-local-value id ctx)))]
     [(eq? b 'lexical)
-     (not (and ctx (pre-racket-binding-value? (syntax-local-value id (λ () #f) ctx))))]
+     (not (and ctx (pre-racket-binding-value? (safe-syntax-local-value id ctx))))]
     [else #f]))
 
 (define (check-not-host-racket-binding! id site [ctx #f])
@@ -146,7 +150,7 @@
   (define shadowed-rules (make-hasheq))
   (define shadowed-nat-rules (make-hasheq))
   (define (binding id ctx)
-    (syntax-local-value id (λ () #f) ctx))
+    (safe-syntax-local-value id ctx))
   (define (head-rule id ctx)
     (define found (binding id ctx))
     (cond
