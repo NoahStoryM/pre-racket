@@ -3,6 +3,7 @@
 (require racket/list
          racket/match
          syntax/parse
+         "internal-define.rkt"
          "structs.rkt"
          "types.rkt")
 
@@ -417,6 +418,29 @@
              (walk-body rest ctx call seen (cons (list #'ann-id #'ty site) pending-annots))]
             [_ (raise-syntax-error 'pre-racket "expected (: id Type)" site)])]
          [(local-def-head? 'define)
+          (define (expand-annotated-define id-stx ty-stx rhs-stx next-pending)
+            (when (null? rest)
+              (raise-syntax-error 'pre-racket
+                                  "body cannot end with a definition; a final expression is required"
+                                  site))
+            (check-body-duplicates! (list id-stx) seen call)
+            (define ann-rhs
+              (datum->syntax first
+                             (list (datum->syntax first 'ann site) rhs-stx ty-stx)
+                             site))
+            (define rhs* (walk ann-rhs ctx call))
+            (define child (syntax-local-make-definition-context ctx))
+            (define id-in (internal-definition-context-add-scopes child id-stx))
+            (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
+            (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
+            (define pending-in (scope-pending child next-pending))
+            (define id* (car (bind-group! (list id-in) child call)))
+            (define seen* (cons id-in seen-in))
+            (datum->syntax first
+                           (list #'let-values
+                                 (list (list (list id*) rhs*))
+                                 (walk-body rest-in child call seen* pending-in))
+                           site))
           (syntax-parse first
             #:datum-literals (:)
             [(_ (fn:id . _) _ ...)
@@ -433,57 +457,16 @@
                                    (format "duplicate type annotation for ~a; cannot combine (: ~a ...) with (define ~a : ...)"
                                            (syntax-e #'id) (syntax-e #'id) (syntax-e #'id))
                                    site))
-             (when (null? rest)
-               (raise-syntax-error 'pre-racket
-                                   "body cannot end with a definition; a final expression is required"
-                                   site))
-             (check-body-duplicates! (list #'id) seen call)
-             (define ann-rhs
-               (datum->syntax first
-                              (list (datum->syntax first 'ann site) #'rhs #'ty)
-                              site))
-             (define rhs* (walk ann-rhs ctx call))
-             (define child (syntax-local-make-definition-context ctx))
-             (define id-in (internal-definition-context-add-scopes child #'id))
-             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
-             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
-             (define pending-in (scope-pending child pending-annots))
-             (define id* (car (bind-group! (list id-in) child call)))
-             (define seen* (cons id-in seen-in))
-             (datum->syntax first
-                            (list #'let-values
-                                  (list (list (list id*) rhs*))
-                                  (walk-body rest-in child call seen* pending-in))
-                            site)]
+             (expand-annotated-define #'id #'ty #'rhs pending-annots)]
             [(_ id:id rhs)
-             (when (null? rest)
-               (raise-syntax-error 'pre-racket
-                                   "body cannot end with a definition; a final expression is required"
-                                   site))
-             (check-body-duplicates! (list #'id) seen call)
+             #:when (find-pending #'id pending-annots)
              (define pending-entry (find-pending #'id pending-annots))
-             (define rhs-to-walk
-               (if pending-entry
-                   (datum->syntax first
-                                  (list (datum->syntax first 'ann site) #'rhs (cadr pending-entry))
-                                  site)
-                   #'rhs))
-             (define rhs* (walk rhs-to-walk ctx call))
-             (define remaining-pending
-               (if pending-entry (remove-pending #'id pending-annots) pending-annots))
-             (define child (syntax-local-make-definition-context ctx))
-             (define id-in (internal-definition-context-add-scopes child #'id))
-             (define seen-in (map (λ (s) (internal-definition-context-add-scopes child s)) seen))
-             (define rest-in (map (λ (b) (internal-definition-context-add-scopes child b)) rest))
-             (define pending-in (scope-pending child remaining-pending))
-             (define id* (car (bind-group! (list id-in) child call)))
-             (define seen* (cons id-in seen-in))
-             (datum->syntax first
-                            (list #'let-values
-                                  (list (list (list id*) rhs*))
-                                  (walk-body rest-in child call seen* pending-in))
-                            site)]
-            [_ (raise-syntax-error 'pre-racket "expected (define id expr) or (define id : Type expr)" site)])]
+             (expand-annotated-define #'id (cadr pending-entry) #'rhs (remove-pending #'id pending-annots))]
+            [_
+             (define-values (binder-id lowered)
+               (lower-unannotated-internal-define first rest seen pending-annots site))
+             (check-body-duplicates! (list binder-id) seen call)
+             (walk lowered ctx call)])]
          [(local-def-head? 'define-values)
           (syntax-parse first
             #:datum-literals (:)
@@ -693,6 +676,15 @@
          [rule
           (walk (apply-pre-racket-rule rule #'head ctx form site)
                 ctx site)]
+         [(eq? (syntax-e #'head) body-seq-tag)
+          (syntax-parse form
+            [(_ (seen-id ...) ((ann-id ann-ty ann-site) ...) rest-form ...+)
+             (walk-body (syntax->list #'(rest-form ...))
+                        ctx
+                        call
+                        (syntax->list #'(seen-id ...))
+                        (for/list ([entry (in-list (syntax->list #'((ann-id ann-ty ann-site) ...)))])
+                          (syntax->list entry)))])]
          [else
           (check-not-host-racket-binding! #'head (or (syntax-property #'head source-key) site) ctx)
           (syntax-parse form

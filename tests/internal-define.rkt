@@ -580,4 +580,202 @@
             (define (bad)
               (define-values (x y) : (Values i32 i32) (values 1 2))
               (i32+ x y))))
+
+  ;; ------------------------------------------------------------------
+  ;; RFC #101 Slice C: syntax-parse lowering of unannotated `(define x rhs)`
+  ;; ------------------------------------------------------------------
+  (test-case "Slice C: real #lang (base/main/kernel) + programmatic Path A & WABT opt off/on for shadowing, linear Box, once-only order, hygiene, and grouped pending annotations"
+    (define body-src
+      (string-append
+       "(define-syntax (with-temp stx)\n"
+       "  (syntax-parse stx\n"
+       "    [(_ e body)\n"
+       "     #'(begin\n"
+       "         (define tmp e)\n"
+       "         (i32+ tmp body))]))\n"
+       "(: shadow-chain (-> i32 i32))\n"
+       "(define (shadow-chain x)\n"
+       "  (define x (i32+ x 1))\n"
+       "  (let ([y (i32+ x 2)])\n"
+       "    (define x (i32+ x y))\n"
+       "    (begin\n"
+       "      (define x (i32+ x 10))\n"
+       "      x)))\n"
+       "(: linear-box-chain (-> i32 i32))\n"
+       "(define (linear-box-chain init)\n"
+       "  (define b1 (put (ebox) init))\n"
+       "  (define b2\n"
+       "    (let-values ([(eb v) (take b1)])\n"
+       "      (put eb (i32+ v 5))))\n"
+       "  (define out\n"
+       "    (let-values ([(eb v) (take b2)])\n"
+       "      (begin (debox eb) v)))\n"
+       "  out)\n"
+       "(: hygienic-macro-define (-> i32))\n"
+       "(define (hygienic-macro-define)\n"
+       "  (define tmp 100)\n"
+       "  (with-temp 7 tmp))\n"
+       "(: pending-across-unannotated (-> i32))\n"
+       "(define (pending-across-unannotated)\n"
+       "  (: y i32)\n"
+       "  (define x 10)\n"
+       "  (define y (i32+ x 5))\n"
+       "  y)\n"
+       "(: run (-> (Values i32 i32 i32 i32)))\n"
+       "(define (run)\n"
+       "  (values (shadow-chain 5)\n"
+       "          (linear-box-chain 37)\n"
+       "          (hygienic-macro-define)\n"
+       "          (pending-across-unannotated)))\n"))
+    (for ([lang-line (in-list '("#lang pre-racket/base\n" "#lang pre-racket\n"))])
+      (define full-src (string-append lang-line body-src))
+      (define in (open-input-string full-src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'slice-c-lang-test in)))
+      (define ns (make-base-namespace))
+      (parameterize ([current-namespace ns]
+                     [current-load-relative-directory repo-root])
+        (eval stx)
+        (define mod-name (syntax-e (cadr (syntax->list stx))))
+        (define wat (dynamic-require `',mod-name 'wat))
+        (check-true (string? wat))
+        (check-false (regexp-match? #rx"\\(import\\b" wat)
+                     "Slice C #lang output must have zero runtime imports")
+        (when (and wat2wasm wasm-validate wasm-interp)
+          (define tmp-dir (make-temporary-file "pre-racket-slicec-~a" 'directory))
+          (dynamic-wind
+            void
+            (λ ()
+              (define wat-path (build-path tmp-dir "m.wat"))
+              (define wasm-path (build-path tmp-dir "m.wasm"))
+              (call-with-output-file wat-path #:exists 'replace (λ (p) (display wat p)))
+              (define-values (ok1 _o1 e1) (run-process wat2wasm (list (path->string wat-path) "-o" (path->string wasm-path))))
+              (check-true ok1 e1)
+              (define-values (ok2 _o2 e2) (run-process wasm-validate (list (path->string wasm-path))))
+              (check-true ok2 e2)
+              (define-values (ok3 o3 e3) (run-process wasm-interp (list (path->string wasm-path) "--run-all-exports")))
+              (check-true ok3 e3)
+              (check-equal? (hash-ref (parse-wabt-output o3) "run") (eval-ok '(24 42 107 15))))
+            (λ () (delete-directory/files tmp-dir))))))
+    ;; Programmatic compilation (Path A <-> WABT opt?=#f and opt?=#t)
+    (define prog-forms
+      '((: shadow-chain (-> i32 i32))
+        (define (shadow-chain x)
+          (define x (i32+ x 1))
+          (let ([y (i32+ x 2)])
+            (define x (i32+ x y))
+            (begin
+              (define x (i32+ x 10))
+              x)))
+        (: linear-box-chain (-> i32 i32))
+        (define (linear-box-chain init)
+          (define b1 (put (ebox) init))
+          (define b2
+            (let-values ([(eb v) (take b1)])
+              (put eb (i32+ v 5))))
+          (define out
+            (let-values ([(eb v) (take b2)])
+              (begin (debox eb) v)))
+          out)
+        (: pending-across-unannotated (-> i32))
+        (define (pending-across-unannotated)
+          (: y i32)
+          (define x 10)
+          (define y (i32+ x 5))
+          y)
+        (: run (-> (Values i32 i32 i32)))
+        (define (run)
+          (values (shadow-chain 5)
+                  (linear-box-chain 37)
+                  (pending-across-unannotated)))))
+    (check-path-a-and-c! prog-forms `(("run" . ,(eval-ok '(24 42 15)))) #:tier 'base)
+    (check-path-a-and-c! prog-forms `(("run" . ,(eval-ok '(24 42 15)))) #:tier 'main))
+
+  (test-case "Slice C: diagnostics preserve original source spans for malformed internal define and linear Box double-use"
+    (define (capture-syntax-exn src)
+      (define in (open-input-string src))
+      (port-count-lines! in)
+      (define stx
+        (parameterize ([read-accept-reader #t])
+          (read-syntax 'slice-c-diag.rkt in)))
+      (define ns (make-base-namespace))
+      (with-handlers ([exn:fail:syntax? values])
+        (parameterize ([current-namespace ns]
+                       [current-load-relative-directory repo-root])
+          (eval stx))
+        #f))
+    ;; 1. Malformed binder points directly at `123`
+    (define e-bad-binder
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define 123 456)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-bad-binder))
+    (check-regexp-match #rx"define:.*binding identifier" (exn-message e-bad-binder))
+    (define bad-binder-stx (car (exn:fail:syntax-exprs e-bad-binder)))
+    (check-equal? (syntax-source bad-binder-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line bad-binder-stx) 4)
+    (check-equal? (syntax-column bad-binder-stx) 10)
+    (check-equal? (syntax-span bad-binder-stx) 3)
+
+    ;; 2. Missing RHS points at `(define x)`
+    (define e-missing-rhs
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define x)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-missing-rhs))
+    (check-regexp-match #rx"define:" (exn-message e-missing-rhs))
+    (define missing-rhs-stx (car (exn:fail:syntax-exprs e-missing-rhs)))
+    (check-equal? (syntax-source missing-rhs-stx) 'slice-c-diag.rkt)
+    (check-equal? (syntax-line missing-rhs-stx) 4)
+    (check-equal? (syntax-column missing-rhs-stx) 2)
+
+    ;; 3. Linear Box double-use preserves primary (2nd use) and related (1st use) spans
+    (define e-double-box
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (define b (put (ebox) 42))\n"
+        "  (define-values (eb1 v1) (take b))\n"
+        "  (debox eb1)\n"
+        "  (define-values (eb2 v2) (take b))\n"
+        "  (debox eb2)\n"
+        "  (i32+ v1 v2))\n")))
+    (check-true (exn:fail:syntax? e-double-box))
+    (check-regexp-match #rx"linear binding already consumed: b" (exn-message e-double-box))
+    (define box-spans (exn:fail:syntax-exprs e-double-box))
+    (check-equal? (length box-spans) 2)
+    (check-equal? (syntax-line (car box-spans)) 7)
+    (check-equal? (syntax-column (car box-spans)) 32)
+    (check-equal? (syntax-line (cadr box-spans)) 5)
+    (check-equal? (syntax-column (cadr box-spans)) 32)
+
+    ;; 4. Host Racket phase-0 `define` emitted by a macro is rejected
+    (define e-host-define
+      (capture-syntax-exn
+       (string-append
+        "#lang pre-racket/base\n"
+        "(define-syntax (emit-host-def stx)\n"
+        "  (syntax-parse stx\n"
+        "    [(_)\n"
+        "     (define host-def (syntax-shift-phase-level #'define -1))\n"
+        "     #`(#,host-def x 1)]))\n"
+        "(: bad (-> i32))\n"
+        "(define (bad)\n"
+        "  (emit-host-def)\n"
+        "  1)\n")))
+    (check-true (exn:fail:syntax? e-host-define))
+    (check-regexp-match #rx"host Racket runtime binding define cannot be used in PreRacket code"
+                        (exn-message e-host-define)))
 )
