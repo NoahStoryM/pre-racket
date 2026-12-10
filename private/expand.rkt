@@ -7,10 +7,45 @@
          "types.rkt")
 
 (provide (struct-out pre-racket-rule)
+         make-pre-racket-rule
+         (struct-out pre-racket-literal)
          expand-module)
 
 ;; Only prelude and user rules registered by the module front end are transformers here.
 (struct pre-racket-rule (transform))
+(struct pre-racket-literal (name))
+
+(define (make-pre-racket-rule name proc [src #f])
+  (unless (and (procedure? proc) (procedure-arity-includes? proc 1))
+    (raise-syntax-error 'pre-racket
+                        (format "define-syntax ~a: expected a 1-argument macro transformer procedure, got ~s"
+                                name proc)
+                        src))
+  (pre-racket-rule proc))
+
+(define (host-racket-binding? id)
+  (define b (identifier-binding id 0))
+  (and (list? b)
+       (let ([v (syntax-local-value id (λ () #f))])
+         (not (or (pre-racket-rule? v) (pre-racket-literal? v))))))
+
+(define (check-not-host-racket-binding! id site)
+  (when (and (identifier? id) (host-racket-binding? id))
+    (raise-syntax-error 'pre-racket
+                        (format "host Racket runtime binding ~a cannot be used in PreRacket code"
+                                (syntax-e id))
+                        site)))
+
+(define (apply-pre-racket-rule rule head-id ctx form site)
+  (define expanded
+    (syntax-local-apply-transformer (pre-racket-rule-transform rule)
+                                    head-id 'expression ctx form))
+  (unless (syntax? expanded)
+    (raise-syntax-error 'pre-racket
+                        (format "~a: macro transformer must return a syntax object, got ~s"
+                                (syntax-e head-id) expanded)
+                        site))
+  expanded)
 
 (define (collect-top-level-names forms)
   (define names (make-hasheq))
@@ -158,6 +193,7 @@
       (datum->syntax id name (or (syntax-property id source-key) call id))))
   (define (reference id ctx [call #f])
     (define site (or (syntax-property id source-key) call id))
+    (check-not-host-racket-binding! id site)
     (define name (binding id ctx))
     (when (and (pair? name) (eq? (car name) 'loop))
       (raise-syntax-error 'pre-racket
@@ -178,6 +214,7 @@
        (define callee*
          (cond
            [(identifier? #'callee)
+            (check-not-host-racket-binding! #'callee (or (syntax-property #'callee source-key) call #'callee))
             (when (match (binding #'callee ctx) [(cons 'loop _) #t] [_ #f])
               (raise-syntax-error 'pre-racket
                                   (format "named-let loop ~a cannot be explicitly instantiated with inst-at; call it directly in tail position"
@@ -338,13 +375,12 @@
            [_ #f]))
        (define (local-def-head? sym)
          (syntax-parse first
-           [(h:id . _) (eq? (syntax-e #'h) sym)]
+           [(h:id . _) (and (not (host-racket-binding? #'h)) (eq? (syntax-e #'h) sym))]
            [_ #f]))
        (cond
          [head-macro
           (define expanded
-            (syntax-local-apply-transformer (pre-racket-rule-transform (cdr head-macro))
-                                            (car head-macro) 'expression ctx first))
+            (apply-pre-racket-rule (cdr head-macro) (car head-macro) ctx first site))
           (walk-body (cons expanded rest) ctx site seen pending-annots)]
          [(local-def-head? ':)
           (when (eq? tier 'kernel)
@@ -635,10 +671,10 @@
        (define rule (head-rule #'head ctx))
        (cond
          [rule
-          (walk (syntax-local-apply-transformer (pre-racket-rule-transform rule) #'head
-                                                'expression ctx form)
+          (walk (apply-pre-racket-rule rule #'head ctx form site)
                 ctx site)]
          [else
+          (check-not-host-racket-binding! #'head (or (syntax-property #'head source-key) site))
           (syntax-parse form
             #:datum-literals (let-values values list list->values if cond ann match match+ match* match-let* match-let*-values variant tag match/values apply inst-at view named-let set! set!-values
                               for/fold for/foldr for/vector in-range in-vector
@@ -768,6 +804,7 @@
              (define fn*
                (cond
                  [(identifier? #'fn)
+                  (check-not-host-racket-binding! #'fn (or (syntax-property #'fn source-key) call #'fn))
                   (when (match (binding #'fn ctx) [(cons 'loop _) #t] [_ #f])
                     (raise-syntax-error 'pre-racket
                                         (format "named-let loop ~a cannot be called via apply; call it directly in tail position"
@@ -954,6 +991,7 @@
                (raise-syntax-error 'pre-racket "set! target must be a local variable identifier"
                                    (or (syntax-property #'target source-key) call #'target)))
              (define tsite (or (syntax-property #'target source-key) call #'target))
+             (check-not-host-racket-binding! #'target tsite)
              (when (or (reserved-name? (syntax-e #'target)) (eq? (syntax-e #'target) '_))
                (raise-syntax-error 'pre-racket
                                    (format "set! target must be a local variable identifier, got ~a" (syntax-e #'target))
