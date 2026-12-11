@@ -274,28 +274,27 @@
                                            #`(quote-syntax #,f))))
          (provide expanded-forms))]))
 
-(define-for-syntax (make-tier-module-begin stx tier)
+(define-for-syntax (emit-tier-module-begin stx tier make-tail)
   (define-values (req-specs macros forms) (parse-pre-racket-module-forms stx tier))
-  (with-syntax ([tier-id (datum->syntax stx tier)]
-                [wat-id (datum->syntax stx 'wat)]
-                [(req-spec ...) req-specs]
+  (with-syntax ([(req-spec ...) req-specs]
                 [((macro . rhs) ...) macros]
-                [(form ...) forms])
+                [tail (make-tail (datum->syntax stx tier) forms)])
     #'(#%plain-module-begin
        (rkt:require (rkt:for-syntax req-spec)) ...
        (define-syntax macro (make-pre-racket-rule 'macro rhs (quote-syntax macro))) ...
-       (pre-racket-compile-module tier-id wat-id form ...))))
+       tail)))
+
+(define-for-syntax (make-tier-module-begin stx tier)
+  (emit-tier-module-begin
+   stx tier
+   (λ (tier-id forms)
+     #`(pre-racket-compile-module #,tier-id #,(datum->syntax stx 'wat) #,@forms))))
 
 (define-for-syntax (make-tier-expand-module-begin stx tier)
-  (define-values (req-specs macros forms) (parse-pre-racket-module-forms stx tier))
-  (with-syntax ([tier-id (datum->syntax stx tier)]
-                [(req-spec ...) req-specs]
-                [((macro . rhs) ...) macros]
-                [(form ...) forms])
-    #'(#%plain-module-begin
-       (rkt:require (rkt:for-syntax req-spec)) ...
-       (define-syntax macro (make-pre-racket-rule 'macro rhs (quote-syntax macro))) ...
-       (pre-racket-expand-only-module tier-id form ...))))
+  (emit-tier-module-begin
+   stx tier
+   (λ (tier-id forms)
+     #`(pre-racket-expand-only-module #,tier-id #,@forms))))
 
 (define-syntax (kernel-module-begin stx) (make-tier-module-begin stx 'kernel))
 (define-syntax (base-module-begin stx) (make-tier-module-begin stx 'base))
