@@ -581,11 +581,13 @@ Only the expanded PreRacket code compiles to Wasm: phase-0 imports such as
 imported `for-syntax` helpers execute trusted host Racket code during compilation,
 while the compiled Wasm module remains completely independent of Racket.
 
-With the repository linked (see [Run the prototype](#run-the-prototype)), run the
-example from the repository root (or copy both files into any fresh directory):
+With the repository linked (see [Run the prototype](#run-the-prototype)), `cd`
+into `examples/for-syntax-helper` from the repository root (or skip `cd` if you
+copied `helper.rkt` and `program.rkt` into a fresh directory) and run:
 
 ```sh
-racket examples/for-syntax-helper/program.rkt > /tmp/for-syntax-helper.wat
+cd examples/for-syntax-helper   # skip if already in a fresh directory containing both files
+racket program.rkt > /tmp/for-syntax-helper.wat
 wat2wasm /tmp/for-syntax-helper.wat -o /tmp/for-syntax-helper.wasm
 wasm-validate /tmp/for-syntax-helper.wasm
 wasm-interp /tmp/for-syntax-helper.wasm --run-all-exports
