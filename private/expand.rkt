@@ -1254,9 +1254,13 @@
        (raise-syntax-error 'pre-racket "expected (define/match (name arg ...) clause ...+)" form)]
       [_ form])))
 
-(define (expand-module forms #:tier [tier (current-pre-racket-tier)])
+(define (expand-module forms
+                       #:tier [tier (current-pre-racket-tier)]
+                       #:imported-names [imported-names '()])
   (define forms* (desugar-define/match forms tier))
   (define top-level-names (collect-top-level-names forms*))
+  (for ([sym (in-list imported-names)])
+    (hash-set! top-level-names sym #t))
   (define sig-erased-ids (collect-sig-erased-ids forms*))
   (define struct-bang-ops (collect-struct-bang-ops forms* tier))
   (for/list ([form (in-list forms*)])
