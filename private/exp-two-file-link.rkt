@@ -38,12 +38,22 @@
          (only-in (submod "language.rkt" expand-lang))
          (only-in (submod "language.rkt" expand-kernel-lang))
          (only-in (submod "language.rkt" expand-base-lang))
+         (only-in (submod "language.rkt" expand-with-imports-lang))
+         (only-in (submod "language.rkt" expand-kernel-with-imports-lang))
+         (only-in (submod "language.rkt" expand-base-with-imports-lang))
          (only-in "../kernel.rkt")
          (only-in "../base.rkt"))
 
-(provide compile-exp-two-file-checked
+(provide (struct-out imported-binding)
+         compile-exp-two-file-checked
          compile-exp-two-file-wasm
          compile-exp-two-file-wat)
+
+;; Explicit internal record for a resolved, checked phase-0 imported binding,
+;; retaining its local name, fresh uninterned internal identity, checked type
+;; scheme, source file path, provide site, and definition source for linking.
+(struct imported-binding (local-name internal-id scheme source-path provide-stx def-source)
+  #:transparent)
 
 (define-runtime-path language-path "language.rkt")
 (define-runtime-path kernel-path "../kernel.rkt")
@@ -63,15 +73,24 @@
     (namespace-attach-module base-namespace `(submod ,language-path expand-lang) ns)
     (namespace-attach-module base-namespace `(submod ,language-path expand-kernel-lang) ns)
     (namespace-attach-module base-namespace `(submod ,language-path expand-base-lang) ns)
+    (namespace-attach-module base-namespace `(submod ,language-path expand-with-imports-lang) ns)
+    (namespace-attach-module base-namespace `(submod ,language-path expand-kernel-with-imports-lang) ns)
+    (namespace-attach-module base-namespace `(submod ,language-path expand-base-with-imports-lang) ns)
     (namespace-attach-module base-namespace kernel-path ns)
     (namespace-attach-module base-namespace base-path ns)
     ns))
 
-(define (tier-expand-lang tier)
+(define (tier-expand-lang tier #:with-imports? [with-imports? #f])
   (case tier
-    [(kernel) `(submod (file ,(path->string language-path)) expand-kernel-lang)]
-    [(base) `(submod (file ,(path->string language-path)) expand-base-lang)]
-    [(main) `(submod (file ,(path->string language-path)) expand-lang)]
+    [(kernel)
+     `(submod (file ,(path->string language-path))
+              ,(if with-imports? 'expand-kernel-with-imports-lang 'expand-kernel-lang))]
+    [(base)
+     `(submod (file ,(path->string language-path))
+              ,(if with-imports? 'expand-base-with-imports-lang 'expand-base-lang))]
+    [(main)
+     `(submod (file ,(path->string language-path))
+              ,(if with-imports? 'expand-with-imports-lang 'expand-lang))]
     [else (raise-argument-error 'compile-exp-two-file "(or/c 'kernel 'base 'main)" tier)]))
 
 ;; Read a PreRacket source file safely as plain syntax WITHOUT invoking Racket's
@@ -94,7 +113,11 @@
           [else
            (raise-syntax-error
             'pre-racket-exp-link
-            (format "phase-0 import target must be a PreRacket module (#lang pre-racket, #lang pre-racket/base, or #lang pre-racket/kernel); refusing to load host module (~a)"
+            (format (string-append
+                     "phase-0 import target must be a PreRacket module "
+                     "(#lang pre-racket, #lang pre-racket/base, or #lang pre-racket/kernel); "
+                     "refusing to load host module (~a). "
+                     "If this is a compile-time Racket helper, import it with (require (for-syntax ...))")
                     first-line)
             err-stx)]))
       (define forms
@@ -103,20 +126,20 @@
       (values tier forms))))
 
 (define (expand-pre-racket-forms forms tier source-dir #:imported-names [imported-names '()])
-  ;; Register visible imported function names in `top-level-names` during entry
-  ;; expansion via stub definitions that are stripped immediately afterward, so
-  ;; local/named-let α-renaming (`fresh-name!`) never captures an imported name.
-  (define stub-forms
-    (for/list ([sym (in-list imported-names)])
-      (datum->syntax #f `(define (,sym) 0))))
-  (define raw-expanded
-    (parameterize ([current-namespace expand-namespace]
-                   [current-load-relative-directory source-dir])
-      (define mod-name (gensym 'pre-racket-exp-mod))
-      (define stripped (map strip-context (append stub-forms forms)))
-      (eval (datum->syntax #f (list* #'module mod-name (tier-expand-lang tier) stripped)))
-      (dynamic-require `',mod-name 'expanded-forms)))
-  (drop raw-expanded (length stub-forms)))
+  ;; Pass visible imported function names explicitly into `expand-module` via
+  ;; the private `expand-*-with-imports-lang` seam (no synthetic `define` stubs
+  ;; and no positional `drop`), so local/named-let α-renaming never captures them.
+  (parameterize ([current-namespace expand-namespace]
+                 [current-load-relative-directory source-dir])
+    (define mod-name (gensym 'pre-racket-exp-mod))
+    (define stripped (map strip-context forms))
+    (define body-stx
+      (if (null? imported-names)
+          stripped
+          (cons (datum->syntax #f imported-names) stripped)))
+    (define lang (tier-expand-lang tier #:with-imports? (not (null? imported-names))))
+    (eval (datum->syntax #f (list* #'module mod-name lang body-stx)))
+    (dynamic-require `',mod-name 'expanded-forms)))
 
 ;; Separate experimental phase-0 (require "rel.rkt") and (provide id ...)
 ;; directives from standard PreRacket body forms (including (require (for-syntax ...))).
@@ -354,8 +377,9 @@
          (values (definition-name d) d)))
 
      ;; Validate library visibility: every provided identifier must exist in lib
-     ;; and have a monomorphic i32 signature.
-     (define lib-provided-syms (make-hasheq))
+     ;; and have a monomorphic i32 signature. Record provide syntax alongside the
+     ;; checked library definition.
+     (define lib-provided-records (make-hasheq))
      (for ([id (in-list lib-provided-ids)])
        (define sym (syntax-e id))
        (define def
@@ -371,16 +395,17 @@
           (format "experimental two-file prototype only allows monomorphic i32 exports from library: ~a"
                   sym)
           id))
-       (hash-set! lib-provided-syms sym #t))
+       (hash-set! lib-provided-records sym (cons id def)))
 
+     (define imported-names (sort (hash-keys lib-provided-records) symbol<?))
      (define-values (entry-prog entry-defs entry-export-name-set)
-       (prepare-entry (sort (hash-keys lib-provided-syms) symbol<?)))
+       (prepare-entry imported-names))
 
      ;; Collision check: entry module cannot define a top-level function with the
      ;; same name as an imported library export.
      (for ([def (in-list entry-defs)])
        (define sym (definition-name def))
-       (when (hash-has-key? lib-provided-syms sym)
+       (when (hash-has-key? lib-provided-records sym)
          (raise-syntax-error
           'pre-racket-exp-link
           (format "imported function ~a conflicts with local definition in entry module" sym)
@@ -398,10 +423,32 @@
          (define orig (definition-name d))
          (values orig (fresh-internal-symbol orig idx used-syms))))
 
+     ;; Build explicit internal imported binding table: local-name -> imported-binding,
+     ;; preserving source path, uninterned internal identity, and checked type scheme.
+     (define imported-bindings
+       (for/hasheq ([sym (in-list imported-names)])
+         (define rec (hash-ref lib-provided-records sym))
+         (define prov-stx (car rec))
+         (define def (cdr rec))
+         (values sym
+                 (imported-binding sym
+                                   (hash-ref lib-internal-map sym)
+                                   (definition-scheme def)
+                                   lib-path
+                                   prov-stx
+                                   (definition-source def)))))
+
+     ;; Check entry module independently against the explicit imported binding
+     ;; schemes BEFORE rewriting calls to internal identities and merging.
+     (define imported-schemes
+       (for/hasheq ([(sym b) (in-hash imported-bindings)])
+         (values sym (imported-binding-scheme b))))
+     (check-module entry-prog #:tier entry-tier #:imported-schemes imported-schemes)
+
      ;; Entry module sees ONLY explicitly provided library functions.
      (define entry-import-map
-       (for/hasheq ([sym (in-hash-keys lib-provided-syms)])
-         (values sym (hash-ref lib-internal-map sym))))
+       (for/hasheq ([(sym b) (in-hash imported-bindings)])
+         (values sym (imported-binding-internal-id b))))
 
      (define renamed-lib-defs
        (for/list ([d (in-list lib-defs)])
