@@ -23,6 +23,40 @@
     (fail-check (format "~a failed: ~a" tool output)))
   output)
 
+(define (wasm-has-import-section? wasm-bytes)
+  (define len (bytes-length wasm-bytes))
+  (unless (and (>= len 8)
+               (bytes=? (subbytes wasm-bytes 0 8) #"\0asm\1\0\0\0"))
+    (error 'wasm-has-import-section? "invalid wasm header"))
+  (let loop ([i 8])
+    (cond
+      [(>= i len) #f]
+      [else
+       (define sec-id (bytes-ref wasm-bytes i))
+       (let read-uleb ([j (add1 i)] [shift 0] [size 0])
+         (define b (bytes-ref wasm-bytes j))
+         (define next-size (bitwise-ior size (arithmetic-shift (bitwise-and b #x7f) shift)))
+         (if (zero? (bitwise-and b #x80))
+             (or (= sec-id 2)
+                 (loop (+ (add1 j) next-size)))
+             (read-uleb (add1 j) (+ shift 7) next-size)))])))
+
+(define (compile-wat-to-wasm-bytes wat)
+  (define-values (wat2wasm wasm-validate _wasm-interp)
+    (require-or-find-wabt "tests/compile-time-modules.rkt"))
+  (and wat2wasm
+       (let ([dir (make-temporary-file "pre-racket-slice-b-wasm-~a" 'directory)])
+         (dynamic-wind
+           void
+           (λ ()
+             (define wat-path (build-path dir "program.wat"))
+             (define wasm-path (build-path dir "program.wasm"))
+             (display-to-file wat wat-path)
+             (run-tool wat2wasm wat-path "-o" wasm-path)
+             (when wasm-validate (run-tool wasm-validate wasm-path))
+             (file->bytes wasm-path))
+           (λ () (delete-directory/files dir))))))
+
 (define (run-wat-with-wabt wat)
   (define-values (wat2wasm wasm-validate wasm-interp)
     (require-or-find-wabt "tests/compile-time-modules.rkt"))
@@ -46,7 +80,9 @@
     void
     (λ ()
       (for ([entry (in-list files)])
-        (display-to-file (cdr entry) (build-path dir (car entry)) #:exists 'truncate))
+        (define dest (build-path dir (car entry)))
+        (make-parent-directory* dest)
+        (display-to-file (cdr entry) dest #:exists 'truncate))
       (write-to-file (list (list "pre-racket" (path->string (simplify-path repo-root))))
                      links-path #:exists 'truncate)
       (proc dir links-path))
@@ -406,4 +442,76 @@ SOURCE
                       (equal? (syntax-source (cadr exprs)) expected-path)
                       (= (syntax-line (cadr exprs)) 12)
                       (= (syntax-column (cadr exprs)) 12)))))
-        (λ () (eval-lang-fixture dir links-path "prog.rkt"))))))
+        (λ () (eval-lang-fixture dir links-path "prog.rkt")))))
+
+  (test-case "Three-file fixture: subdirectory Racket facade re-exports sibling binding via for-syntax"
+    (define impl-source
+      #<<IMPL
+#lang racket/base
+(provide compute-offset)
+(define (compute-offset base) (+ base 37))
+IMPL
+      )
+    (define facade-source
+      #<<FACADE
+#lang racket/base
+(require "impl.rkt")
+(provide compute-offset)
+FACADE
+      )
+    (define prog-source
+      #<<PROG
+#lang pre-racket/base
+(require (for-syntax "sub/facade.rkt"))
+
+(define-syntax (emit-const stx)
+  (syntax-parse stx
+    [(_ fallback:exact-integer)
+     (define v (compute-offset 100))
+     #`#,v]))
+
+(: from-reexport (-> i32))
+(define (from-reexport)
+  (emit-const 7))
+
+(: hand-default (-> i32))
+(define (hand-default) 7)
+PROG
+      )
+    ;; Positive control: verify binary Import-section detector catches a real Wasm import.
+    (define import-control-wasm
+      (compile-wat-to-wasm-bytes "(module (import \"env\" \"f\" (func)))"))
+    (when import-control-wasm
+      (check-true (wasm-has-import-section? import-control-wasm)))
+
+    (with-two-file-fixture
+     (list (cons "sub/impl.rkt" impl-source)
+           (cons "sub/facade.rkt" facade-source)
+           (cons "prog.rkt" prog-source))
+     (λ (dir links-path)
+       ;; 1. Real #lang pre-racket/base reader & module expander
+       (define lang-wat (eval-lang-fixture dir links-path "prog.rkt"))
+       (define lang-wasm (compile-wat-to-wasm-bytes lang-wat))
+       (when lang-wasm
+         (check-false (wasm-has-import-section? lang-wasm)))
+       (define lang-out (run-wat-with-wabt lang-wat))
+       (when lang-out
+         (check-regexp-match #rx"from-reexport\\(\\) => i32:137" lang-out)
+         (check-regexp-match #rx"hand-default\\(\\) => i32:7" lang-out))
+
+       ;; 2. Compiler API (Path A + opt?=#f/#t WABT + Wasm Import-section check)
+       (define prog-path (build-path dir "prog.rkt"))
+       (define-values (tier forms) (read-file-forms prog-path))
+       (parameterize ([current-load-relative-directory dir])
+         (define checked (compile-pre-racket-checked forms #:tier tier))
+         (check-equal? (eval-pre-racket-export checked 'from-reexport '()) (eval-ok '(137)))
+         (check-equal? (eval-pre-racket-export checked 'hand-default '()) (eval-ok '(7)))
+         (for ([opt? (in-list '(#f #t))])
+           (define wat (compile-pre-racket forms #:tier tier #:opt? opt?))
+           (define wasm-bytes (compile-wat-to-wasm-bytes wat))
+           (when wasm-bytes
+             (check-false (wasm-has-import-section? wasm-bytes)))
+           (define out (run-wat-with-wabt wat))
+           (when out
+             (check-regexp-match #rx"from-reexport\\(\\) => i32:137" out)
+             (check-regexp-match #rx"hand-default\\(\\) => i32:7" out))))))))
