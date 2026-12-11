@@ -532,9 +532,21 @@
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]
     [_ (raise-syntax-error 'pre-racket "invalid expression" source)]))
 
-(define (parse-module forms #:tier [tier (current-pre-racket-tier)])
+(define (parse-module forms
+                      #:tier [tier (current-pre-racket-tier)]
+                      #:imported-names [imported-names '()])
   (parameterize ([current-pre-racket-tier tier])
   (define aliases (parse-type-aliases forms #:tier tier))
+  (unless (null? imported-names)
+    (define imported-set (for/seteq ([s (in-list imported-names)]) s))
+    (for ([source (in-list forms)] #:when (type-alias-declaration? source))
+      (define header (cadr (syntax->list source)))
+      (define name-stx (if (identifier? header) header (car (syntax->list header))))
+      (define sym (syntax-e name-stx))
+      (when (set-member? imported-set sym)
+        (raise-syntax-error 'pre-racket
+                            (format "type alias ~a conflicts with imported function" sym)
+                            name-stx))))
   (define-values (nominals operations) (parse-nominals forms aliases #:tier tier))
   (define signatures (make-hasheq))
   (define names (make-hasheq))

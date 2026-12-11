@@ -316,7 +316,8 @@
        'pre-racket-exp-link
        "entry nominal/struct declarations are out of scope in the experimental monomorphic i32 prototype"
        f))
-    (define entry-prog (parse-module entry-expanded #:tier entry-tier))
+    (define entry-prog
+      (parse-module entry-expanded #:tier entry-tier #:imported-names imported-names))
     (define entry-defs (program-definitions entry-prog))
     (define entry-def-table
       (for/hasheq ([d (in-list entry-defs)])
