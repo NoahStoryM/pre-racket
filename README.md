@@ -559,6 +559,43 @@ macro definitions):
   (update-box b1 v (i32+ v 1)))
 ```
 
+#### Compile-time Racket helpers (`require (for-syntax ...)`)
+
+Top-level `syntax-parse` transformers in `#lang pre-racket/base` and `#lang pre-racket`
+can import ordinary Racket helper modules at phase 1 with `(require (for-syntax ...))`.
+See the standalone two-file example in [`examples/for-syntax-helper/`](examples/for-syntax-helper/)
+(kept outside `examples/*.rkt` so it does not affect the auto-generated `examples/wat/*.wat`
+snapshots):
+
+- [`examples/for-syntax-helper/helper.rkt`](examples/for-syntax-helper/helper.rkt) (`#lang racket/base`)
+  exports `pack-flags`, a host Racket function that folds bit indices into an integer mask at
+  compile time (phase 1).
+- [`examples/for-syntax-helper/program.rkt`](examples/for-syntax-helper/program.rkt) (`#lang pre-racket/base`)
+  imports it with `(require (for-syntax "helper.rkt"))`, calls `pack-flags` inside a
+  `syntax-parse` macro (`add-flags`), and splices the resulting integer literal into
+  PreRacket `(i32+ x 37)` code.
+
+Only the expanded PreRacket code compiles to Wasm: phase-0 imports such as
+`(require "helper.rkt")` and runtime references to host Racket bindings like
+`(pack-flags ...)` are rejected at compile time. As with inline procedural macros,
+imported `for-syntax` helpers execute trusted host Racket code during compilation,
+while the compiled Wasm module remains completely independent of Racket.
+
+With the repository linked (see [Run the prototype](#run-the-prototype)), `cd`
+into `examples/for-syntax-helper` from the repository root (or skip `cd` if you
+copied `helper.rkt` and `program.rkt` into a fresh directory) and run:
+
+```sh
+cd examples/for-syntax-helper   # skip if already in a fresh directory containing both files
+racket program.rkt > /tmp/for-syntax-helper.wat
+wat2wasm /tmp/for-syntax-helper.wat -o /tmp/for-syntax-helper.wasm
+wasm-validate /tmp/for-syntax-helper.wasm
+wasm-interp /tmp/for-syntax-helper.wasm --run-all-exports
+# Expected: demo() => i32:137
+wasm-objdump -h /tmp/for-syntax-helper.wasm
+# Expected sections: Type, Function, Export, Code (no Import section)
+```
+
 ### Stack representation and heap layout
 
 Top-level `struct` declarations define stack-passable nominal product types
