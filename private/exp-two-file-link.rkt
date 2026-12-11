@@ -185,7 +185,7 @@
 (define (rewrite-seq-clause clause call-map)
   (match clause
     [(seq-range start end step src)
-     (seq-range (rewrite-expr start call-map)
+     (seq-range (and start (rewrite-expr start call-map))
                 (and end (rewrite-expr end call-map))
                 (and step (rewrite-expr step call-map))
                 src)]
@@ -206,15 +206,11 @@
       [`(if ,t ,y ,n) `(if ,(rw t) ,(rw y) ,(rw n))]
       [`(let-values ,bs ,rb ,rhs ,body) `(let-values ,bs ,rb ,(rw rhs) ,(rw body))]
       [`(variant ,tag ,arg) `(variant ,tag ,(rw arg))]
-      [`(match ,scrut ,arms)
-       `(match ,(rw scrut)
+      [(or `(match ,scrut ,arms) `(match+ ,scrut ,arms))
+       `(,(car form) ,(rw scrut)
           ,(for/list ([arm (in-list arms)])
              (match-define (variant-arm tag binders body src) arm)
              (variant-arm tag binders (rw body) src)))]
-      [`(match+ ,scrut ,arms)
-       `(match+ ,(rw scrut)
-          ,(for/list ([arm (in-list arms)])
-             (list (car arm) (rw (cadr arm)) (caddr arm))))]
       [`(apply ,callee ,insts ,args ,last)
        `(apply ,(hash-ref call-map callee callee) ,insts ,(map rw args) ,(rw last))]
       [`(ann ,v ,ty) `(ann ,(rw v) ,ty)]
@@ -237,15 +233,15 @@
       [`(for-vector ,len ,seqs ,body)
        `(for-vector ,(and len (rw len))
                     ,(for/list ([sc (in-list seqs)])
-                       (list (car sc) (rewrite-seq-clause (cadr sc) call-map)))
+                       (cons (car sc) (rewrite-seq-clause (cdr sc) call-map)))
                     ,(rw body))]
       [`(for-fold ,dir ,accs ,len ,seqs ,body)
        `(for-fold ,dir
                   ,(for/list ([ac (in-list accs)])
-                     (list (car ac) (cadr ac) (rw (caddr ac))))
+                     (cons (car ac) (rw (cdr ac))))
                   ,(and len (rw len))
                   ,(for/list ([sc (in-list seqs)])
-                     (list (car sc) (rewrite-seq-clause (cadr sc) call-map)))
+                     (cons (car sc) (rewrite-seq-clause (cdr sc) call-map)))
                   ,(rw body))]
       [`(loop-call ,lb ,args) `(loop-call ,lb ,(map rw args))]
       [`(call ,callee ,args)
@@ -281,6 +277,11 @@
     (partition-module-forms entry-raw-forms entry-tier 'entry))
 
   (define entry-expanded (expand-pre-racket-forms entry-body-forms entry-tier entry-dir))
+  (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
+    (raise-syntax-error
+     'pre-racket-exp-link
+     "entry nominal/struct declarations are out of scope in the experimental monomorphic i32 prototype"
+     f))
   (define entry-prog (parse-module entry-expanded #:tier entry-tier))
   (define entry-defs (program-definitions entry-prog))
   (define entry-def-table
@@ -328,11 +329,11 @@
      ;; Expand, parse, and type-check the library module independently first.
      (define lib-expanded (expand-pre-racket-forms lib-body-forms lib-tier lib-dir))
      (define lib-prog (parse-module lib-expanded #:tier lib-tier))
-     (when (ormap nominal-declaration? lib-expanded)
+     (for ([f (in-list lib-expanded)] #:when (nominal-declaration? f))
        (raise-syntax-error
         'pre-racket-exp-link
         "library nominal/struct declarations are out of scope in the experimental monomorphic i32 prototype"
-        req-stx))
+        f))
      (check-module lib-prog #:tier lib-tier)
 
      (define lib-defs (program-definitions lib-prog))
