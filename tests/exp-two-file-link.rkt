@@ -216,6 +216,70 @@ APP
                               (exn-message e))))
         (λ () (compile-exp-two-file-wasm (build-path dir "app.rkt")))))))
 
+  (test-case "Hygiene regression: named-let alpha-renaming cannot capture a visible imported function name (tick.1)"
+    ;; Single-file control: `tick.1` is defined in the same file, so `named-let tick`
+    ;; avoids `tick.1` and `(tick.1 0)` returns 42 (not 7).
+    (define single-file-source
+      #<<SINGLE
+#lang pre-racket/base
+(provide main)
+(: tick.1 (-> i32 i32))
+(define (tick.1 x) (i32+ x 42))
+(: main (-> i32))
+(define (main)
+  (let ([tick 1])
+    (let tick : i32 ([n : i32 tick])
+      (if (i32= n 0) 7 (tick.1 0)))))
+SINGLE
+      )
+    (with-temp-files
+     (list (cons "single.rkt" single-file-source))
+     (λ (dir)
+       (define single-path (build-path dir "single.rkt"))
+       (for ([opt? (in-list '(#f #t))])
+         (define wasm-mod (compile-exp-two-file-wasm single-path #:opt? opt?))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+         (define-values (wasm-bytes out) (assemble-wat-with-wabt (wasm-module->wat wasm-mod)))
+         (when wasm-bytes
+           (check-false (wasm-has-import-section? wasm-bytes))
+           (check-equal? (output-lines out) '("main() => i32:42"))))))
+
+    ;; Two-file regression: `tick.1` is imported via relative require; visible
+    ;; imports participate in entry α-renaming so `(tick.1 0)` still returns 42.
+    (define tick-lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide tick.1)
+(: tick.1 (-> i32 i32))
+(define (tick.1 x) (i32+ x 42))
+LIB
+      )
+    (define tick-app-source
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (let ([tick 1])
+    (let tick : i32 ([n : i32 tick])
+      (if (i32= n 0) 7 (tick.1 0)))))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" tick-lib-source)
+           (cons "app.rkt" tick-app-source))
+     (λ (dir)
+       (define app-path (build-path dir "app.rkt"))
+       (for ([opt? (in-list '(#f #t))])
+         (define wasm-mod (compile-exp-two-file-wasm app-path #:opt? opt?))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+         (define wat (wasm-module->wat wasm-mod))
+         (check-equal? wat (compile-exp-two-file-wat app-path #:opt? opt?))
+         (define-values (wasm-bytes out) (assemble-wat-with-wabt wat))
+         (when wasm-bytes
+           (check-false (wasm-has-import-section? wasm-bytes))
+           (check-equal? (output-lines out) '("main() => i32:42")))))))
+
   (test-case "Unexported-function control: entry cannot call or re-export private library function"
     (define lib-source
       #<<LIB
