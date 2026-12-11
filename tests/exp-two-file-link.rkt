@@ -341,6 +341,84 @@ APP
        (check-false (file-exists? p0-sentinel))
        (check-false (file-exists? p1-sentinel)))))
 
+  (test-case "AST walker regression: cross-file i32 calls inside match+, for/fold, and for/vector"
+    (define lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 1))
+LIB
+      )
+    ;; 1. match+ with cross-file i32 calls in scrutinee and variant-arm body
+    (define match-plus-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (match+ (ann (variant 0 (inc 40)) (⊕ i32 i32))
+    [x (inc x)]
+    [_ 0]))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt" match-plus-app))
+     (λ (dir)
+       (define wasm-mod (compile-exp-two-file-wasm (build-path dir "app.rkt") #:opt? #t))
+       (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+       (define-values (wasm-bytes out) (assemble-wat-with-wabt (wasm-module->wat wasm-mod)))
+       (when wasm-bytes
+         (check-false (wasm-has-import-section? wasm-bytes))
+         (check-equal? (output-lines out) '("main() => i32:42")))))
+
+    ;; 2. for/fold with cross-file i32 calls in accumulator init and body (plus 1-arg in-range)
+    (define for-fold-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (for/fold ([acc (inc 35)]) ([i (in-range 3)])
+    (i32+ (inc acc) i)))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt" for-fold-app))
+     (λ (dir)
+       (define wasm-mod (compile-exp-two-file-wasm (build-path dir "app.rkt") #:opt? #t))
+       (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+       (define-values (wasm-bytes out) (assemble-wat-with-wabt (wasm-module->wat wasm-mod)))
+       (when wasm-bytes
+         (check-false (wasm-has-import-section? wasm-bytes))
+         (check-equal? (output-lines out) '("main() => i32:42")))))
+
+    ;; 3. for/vector with cross-file i32 call in body (plus 1-arg in-range)
+    (define for-vec-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (let ([v (for/vector #:length 1 ([i (in-range 1)]) (inc 41))])
+    (let*-values ([(v2 x) (vector-pop v 1)])
+      (drop-empty-vector v2)
+      x)))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt" for-vec-app))
+     (λ (dir)
+       (define wasm-mod (compile-exp-two-file-wasm (build-path dir "app.rkt") #:opt? #t))
+       (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+       (define-values (wasm-bytes out) (assemble-wat-with-wabt (wasm-module->wat wasm-mod)))
+       (when wasm-bytes
+         (check-false (wasm-has-import-section? wasm-bytes))
+         (check-equal? (output-lines out) '("main() => i32:42"))))))
+
   (test-case "Scope guards: transitive graphs, self-cycles, and non-i32 library exports are rejected"
     (define leaf-source
       #<<LEAF
@@ -423,4 +501,33 @@ BOXAPP
         (λ (e)
           (and (exn:fail:syntax? e)
                (regexp-match? #rx"monomorphic i32 exports from library" (exn-message e))))
+        (λ () (compile-exp-two-file-wasm (build-path dir "app.rkt"))))))
+
+    ;; Entry nominal/struct declaration is rejected symmetrically (cannot be shadowed by scalar import).
+    (define wrap-lib-source
+      #<<WRAPLIB
+#lang pre-racket/base
+(provide wrap)
+(: wrap (-> i32 i32))
+(define (wrap x) (i32+ x 1))
+WRAPLIB
+      )
+    (define entry-nom-app
+      #<<NOMAPP
+#lang pre-racket/base
+(require "wrap-lib.rkt")
+(struct wrap ([v : i32]) #:type-name Wrap)
+(: main (-> i32))
+(define (main) (wrap 41))
+NOMAPP
+      )
+    (with-temp-files
+     (list (cons "wrap-lib.rkt" wrap-lib-source)
+           (cons "app.rkt" entry-nom-app))
+     (λ (dir)
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"entry nominal/struct declarations are out of scope"
+                              (exn-message e))))
         (λ () (compile-exp-two-file-wasm (build-path dir "app.rkt"))))))))
