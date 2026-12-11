@@ -19,17 +19,26 @@
 (provide check-module
          (struct-out checked-module))
 
-(define (check-module parsed #:tier [tier (current-pre-racket-tier)])
+(define (check-module parsed
+                      #:tier [tier (current-pre-racket-tier)]
+                      #:imported-schemes [imported-schemes (hasheq)])
   (parameterize ([current-pre-racket-tier tier])
     (match-define (program definitions operations) parsed)
     (define builtin-schemes
       (for/fold ([schemes primitive-types]) ([(name op) (in-hash operations)])
         (hash-set schemes name (nominal-operation-scheme op))))
+    (define base-schemes
+      (for/fold ([schemes builtin-schemes]) ([(name scheme) (in-hash imported-schemes)])
+        (hash-set schemes name scheme)))
     (define schemes
-      (for/fold ([schemes builtin-schemes]) ([def (in-list definitions)])
+      (for/fold ([schemes base-schemes]) ([def (in-list definitions)])
         (define name (definition-name def))
         (when (hash-has-key? primitive-types name)
           (raise-syntax-error 'pre-racket "cannot redefine a primitive" (definition-source def)))
+        (when (hash-has-key? imported-schemes name)
+          (raise-syntax-error 'pre-racket
+                              (format "cannot redefine imported function: ~a" name)
+                              (definition-source def)))
         (hash-set schemes name (definition-scheme def))))
     (define results (make-hasheq))
     (define dead (make-hasheq))

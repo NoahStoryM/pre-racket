@@ -266,9 +266,13 @@
 
 (define-syntax (pre-racket-expand-only-module stx)
   (syntax-parse stx
-    [(_ tier:id form ...)
+    [(_ tier:id (imp:id ...) form ...)
      (define tier-sym (syntax-e #'tier))
-     (define expanded (expand-module (syntax->list #'(form ...)) #:tier tier-sym))
+     (define imported-names (map syntax-e (syntax->list #'(imp ...))))
+     (define expanded
+       (expand-module (syntax->list #'(form ...))
+                      #:tier tier-sym
+                      #:imported-names imported-names))
      #`(rkt:begin
          (define expanded-forms (list #,@(for/list ([f (in-list expanded)])
                                            #`(quote-syntax #,f))))
@@ -290,11 +294,19 @@
    (λ (tier-id forms)
      #`(pre-racket-compile-module #,tier-id #,(datum->syntax stx 'wat) #,@forms))))
 
-(define-for-syntax (make-tier-expand-module-begin stx tier)
+(define-for-syntax (make-tier-expand-module-begin stx tier [imported-ids '()])
   (emit-tier-module-begin
    stx tier
    (λ (tier-id forms)
-     #`(pre-racket-expand-only-module #,tier-id #,@forms))))
+     #`(pre-racket-expand-only-module #,tier-id (#,@imported-ids) #,@forms))))
+
+(define-for-syntax (make-tier-expand-with-imports-module-begin stx tier)
+  (syntax-parse stx
+    [(mb (imp:id ...) form ...)
+     (make-tier-expand-module-begin
+      (datum->syntax stx (cons #'mb (syntax->list #'(form ...))) stx stx)
+      tier
+      (syntax->list #'(imp ...)))]))
 
 (define-syntax (kernel-module-begin stx) (make-tier-module-begin stx 'kernel))
 (define-syntax (base-module-begin stx) (make-tier-module-begin stx 'base))
@@ -303,6 +315,13 @@
 (define-syntax (kernel-expand-module-begin stx) (make-tier-expand-module-begin stx 'kernel))
 (define-syntax (base-expand-module-begin stx) (make-tier-expand-module-begin stx 'base))
 (define-syntax (pre-racket-expand-module-begin stx) (make-tier-expand-module-begin stx 'main))
+
+(define-syntax (kernel-expand-with-imports-module-begin stx)
+  (make-tier-expand-with-imports-module-begin stx 'kernel))
+(define-syntax (base-expand-with-imports-module-begin stx)
+  (make-tier-expand-with-imports-module-begin stx 'base))
+(define-syntax (pre-racket-expand-with-imports-module-begin stx)
+  (make-tier-expand-with-imports-module-begin stx 'main))
 
 ;; Front-end-only module languages sharing the exact same prelude macros, phase-1
 ;; bindings, and define-syntax expansion as #lang pre-racket/kernel, pre-racket/base, and pre-racket.
@@ -319,6 +338,23 @@
 (module+ expand-lang
   (require (for-syntax racket/base syntax/parse))
   (provide (rename-out [pre-racket-expand-module-begin #%module-begin])
+           let let* let*-values absurd tag match* match/values match-let* match-let*-values cond else and or
+           (for-syntax (all-from-out racket/base)
+                       (all-from-out syntax/parse))))
+
+(module+ expand-kernel-with-imports-lang
+  (provide (rename-out [kernel-expand-with-imports-module-begin #%module-begin])))
+
+(module+ expand-base-with-imports-lang
+  (require (for-syntax racket/base syntax/parse))
+  (provide (rename-out [base-expand-with-imports-module-begin #%module-begin])
+           let let* let*-values absurd tag match* match/values match-let* match-let*-values cond else and or
+           (for-syntax (all-from-out racket/base)
+                       (all-from-out syntax/parse))))
+
+(module+ expand-with-imports-lang
+  (require (for-syntax racket/base syntax/parse))
+  (provide (rename-out [pre-racket-expand-with-imports-module-begin #%module-begin])
            let let* let*-values absurd tag match* match/values match-let* match-let*-values cond else and or
            (for-syntax (all-from-out racket/base)
                        (all-from-out syntax/parse))))

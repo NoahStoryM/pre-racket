@@ -280,6 +280,43 @@ APP
            (check-false (wasm-has-import-section? wasm-bytes))
            (check-equal? (output-lines out) '("main() => i32:42")))))))
 
+    ;; Real recursing local named-let loop alongside an imported `tick.1` call:
+    ;; verifies local loop recursion still targets the loop while `(tick.1 acc)`
+    ;; calls the imported library function (3 + 39 = 42).
+    (define loop-lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide tick.1)
+(: tick.1 (-> i32 i32))
+(define (tick.1 x) (i32+ x 39))
+LIB
+      )
+    (define loop-app-source
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (let ([tick 3])
+    (let tick : i32 ([n : i32 tick] [acc : i32 0])
+      (if (i32= n 0)
+          (tick.1 acc)
+          (tick (i32- n 1) (i32+ acc 1))))))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" loop-lib-source)
+           (cons "app.rkt" loop-app-source))
+     (λ (dir)
+       (define app-path (build-path dir "app.rkt"))
+       (for ([opt? (in-list '(#f #t))])
+         (define wasm-mod (compile-exp-two-file-wasm app-path #:opt? opt?))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+         (define-values (wasm-bytes out) (assemble-wat-with-wabt (wasm-module->wat wasm-mod)))
+         (when wasm-bytes
+           (check-false (wasm-has-import-section? wasm-bytes))
+           (check-equal? (output-lines out) '("main() => i32:42")))))))
+
   (test-case "Unexported-function control: entry cannot call or re-export private library function"
     (define lib-source
       #<<LIB
@@ -399,7 +436,8 @@ APP
        (check-exn
         (λ (e)
           (and (exn:fail:syntax? e)
-               (regexp-match? #rx"refusing to load host module" (exn-message e))))
+               (regexp-match? #rx"refusing to load host module" (exn-message e))
+               (regexp-match? #rx"for-syntax" (exn-message e))))
         (λ () (compile-exp-two-file-wasm (build-path dir "app.rkt"))))
        ;; Neither phase-0 nor phase-1 code of host.rkt may have executed.
        (check-false (file-exists? p0-sentinel))
@@ -594,4 +632,151 @@ NOMAPP
           (and (exn:fail:syntax? e)
                (regexp-match? #rx"entry nominal/struct declarations are out of scope"
                               (exn-message e))))
-        (λ () (compile-exp-two-file-wasm (build-path dir "app.rkt"))))))))
+        (λ () (compile-exp-two-file-wasm (build-path dir "app.rkt")))))))
+
+  (test-case "Explicit imported checking: type mismatch on imported call reports entry source location"
+    (define lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 1))
+LIB
+      )
+    (define bad-call-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (inc #t))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt" bad-call-app))
+     (λ (dir)
+       (define app-path (build-path dir "app.rkt"))
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (pair? (exn:fail:syntax-exprs e))
+               (let ([stx (car (exn:fail:syntax-exprs e))])
+                 (and (equal? (syntax-source stx) app-path)
+                      (equal? (syntax-line stx) 5)))))
+        (λ () (compile-exp-two-file-wasm app-path)))))
+
+  (test-case "Type-alias / imported-function collision: public imports reject plain & parameterized entry aliases; private lib names do not; single-file still rejects"
+    (define step-lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide step)
+(: step (-> i32 i32))
+(define (step x) (i32+ x 1))
+LIB
+      )
+    ;; 1. Plain entry type alias colliding with public import `step` is rejected at alias name srcloc.
+    (define plain-alias-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type step i32)
+(: main (-> step))
+(define (main) (step 41))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" step-lib-source)
+           (cons "app.rkt" plain-alias-app))
+     (λ (dir)
+       (define app-path (build-path dir "app.rkt"))
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"type alias step conflicts with imported function" (exn-message e))
+               (pair? (exn:fail:syntax-exprs e))
+               (let ([stx (car (exn:fail:syntax-exprs e))])
+                 (and (equal? (syntax-source stx) app-path)
+                      (equal? (syntax-line stx) 3)
+                      (equal? (syntax-column stx) 13)))))
+        (λ () (compile-exp-two-file-wasm app-path)))))
+
+    ;; 2. Parameterized entry type alias colliding with public import `step` is rejected at alias name srcloc.
+    (define param-alias-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type (step a) a)
+(: main (-> (step i32)))
+(define (main) (step 41))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" step-lib-source)
+           (cons "app.rkt" param-alias-app))
+     (λ (dir)
+       (define app-path (build-path dir "app.rkt"))
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"type alias step conflicts with imported function" (exn-message e))
+               (pair? (exn:fail:syntax-exprs e))
+               (let ([stx (car (exn:fail:syntax-exprs e))])
+                 (and (equal? (syntax-source stx) app-path)
+                      (equal? (syntax-line stx) 3)
+                      (equal? (syntax-column stx) 14)))))
+        (λ () (compile-exp-two-file-wasm app-path)))))
+
+    ;; 3. Control: library provides `run` and keeps `step` private -> entry `(define-type step i32)`
+    ;; succeeds, returns 42, zero Wasm imports, only `main` exported.
+    (define private-step-lib
+      #<<LIB
+#lang pre-racket/base
+(provide run)
+(: step (-> i32 i32))
+(define (step x) (i32+ x 1))
+(: run (-> i32 i32))
+(define (run x) (step x))
+LIB
+      )
+    (define private-step-app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type step i32)
+(: main (-> step))
+(define (main) (run 41))
+APP
+      )
+    (with-temp-files
+     (list (cons "lib.rkt" private-step-lib)
+           (cons "app.rkt" private-step-app))
+     (λ (dir)
+       (define app-path (build-path dir "app.rkt"))
+       (for ([opt? (in-list '(#f #t))])
+         (define wasm-mod (compile-exp-two-file-wasm app-path #:opt? opt?))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm-mod)) '("main"))
+         (define-values (wasm-bytes out) (assemble-wat-with-wabt (wasm-module->wat wasm-mod)))
+         (when wasm-bytes
+           (check-false (wasm-has-import-section? wasm-bytes))
+           (check-equal? (output-lines out) '("main() => i32:42"))))))
+
+    ;; 4. Single-file control: existing function/type-alias collision rule still rejects.
+    (define single-collision-source
+      #<<SINGLE
+#lang pre-racket/base
+(define-type step i32)
+(: step (-> i32 i32))
+(define (step x) (i32+ x 1))
+(: main (-> step))
+(define (main) (step 41))
+SINGLE
+      )
+    (with-temp-files
+     (list (cons "single.rkt" single-collision-source))
+     (λ (dir)
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"function name conflicts with a type alias" (exn-message e))))
+        (λ () (compile-exp-two-file-wasm (build-path dir "single.rkt"))))))))
