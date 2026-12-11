@@ -41,37 +41,31 @@
                  (loop (+ (add1 j) next-size)))
              (read-uleb (add1 j) (+ shift 7) next-size)))])))
 
-(define (compile-wat-to-wasm-bytes wat)
-  (define-values (wat2wasm wasm-validate _wasm-interp)
-    (require-or-find-wabt "tests/compile-time-modules.rkt"))
-  (and wat2wasm
-       (let ([dir (make-temporary-file "pre-racket-slice-b-wasm-~a" 'directory)])
-         (dynamic-wind
-           void
-           (λ ()
-             (define wat-path (build-path dir "program.wat"))
-             (define wasm-path (build-path dir "program.wasm"))
-             (display-to-file wat wat-path)
-             (run-tool wat2wasm wat-path "-o" wasm-path)
-             (when wasm-validate (run-tool wasm-validate wasm-path))
-             (file->bytes wasm-path))
-           (λ () (delete-directory/files dir))))))
+(define (output-has-exact-line? text expected-line)
+  (and (member expected-line (string-split (string-replace text "\r" "") "\n")) #t))
 
-(define (run-wat-with-wabt wat)
+(define (assemble-wat-with-wabt wat #:run? [run? #t])
   (define-values (wat2wasm wasm-validate wasm-interp)
     (require-or-find-wabt "tests/compile-time-modules.rkt"))
-  (and wat2wasm wasm-interp
-       (let ([dir (make-temporary-file "pre-racket-slice-b-wabt-~a" 'directory)])
-         (dynamic-wind
-           void
-           (λ ()
-             (define wat-path (build-path dir "program.wat"))
-             (define wasm-path (build-path dir "program.wasm"))
-             (display-to-file wat wat-path)
-             (run-tool wat2wasm wat-path "-o" wasm-path)
-             (when wasm-validate (run-tool wasm-validate wasm-path))
-             (run-tool wasm-interp "-V" "200000" "--run-all-exports" wasm-path))
-           (λ () (delete-directory/files dir))))))
+  (if (and wat2wasm (or (not run?) wasm-interp))
+      (let ([dir (make-temporary-file "pre-racket-slice-b-wabt-~a" 'directory)])
+        (dynamic-wind
+          void
+          (λ ()
+            (define wat-path (build-path dir "program.wat"))
+            (define wasm-path (build-path dir "program.wasm"))
+            (display-to-file wat wat-path)
+            (run-tool wat2wasm wat-path "-o" wasm-path)
+            (when wasm-validate (run-tool wasm-validate wasm-path))
+            (values (file->bytes wasm-path)
+                    (and run?
+                         (run-tool wasm-interp "-V" "200000" "--run-all-exports" wasm-path))))
+          (λ () (delete-directory/files dir))))
+      (values #f #f)))
+
+(define (run-wat-with-wabt wat)
+  (define-values (_wasm out) (assemble-wat-with-wabt wat #:run? #t))
+  out)
 
 (define (with-two-file-fixture files proc)
   (define dir (make-temporary-file "pre-racket-slice-b-~a" 'directory))
@@ -478,9 +472,17 @@ FACADE
 (define (hand-default) 7)
 PROG
       )
+    ;; Full-line matcher controls: reject wrong prefix/suffix while matching exact export lines.
+    (check-false (output-has-exact-line? "other-from-reexport() => i32:137\n"
+                                         "from-reexport() => i32:137"))
+    (check-false (output-has-exact-line? "x-hand-default() => i32:7\n"
+                                         "hand-default() => i32:7"))
+    (check-false (output-has-exact-line? "from-reexport() => i32:1370\n"
+                                         "from-reexport() => i32:137"))
+
     ;; Positive control: verify binary Import-section detector catches a real Wasm import.
-    (define import-control-wasm
-      (compile-wat-to-wasm-bytes "(module (import \"env\" \"f\" (func)))"))
+    (define-values (import-control-wasm _unused)
+      (assemble-wat-with-wabt "(module (import \"env\" \"f\" (func)))" #:run? #f))
     (when import-control-wasm
       (check-true (wasm-has-import-section? import-control-wasm)))
 
@@ -491,15 +493,13 @@ PROG
      (λ (dir links-path)
        ;; 1. Real #lang pre-racket/base reader & module expander
        (define lang-wat (eval-lang-fixture dir links-path "prog.rkt"))
-       (define lang-wasm (compile-wat-to-wasm-bytes lang-wat))
+       (define-values (lang-wasm lang-out) (assemble-wat-with-wabt lang-wat))
        (when lang-wasm
-         (check-false (wasm-has-import-section? lang-wasm)))
-       (define lang-out (run-wat-with-wabt lang-wat))
-       (when lang-out
-         (check-regexp-match #rx"from-reexport\\(\\) => i32:137" lang-out)
-         (check-regexp-match #rx"hand-default\\(\\) => i32:7" lang-out))
+         (check-false (wasm-has-import-section? lang-wasm))
+         (check-true (output-has-exact-line? lang-out "from-reexport() => i32:137"))
+         (check-true (output-has-exact-line? lang-out "hand-default() => i32:7")))
 
-       ;; 2. Compiler API (Path A + opt?=#f/#t WABT + Wasm Import-section check)
+       ;; 2. Compiler API (Path A + opt?=#f/#t WABT + Wasm Import-section check on one binary)
        (define prog-path (build-path dir "prog.rkt"))
        (define-values (tier forms) (read-file-forms prog-path))
        (parameterize ([current-load-relative-directory dir])
@@ -508,10 +508,8 @@ PROG
          (check-equal? (eval-pre-racket-export checked 'hand-default '()) (eval-ok '(7)))
          (for ([opt? (in-list '(#f #t))])
            (define wat (compile-pre-racket forms #:tier tier #:opt? opt?))
-           (define wasm-bytes (compile-wat-to-wasm-bytes wat))
+           (define-values (wasm-bytes out) (assemble-wat-with-wabt wat))
            (when wasm-bytes
-             (check-false (wasm-has-import-section? wasm-bytes)))
-           (define out (run-wat-with-wabt wat))
-           (when out
-             (check-regexp-match #rx"from-reexport\\(\\) => i32:137" out)
-             (check-regexp-match #rx"hand-default\\(\\) => i32:7" out))))))))
+             (check-false (wasm-has-import-section? wasm-bytes))
+             (check-true (output-has-exact-line? out "from-reexport() => i32:137"))
+             (check-true (output-has-exact-line? out "hand-default() => i32:7")))))))))
