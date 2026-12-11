@@ -102,13 +102,21 @@
           (port->list (λ (p) (read-syntax path p)) in)))
       (values tier forms))))
 
-(define (expand-pre-racket-forms forms tier source-dir)
-  (parameterize ([current-namespace expand-namespace]
-                 [current-load-relative-directory source-dir])
-    (define mod-name (gensym 'pre-racket-exp-mod))
-    (define stripped (map strip-context forms))
-    (eval (datum->syntax #f (list* #'module mod-name (tier-expand-lang tier) stripped)))
-    (dynamic-require `',mod-name 'expanded-forms)))
+(define (expand-pre-racket-forms forms tier source-dir #:imported-names [imported-names '()])
+  ;; Register visible imported function names in `top-level-names` during entry
+  ;; expansion via stub definitions that are stripped immediately afterward, so
+  ;; local/named-let α-renaming (`fresh-name!`) never captures an imported name.
+  (define stub-forms
+    (for/list ([sym (in-list imported-names)])
+      (datum->syntax #f `(define (,sym) 0))))
+  (define raw-expanded
+    (parameterize ([current-namespace expand-namespace]
+                   [current-load-relative-directory source-dir])
+      (define mod-name (gensym 'pre-racket-exp-mod))
+      (define stripped (map strip-context (append stub-forms forms)))
+      (eval (datum->syntax #f (list* #'module mod-name (tier-expand-lang tier) stripped)))
+      (dynamic-require `',mod-name 'expanded-forms)))
+  (drop raw-expanded (length stub-forms)))
 
 ;; Separate experimental phase-0 (require "rel.rkt") and (provide id ...)
 ;; directives from standard PreRacket body forms (including (require (for-syntax ...))).
@@ -276,43 +284,46 @@
   (define-values (phase0-reqs entry-provided-ids entry-body-forms)
     (partition-module-forms entry-raw-forms entry-tier 'entry))
 
-  (define entry-expanded (expand-pre-racket-forms entry-body-forms entry-tier entry-dir))
-  (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
-    (raise-syntax-error
-     'pre-racket-exp-link
-     "entry nominal/struct declarations are out of scope in the experimental monomorphic i32 prototype"
-     f))
-  (define entry-prog (parse-module entry-expanded #:tier entry-tier))
-  (define entry-defs (program-definitions entry-prog))
-  (define entry-def-table
-    (for/hasheq ([d (in-list entry-defs)])
-      (values (definition-name d) d)))
-
-  ;; Validate optional (provide ...) on entry module: only entry-owned definitions.
-  (for ([id (in-list entry-provided-ids)])
-    (define sym (syntax-e id))
-    (unless (hash-has-key? entry-def-table sym)
-      (raise-syntax-error 'pre-racket-exp-link
-                          (format "entry provide refers to undefined local function: ~a" sym)
-                          id)))
-
-  (define entry-export-name-set
-    (if (null? entry-provided-ids)
-        (for/set ([d (in-list entry-defs)]
-                  #:when (scalar-export-scheme? (definition-scheme d)))
-          (symbol->string (definition-name d)))
-        (for/set ([id (in-list entry-provided-ids)])
-          (define sym (syntax-e id))
-          (define def (hash-ref entry-def-table sym))
-          (unless (scalar-export-scheme? (definition-scheme def))
-            (raise-syntax-error
-             'pre-racket-exp-link
-             (format "entry exported function ~a must have a monomorphic i32 signature" sym)
-             id))
-          (symbol->string sym))))
+  (define (prepare-entry imported-names)
+    (define entry-expanded
+      (expand-pre-racket-forms entry-body-forms entry-tier entry-dir
+                               #:imported-names imported-names))
+    (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
+      (raise-syntax-error
+       'pre-racket-exp-link
+       "entry nominal/struct declarations are out of scope in the experimental monomorphic i32 prototype"
+       f))
+    (define entry-prog (parse-module entry-expanded #:tier entry-tier))
+    (define entry-defs (program-definitions entry-prog))
+    (define entry-def-table
+      (for/hasheq ([d (in-list entry-defs)])
+        (values (definition-name d) d)))
+    ;; Validate optional (provide ...) on entry module: only entry-owned definitions.
+    (for ([id (in-list entry-provided-ids)])
+      (define sym (syntax-e id))
+      (unless (hash-has-key? entry-def-table sym)
+        (raise-syntax-error 'pre-racket-exp-link
+                            (format "entry provide refers to undefined local function: ~a" sym)
+                            id)))
+    (define entry-export-name-set
+      (if (null? entry-provided-ids)
+          (for/set ([d (in-list entry-defs)]
+                    #:when (scalar-export-scheme? (definition-scheme d)))
+            (symbol->string (definition-name d)))
+          (for/set ([id (in-list entry-provided-ids)])
+            (define sym (syntax-e id))
+            (define def (hash-ref entry-def-table sym))
+            (unless (scalar-export-scheme? (definition-scheme def))
+              (raise-syntax-error
+               'pre-racket-exp-link
+               (format "entry exported function ~a must have a monomorphic i32 signature" sym)
+               id))
+            (symbol->string sym))))
+    (values entry-prog entry-defs entry-export-name-set))
 
   (cond
     [(null? phase0-reqs)
+     (define-values (entry-prog _entry-defs entry-export-name-set) (prepare-entry '()))
      (values (check-module entry-prog #:tier entry-tier) entry-export-name-set)]
     [else
      (define req-stx (car phase0-reqs))
@@ -326,7 +337,8 @@
      (define-values (_lib-reqs lib-provided-ids lib-body-forms)
        (partition-module-forms lib-raw-forms lib-tier 'library))
 
-     ;; Expand, parse, and type-check the library module independently first.
+     ;; Expand, parse, and type-check the library module independently first so
+     ;; its visible exports participate in entry α-renaming.
      (define lib-expanded (expand-pre-racket-forms lib-body-forms lib-tier lib-dir))
      (define lib-prog (parse-module lib-expanded #:tier lib-tier))
      (for ([f (in-list lib-expanded)] #:when (nominal-declaration? f))
@@ -360,6 +372,9 @@
                   sym)
           id))
        (hash-set! lib-provided-syms sym #t))
+
+     (define-values (entry-prog entry-defs entry-export-name-set)
+       (prepare-entry (sort (hash-keys lib-provided-syms) symbol<?)))
 
      ;; Collision check: entry module cannot define a top-level function with the
      ;; same name as an imported library export.
