@@ -182,6 +182,11 @@
                    [current-load-relative-directory lib-dir]
                    [current-module-declare-name #f]
                    [current-module-declare-source #f])
+      ;; Visit only our fixed expansion language with Racket's normal loader.
+      ;; Otherwise the helper hook recompiles the compiler itself from source.
+      ;; Keep the namespace fresh and all user forms inside the hook: even an
+      ;; installed package can supply a mutable for-syntax dependency.
+      (dynamic-require lang-spec (void))
       (call-with-source-module-loads
        (lambda ()
          (define mod-name (gensym 'pre-racket-lib-mod))

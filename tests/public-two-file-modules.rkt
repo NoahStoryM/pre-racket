@@ -11,6 +11,7 @@
          racket/string
          racket/system
          rackunit
+         (only-in setup/dirs find-config-dir)
          "../main.rkt"
          "../private/ast.rkt"
          "../private/check.rkt"
@@ -673,6 +674,68 @@ APP
        (define helper-path (build-path proj-dir "lib-helper.rkt"))
        (replace-after-build helper-v3 helper-path)
        (check-api "main() => i32:45"))))
+
+  (test-case "Only the compiler is preloaded, not helpers under the installation pkgs-dir"
+    (define app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+      )
+    (with-temp-tree
+     (list (cons "app.rkt" app))
+     (lambda (root _links-path)
+       (define collects (build-path root "collects"))
+       (make-directory* collects)
+       (make-file-or-directory-link (simplify-path repo-root) (build-path collects "pre-racket"))
+       ;; Override only pkgs-dir for the child process. Never edit the installation.
+       (define cfg (find-config-dir))
+       (define config (and cfg (build-path cfg "config.rktd")))
+       (define pkgs (build-path root "pkgs"))
+       (define helper (build-path pkgs "custom" "installed-helper.rkt"))
+       (make-parent-directory* helper)
+       (write-to-file
+        (hash-set (if (and config (file-exists? config)) (file->value config) #hash())
+                  'pkgs-dir (path->string pkgs))
+        (build-path root "config.rktd"))
+       (check-equal?
+        (run-with-pltcollects root collects "racket" "-G" root "-l" "racket/base" "-l" "setup/dirs"
+                              "-e" "(display (find-pkgs-dir))")
+        (path->string (simplify-path pkgs)))
+       (display-to-file
+        (format #<<LIB
+#lang pre-racket/base
+(require (for-syntax (file ~s)))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx [(_ x:expr) #`(i32+ x #,step)]))
+(: inc (-> i32 i32))
+(define (inc x) (add-step x))
+LIB
+                (path->string helper))
+        (build-path root "lib.rkt"))
+       (define (build step expected)
+         (display-to-file (format "#lang racket/base\n(provide step)\n(define step ~a)\n" step)
+                          helper #:exists 'truncate)
+         (run-with-pltcollects root collects "racket" "-G" root "-l" "raco/main" "-N" "raco"
+                               "--" "make" "app.rkt")
+         (define dep (file->string (build-path root "compiled" "app_rkt.dep")))
+         (check-regexp-match #rx"installed-helper\\.rkt" dep)
+         ;; Guard the cold path structurally rather than imposing a wall-clock threshold.
+         (check-false (regexp-match? #rx"\\(ext [^)]*private[^)]*(check|lower)\\.rkt" dep))
+         (define wat (run-with-pltcollects root collects "racket" "-G" root "app.rkt"))
+         (define-values (bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when bytes (check-equal? (output-lines out) (list expected))))
+       (build 1 "main() => i32:42")
+       (define entry-zo (build-path root "compiled" "app_rkt.zo"))
+       (let wait ()
+         (when (<= (current-seconds) (file-or-directory-modify-seconds entry-zo))
+           (sleep 0.05)
+           (wait)))
+       (build 5 "main() => i32:46"))))
 
   (test-case "Rebuilding the entry ignores a stale precompiled host helper"
     (define app
