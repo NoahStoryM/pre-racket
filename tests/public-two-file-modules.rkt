@@ -642,12 +642,34 @@ APP
        (check-equal? (file-or-directory-modify-seconds app-zo) zo-mtime-before)
        (run-compiled-app-and-check "main() => i32:42")
 
+       ;; Racket's external file dependencies use whole-second mtimes.
+       ;; For cache behavior, make each observed source edit strictly newer.
+       (define (replace-after-build source path)
+         (let wait ()
+           (when (<= (current-seconds) (file-or-directory-modify-seconds app-zo))
+             (sleep 0.05)
+             (wait)))
+         (display-to-file source path #:exists 'truncate))
        ;; 3. Edit direct runtime library (+1 -> +2), keep compiled/ cache -> 43
-       (display-to-file lib-v2 (build-path proj-dir "lib.rkt") #:exists 'truncate)
+       (replace-after-build lib-v2 (build-path proj-dir "lib.rkt"))
        (run-with-pltcollects proj-dir collects-dir "raco" "make" "app.rkt")
        (run-compiled-app-and-check "main() => i32:43")
 
        ;; 4. Edit library's relative for-syntax helper (lib-step 0 -> 1), keep compiled/ cache -> 44
-       (display-to-file helper-v2 (build-path proj-dir "lib-helper.rkt") #:exists 'truncate)
+       (replace-after-build helper-v2 (build-path proj-dir "lib-helper.rkt"))
        (run-with-pltcollects proj-dir collects-dir "raco" "make" "app.rkt")
-       (run-compiled-app-and-check "main() => i32:44")))))
+       (run-compiled-app-and-check "main() => i32:44")
+
+       ;; Both calls share this Racket process, not a cached helper instance.
+       (define-values (tier forms) (read-file-forms (build-path proj-dir "app.rkt")))
+       (define (check-api expected)
+         (for ([opt? '(#f #t)])
+           (define wat (compile-pre-racket forms #:tier tier #:opt? opt?))
+           (define-values (bytes out)
+             (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+           (when bytes (check-equal? (output-lines out) (list expected)))))
+       (check-api "main() => i32:44")
+       (define helper-v3 (regexp-replace #rx"lib-step 1" helper-v2 "lib-step 2"))
+       (define helper-path (build-path proj-dir "lib-helper.rkt"))
+       (replace-after-build helper-v3 helper-path)
+       (check-api "main() => i32:45")))))

@@ -119,12 +119,11 @@
                   [begin rkt:begin]
                   [require rkt:require]
                   [for-syntax rkt:for-syntax]
-                  [for-label rkt:for-label]
-                  [only-in rkt:only-in]
                   [file rkt:file])
          (submod "." prelude)
          "wasm-ir.rkt"
          (for-syntax racket/base
+                     compiler/cm-accomplice
                      racket/match
                      racket/path
                      syntax/parse
@@ -170,22 +169,6 @@
    (module-path-index-resolve
     (variable-reference->module-path-index (#%variable-reference)))))
 
-(define-for-syntax (compiled-module-for-syntax-paths compiled-mod)
-  (define seen (make-hash))
-  (define paths '())
-  (for ([phase+mpis (in-list (module-compiled-imports compiled-mod))]
-        #:when (let ([ph (car phase+mpis)]) (and (exact-integer? ph) (>= ph 1))))
-    (for ([mpi (in-list (cdr phase+mpis))])
-      (define resolved (resolved-module-path-name (module-path-index-resolve mpi)))
-      (define p (if (pair? resolved) (car resolved) resolved))
-      (when (and (path? p)
-                 (complete-path? p)
-                 (not (equal? p self-language-path))
-                 (not (hash-has-key? seen p)))
-        (hash-set! seen p #t)
-        (set! paths (cons p paths)))))
-  (reverse paths))
-
 (define-for-syntax (expand-library-forms forms tier lib-dir)
   (define submod-name
     (case tier
@@ -193,17 +176,27 @@
       [(base) 'expand-base-lang]
       [(main) 'expand-lang]))
   (define lang-spec `(submod (file ,(path->string self-language-path)) ,submod-name))
+  (define original-loader (current-load/use-compiled))
+  (define dependencies (make-hash))
+  (define (record-load path name)
+    ;; Preserve the actual import's normal loading/expansion. Observe source
+    ;; paths here (including helpers required by another helper) rather than
+    ;; adding an import to the resulting entry module.
+    (when (and (path? path) name)
+      (define absolute (simplify-path (path->complete-path path)))
+      (when (file-exists? absolute)
+        (hash-set! dependencies absolute #t)))
+    (original-loader path name))
   (parameterize ([current-namespace (make-base-namespace)]
+                 [current-load/use-compiled record-load]
                  [current-load-relative-directory lib-dir]
                  [current-module-declare-name #f]
                  [current-module-declare-source #f])
     (define mod-name (gensym 'pre-racket-lib-mod))
     (define stripped (map strip-context forms))
-    (define compiled-mod
-      (compile (datum->syntax #f (list* #'module mod-name lang-spec stripped))))
-    (define for-syntax-paths (compiled-module-for-syntax-paths compiled-mod))
-    (eval compiled-mod)
-    (values (dynamic-require `',mod-name 'expanded-forms) for-syntax-paths)))
+    (eval (datum->syntax #f (list* #'module mod-name lang-spec stripped)))
+    (define expanded (dynamic-require `',mod-name 'expanded-forms))
+    (values expanded (hash-keys dependencies))))
 
 (define-for-syntax (parse-provide-ids forms)
   (define provided-ids '())
@@ -389,13 +382,9 @@
                                      #:who 'pre-racket))
           (lower-linked-wasm merged-checked entry-export-name-set)]))
      (define wat-str (wasm-module->wat lowered))
-     ;; Let Racket's compiler track the helper and its dependencies, without
-     ;; bringing bindings into scope or instantiating the helper again.
-     (define dep-requires
-       (for/list ([p (in-list lib-for-syntax-paths)])
-         #`(rkt:require (rkt:for-label (rkt:only-in (rkt:file #,(path->string p)))))))
+     (for ([p (in-list lib-for-syntax-paths)])
+       (register-external-file p))
      #`(rkt:begin
-         #,@dep-requires
          (define result '#,wat-str)
          (provide (rename-out [result wat-id]))
          (module+ pre-racket-wasm

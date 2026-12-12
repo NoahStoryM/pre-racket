@@ -31,7 +31,7 @@
 
 (define base-namespace (current-namespace))
 
-(define compile-namespace
+(define (make-compile-namespace)
   (let ([ns (make-base-empty-namespace)])
     (namespace-attach-module base-namespace 'racket/base ns)
     (namespace-attach-module base-namespace 'syntax/parse ns)
@@ -48,13 +48,6 @@
     (namespace-attach-module base-namespace base-path ns)
     ns))
 
-(define (tier-lang tier)
-  (case tier
-    [(kernel) `(file ,(path->string kernel-path))]
-    [(base) `(file ,(path->string base-path))]
-    [(main) `(file ,(path->string language-path))]
-    [else (raise-argument-error 'pre-racket "(or/c 'kernel 'base 'main)" tier)]))
-
 (define (tier-expand-lang tier #:with-imports? [with-imports? #f])
   (case tier
     [(kernel)
@@ -68,14 +61,8 @@
               ,(if with-imports? 'expand-with-imports-lang 'expand-lang))]
     [else (raise-argument-error 'pre-racket "(or/c 'kernel 'base 'main)" tier)]))
 
-(define (eval-pre-racket-module forms [lang (tier-lang 'main)])
-  (define mod-name (gensym 'pre-racket-program))
-  (define stripped (map strip-context forms))
-  (eval (datum->syntax #f (list* #'module mod-name lang stripped)))
-  mod-name)
-
 (define (expand-forms-in-dir forms tier source-dir #:imported-names [imported-names '()])
-  (parameterize ([current-namespace compile-namespace]
+  (parameterize ([current-namespace (make-compile-namespace)]
                  [current-load-relative-directory source-dir])
     (define mod-name (gensym 'pre-racket-program))
     (define stripped (map strip-context forms))
@@ -131,25 +118,16 @@
 ;; Compile a list of PreRacket source forms represented by syntax objects through
 ;; the same hygienic macro expander and compiler pipeline as #lang pre-racket.
 (define (compile-pre-racket forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
-  (if opt?
-      (parameterize ([current-namespace compile-namespace]
-                     [current-load-relative-directory (resolve-load-dir forms)])
-        (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
-        (dynamic-require `',mod-name 'wat))
-      (wasm-module->wat (compile-pre-racket-wasm forms #:tier tier #:opt? #f))))
+  (wasm-module->wat (compile-pre-racket-wasm forms #:tier tier #:opt? opt?)))
 
-;; Lower a list of PreRacket source forms through the same #lang pre-racket front-end
-;; pipeline and return the structured wasm-module IR directly.
+;; Run the same checked expansion regardless of the optimization flag. A host
+;; helper is loaded fresh per expansion, so editing it cannot affect only one
+;; flag when the caller compiles repeatedly in the same Racket process.
 (define (compile-pre-racket-wasm forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
-  (if opt?
-      (parameterize ([current-namespace compile-namespace]
-                     [current-load-relative-directory (resolve-load-dir forms)])
-        (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
-        (dynamic-require `(submod ',mod-name pre-racket-wasm) 'wasm))
-      (let-values ([(checked allowed-exports) (compile-pre-racket-checked+exports forms #:tier tier)])
-        (if allowed-exports
-            (lower-linked-wasm checked allowed-exports #:opt? #f)
-            (lower-to-wasm checked #:opt? #f)))))
+  (define-values (checked allowed-exports) (compile-pre-racket-checked+exports forms #:tier tier))
+  (if allowed-exports
+      (lower-linked-wasm checked allowed-exports #:opt? opt?)
+      (lower-to-wasm checked #:opt? opt?)))
 
 ;; Expand, parse, and check a list of PreRacket source forms through the exact same
 ;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
