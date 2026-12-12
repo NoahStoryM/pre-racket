@@ -532,10 +532,35 @@
      (expression `(call ,(syntax-e head) ,(map subexpression args)) source)]
     [_ (raise-syntax-error 'pre-racket "invalid expression" source)]))
 
-(define (parse-module forms #:tier [tier (current-pre-racket-tier)])
+(define (parse-module forms
+                      #:tier [tier (current-pre-racket-tier)]
+                      #:imported-names [imported-names '()])
   (parameterize ([current-pre-racket-tier tier])
   (define aliases (parse-type-aliases forms #:tier tier))
+  (define imported-set (for/seteq ([s (in-list imported-names)]) s))
+  (unless (set-empty? imported-set)
+    (for ([source (in-list forms)] #:when (type-alias-declaration? source))
+      (define header (cadr (syntax->list source)))
+      (define name-stx (if (identifier? header) header (car (syntax->list header))))
+      (define sym (syntax-e name-stx))
+      (when (set-member? imported-set sym)
+        (raise-syntax-error 'pre-racket
+                            (format "type alias ~a conflicts with imported function" sym)
+                            name-stx))))
   (define-values (nominals operations) (parse-nominals forms aliases #:tier tier))
+  (unless (set-empty? imported-set)
+    (define first-nominal
+      (for/first ([source (in-list forms)] #:when (nominal-declaration? source))
+        source))
+    (for ([sym (in-list imported-names)])
+      (when (hash-has-key? operations sym)
+        (raise-syntax-error 'pre-racket
+                            (format "imported function ~a conflicts with a nominal operation" sym)
+                            first-nominal))
+      (when (hash-has-key? nominals sym)
+        (raise-syntax-error 'pre-racket
+                            (format "imported function ~a conflicts with a nominal type" sym)
+                            first-nominal))))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
