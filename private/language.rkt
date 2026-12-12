@@ -133,7 +133,6 @@
                      "expand.rkt"
                      "link-core.rkt"
                      "lower.rkt"
-                     "structs.rkt"
                      "types.rkt"
                      "wasm-ir.rkt"
                      "wasm-opt.rkt"
@@ -367,15 +366,8 @@
             (expand-module (syntax->list #'(form ...))
                            #:tier tier-sym
                            #:imported-names imported-names))
-          (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
-            (raise-syntax-error
-             'pre-racket
-             "entry nominal/struct declarations are out of scope in the two-file monomorphic i32 slice"
-             f))
-          (define entry-prog
-            (parse-module entry-expanded #:tier tier-sym #:imported-names imported-names))
           (define-values (merged-checked entry-export-name-set)
-            (link-entry-with-library entry-prog tier-sym prov-ids
+            (link-expanded-entry-with-library entry-expanded tier-sym prov-ids
                                      lib-path lib-defs lib-provided-records imported-names
                                      #:who 'pre-racket))
           (lower-linked-wasm merged-checked entry-export-name-set)]))
