@@ -735,4 +735,56 @@ HELPER
        (check-equal? (file->bytes helper-zo) old-helper-zo)
        (define-values (tier forms) (read-file-forms (build-path proj "app.rkt")))
        (for ([opt? '(#f #t)])
-         (check-result (compile-pre-racket forms #:tier tier #:opt? opt?) "main() => i32:43"))))))
+         (check-result (compile-pre-racket forms #:tier tier #:opt? opt?) "main() => i32:43")))))
+
+  (test-case "Replacing a bytecode-only helper invalidates the entry"
+    (define app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+      )
+    (define lib
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx [(_ x:expr) #`(i32+ x #,step)]))
+(: inc (-> i32 i32))
+(define (inc x) (add-step x))
+LIB
+      )
+    (with-temp-tree
+     (list (cons "proj/app.rkt" app) (cons "proj/lib.rkt" lib))
+     (lambda (root _links-path)
+       (define collects-dir (build-path root "collects"))
+       (make-directory* collects-dir)
+       (make-file-or-directory-link (simplify-path repo-root)
+                                    (build-path collects-dir "pre-racket"))
+       (define proj (build-path root "proj"))
+       (define helper-source (build-path proj "helper.rkt"))
+       (define entry-zo (build-path proj "compiled" "app_rkt.zo"))
+       (define (install-helper step)
+         (display-to-file (format "#lang racket/base\n(provide step)\n(define step ~a)\n" step)
+                          helper-source #:exists 'truncate)
+         (run-with-pltcollects proj collects-dir "raco" "make" "helper.rkt")
+         (delete-file helper-source)
+         (check-true (file-exists? (build-path proj "compiled" "helper_rkt.zo"))))
+       (define (check-entry expected)
+         (check-false (file-exists? helper-source))
+         (run-with-pltcollects proj collects-dir "raco" "make" "app.rkt")
+         (define wat (run-with-pltcollects proj collects-dir "racket" "app.rkt"))
+         (define-values (bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when bytes (check-equal? (output-lines out) (list expected))))
+       (install-helper 1)
+       (check-entry "main() => i32:42")
+       (let wait ()
+         (when (<= (current-seconds) (file-or-directory-modify-seconds entry-zo))
+           (sleep 0.05)
+           (wait)))
+       (install-helper 5)
+       (check-entry "main() => i32:46")))))

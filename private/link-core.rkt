@@ -48,16 +48,20 @@
 ;; without source. Observe loads, not artificial dependency imports.
 (define (call-with-source-module-loads thunk [observe void])
   (define original-loader (current-load/use-compiled))
+  (define original-load (current-load))
   (define original-modes (use-compiled-file-paths))
   (define (source-aware-load path name)
-    (define source
-      (and (path? path) name
-           (let ([absolute (simplify-path (path->complete-path path))])
-             (and (file-exists? absolute) absolute))))
-    (when source (observe source))
-    (parameterize ([use-compiled-file-paths (if source '() original-modes)])
+    (define source? (and (path? path) name (file-exists? path)))
+    (parameterize ([use-compiled-file-paths (if source? '() original-modes)])
       (original-loader path name)))
-  (parameterize ([current-load/use-compiled source-aware-load])
+  (define (observe-loaded-file path name)
+    ;; The resolver names the source even when only bytecode exists. At
+    ;; this lower hook, Racket supplies the actual source or .zo it chose.
+    (when (and (path? path) name (file-exists? path))
+      (observe (simplify-path (path->complete-path path))))
+    (original-load path name))
+  (parameterize ([current-load/use-compiled source-aware-load]
+                 [current-load observe-loaded-file])
     (thunk)))
 
 ;; Explicit internal record for a resolved, checked phase-0 imported binding,
