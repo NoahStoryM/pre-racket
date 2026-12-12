@@ -1,0 +1,790 @@
+#lang racket/base
+
+;; End-to-end regressions for PreRacket's real public entry points
+;; (#lang pre-racket* / `racket <file>` CLI and `main.rkt` compiler API)
+;; handling minimal two-file relative `(require "lib.rkt")` and `(provide f)`.
+
+(require racket/file
+         racket/path
+         racket/port
+         racket/runtime-path
+         racket/string
+         racket/system
+         rackunit
+         "../main.rkt"
+         "../private/ast.rkt"
+         "../private/check.rkt"
+         "../private/wasm-ir.rkt"
+         "../private/wasm-opt.rkt"
+         "../private/wat.rkt"
+         (only-in "support.rkt"
+                  wasm-has-import-section?
+                  assemble-wat-with-wabt))
+
+(define-runtime-path repo-root "..")
+(define-runtime-path wasm-ir-path "../private/wasm-ir.rkt")
+(define-runtime-path wasm-opt-path "../private/wasm-opt.rkt")
+(define test-base-ns (current-namespace))
+
+(define (output-lines text)
+  (filter (λ (s) (not (string=? s "")))
+          (string-split (string-replace text "\r" "") "\n")))
+
+(define (with-temp-tree files proc)
+  (define dir (make-temporary-file "pre-racket-public-two-file-~a" 'directory))
+  (define links-path (make-temporary-file "pre-racket-public-links-~a.rktd"))
+  (dynamic-wind
+    void
+    (λ ()
+      (for ([entry (in-list files)])
+        (define dest (build-path dir (car entry)))
+        (make-parent-directory* dest)
+        (display-to-file (cdr entry) dest #:exists 'truncate))
+      (write-to-file (list (list "pre-racket" (path->string (simplify-path repo-root))))
+                     links-path #:exists 'truncate)
+      (proc dir links-path))
+    (λ ()
+      (delete-file links-path)
+      (delete-directory/files dir))))
+
+(define (read-file-forms path)
+  (call-with-input-file path
+    (λ (in)
+      (port-count-lines! in)
+      (define first-line (string-trim (read-line in 'any)))
+      (define tier
+        (cond
+          [(equal? first-line "#lang pre-racket/base") 'base]
+          [(equal? first-line "#lang pre-racket") 'main]
+          [(equal? first-line "#lang pre-racket/kernel") 'kernel]
+          [else (raise-argument-error 'read-file-forms "pre-racket #lang header" first-line)]))
+      (values tier (port->list (λ (p) (read-syntax path p)) in)))))
+
+;; Run actual `racket <abs-file-path>` directly (invoking `#lang`'s `(module+ main (display result))`)
+;; from `cwd` using the already-linked `pre-racket` collection.
+(define (run-direct-racket-file cwd links-path abs-file-path)
+  (define racket-exe (find-executable-path "racket"))
+  (unless racket-exe
+    (fail-check "racket executable not found on PATH"))
+  (define out (open-output-string))
+  (define err (open-output-string))
+  (define ok?
+    (parameterize ([current-directory cwd]
+                   [current-output-port out]
+                   [current-error-port err])
+      (system* racket-exe "-l" "racket/base" "-e"
+               (format "(parameterize ([current-library-collection-links (cons (string->path ~s) (current-library-collection-links))]) (dynamic-require `(submod ,(string->path ~s) main) #f))"
+                       (path->string links-path)
+                       (path->string abs-file-path)))))
+  (unless ok?
+    (fail-check (format "CLI `#lang` main execution failed: ~a" (get-output-string err))))
+  (get-output-string out))
+
+(define (eval-lang-from-cwd cwd links-path abs-file-path)
+  (define ns (make-base-namespace))
+  (namespace-attach-module test-base-ns wasm-ir-path ns)
+  (namespace-attach-module test-base-ns wasm-opt-path ns)
+  (parameterize ([current-directory cwd]
+                 [current-load-relative-directory #f]
+                 [current-library-collection-links
+                  (cons links-path (current-library-collection-links))]
+                 [current-namespace ns]
+                 [read-accept-reader #t])
+    (define wat (dynamic-require abs-file-path 'wat))
+    (define wasm (dynamic-require `(submod ,abs-file-path pre-racket-wasm) 'wasm))
+    (values wat wasm)))
+
+(define (run-with-pltcollects cwd collects-dir exe . args)
+  (define exe-path (find-executable-path exe))
+  (unless exe-path
+    (fail-check (format "~a executable not found on PATH" exe)))
+  (define env (environment-variables-copy (current-environment-variables)))
+  (define prev-collects (environment-variables-ref env #"PLTCOLLECTS"))
+  (define new-collects
+    (bytes-append (path->bytes collects-dir)
+                  #":"
+                  (or prev-collects #"")))
+  (environment-variables-set! env #"PLTCOLLECTS" new-collects)
+  (define out (open-output-string))
+  (define err (open-output-string))
+  (define ok?
+    (parameterize ([current-directory cwd]
+                   [current-environment-variables env]
+                   [current-output-port out]
+                   [current-error-port err])
+      (apply system* exe-path args)))
+  (unless ok?
+    (fail-check (format "~a ~a failed: ~a" exe args (get-output-string err))))
+  (get-output-string out))
+
+(module+ test
+  (test-case "End-to-end public #lang/CLI and compiler API from decoy CWD with absolute path (both opt?=#f and opt?=#t)"
+    ;; Decoy directory holds same-named lib.rkt (+900), helper.rkt (delta=800), and lib-helper.rkt (+700).
+    ;; Real directory holds lib.rkt (+1 via lib-helper.rkt), helper.rkt (syntax/parse, delta=41), and app.rkt.
+    ;; Only real files yield main() => i32:42.
+    (define decoy-lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 900))
+LIB
+      )
+    (define decoy-helper-source
+      #<<HELPER
+#lang racket/base
+(require syntax/parse)
+(provide delta parse-base)
+(define delta 800)
+(define (parse-base stx)
+  (syntax-parse stx
+    [k:exact-integer (+ (syntax-e #'k) 800)]))
+HELPER
+      )
+    (define decoy-lib-helper-source
+      #<<HELPER
+#lang racket/base
+(provide lib-step)
+(define lib-step 700)
+HELPER
+      )
+    (define real-helper-source
+      #<<HELPER
+#lang racket/base
+(require syntax/parse)
+(provide delta parse-base)
+(define delta 41)
+(define (parse-base stx)
+  (syntax-parse stx
+    [k:exact-integer (syntax-e #'k)]))
+HELPER
+      )
+    (define real-lib-helper-source
+      #<<HELPER
+#lang racket/base
+(provide lib-step)
+(define lib-step 1)
+HELPER
+      )
+    (define real-lib-source
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "lib-helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx
+    [(_ x:expr) #`(i32+ x #,lib-step)]))
+(: secret (-> i32 i32))
+(define (secret x) (add-step x))
+(: inc (-> i32 i32))
+(define (inc x) (secret x))
+LIB
+      )
+    (define real-app-source
+      #<<APP
+#lang pre-racket/base
+(require (for-syntax "helper.rkt"))
+(require "lib.rkt")
+(define-syntax (base-plus-delta stx)
+  (syntax-parse stx
+    [(_ k:expr)
+     (define n (+ (parse-base #'k) delta))
+     #`#,n]))
+(: main (-> i32))
+(define (main) (inc (base-plus-delta 0)))
+APP
+      )
+    (with-temp-tree
+     (list (cons "decoy/lib.rkt" decoy-lib-source)
+           (cons "decoy/helper.rkt" decoy-helper-source)
+           (cons "decoy/lib-helper.rkt" decoy-lib-helper-source)
+           (cons "real/helper.rkt" real-helper-source)
+           (cons "real/lib-helper.rkt" real-lib-helper-source)
+           (cons "real/lib.rkt" real-lib-source)
+           (cons "real/app.rkt" real-app-source))
+     (λ (root links-path)
+       (define decoy-dir (simplify-path (build-path root "decoy")))
+       (define abs-app-path (simplify-path (build-path root "real" "app.rkt")))
+
+       ;; Public path 1a: direct CLI `racket /abs/path/to/real/app.rkt` launched from decoy CWD
+       (define direct-cli-wat (run-direct-racket-file decoy-dir links-path abs-app-path))
+       (define-values (cli-wasm-bytes cli-out)
+         (assemble-wat-with-wabt direct-cli-wat #:suite-label "tests/public-two-file-modules.rkt"))
+       (when cli-wasm-bytes
+         (check-false (wasm-has-import-section? cli-wasm-bytes))
+         (check-equal? (output-lines cli-out) '("main() => i32:42")))
+
+       ;; Public path 1b: real #lang dynamic-require from decoy CWD
+       (define-values (lang-wat lang-wasm)
+         (eval-lang-from-cwd decoy-dir links-path abs-app-path))
+       (check-equal? (map wasm-export-name (wasm-module-exports lang-wasm)) '("main"))
+       (check-equal? lang-wat (wasm-module->wat lang-wasm))
+       (define-values (lang-wasm-bytes lang-out)
+         (assemble-wat-with-wabt lang-wat #:suite-label "tests/public-two-file-modules.rkt"))
+       (when lang-wasm-bytes
+         (check-false (wasm-has-import-section? lang-wasm-bytes))
+         (check-equal? (output-lines lang-out) '("main() => i32:42")))
+
+       ;; Public path 2: main.rkt compiler API from decoy CWD (with current-load-relative-directory #f)
+       ;; for both opt?=#f and opt?=#t
+       (parameterize ([current-directory decoy-dir]
+                      [current-load-relative-directory #f])
+         (define-values (tier forms) (read-file-forms abs-app-path))
+         (check-not-false (compile-pre-racket-checked forms #:tier tier))
+         (for ([opt? (in-list '(#f #t))])
+           (define api-wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+           (check-equal? (map wasm-export-name (wasm-module-exports api-wasm)) '("main"))
+           (define api-wat (compile-pre-racket forms #:tier tier #:opt? opt?))
+           (check-equal? api-wat (wasm-module->wat api-wasm))
+           (define-values (wasm-bytes out)
+             (assemble-wat-with-wabt api-wat #:suite-label "tests/public-two-file-modules.rkt"))
+           (when wasm-bytes
+             (check-false (wasm-has-import-section? wasm-bytes))
+             (check-equal? (output-lines out) '("main() => i32:42"))))))))
+
+  (test-case "Single-pass macro expansion: entry macro executes exactly once per compilation on both public paths"
+    (with-temp-tree
+     '()
+     (λ (dir links-path)
+       (define counter-path (build-path dir "macro-count.txt"))
+       (define counter-helper
+         (format
+          (string-append
+           "#lang racket/base\n"
+           "(require racket/file)\n"
+           "(provide tick-macro!)\n"
+           "(define (tick-macro!)\n"
+           "  (display-to-file \"x\" ~s #:exists 'append)\n"
+           "  41)\n")
+          (path->string counter-path)))
+       (define lib-source
+         #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 1))
+LIB
+         )
+       (define app-source
+         #<<APP
+#lang pre-racket/base
+(require (for-syntax "counter.rkt"))
+(require "lib.rkt")
+(define-syntax (counted-base stx)
+  (define n (tick-macro!))
+  #`#,n)
+(: main (-> i32))
+(define (main) (inc (counted-base)))
+APP
+         )
+       (display-to-file counter-helper (build-path dir "counter.rkt") #:exists 'truncate)
+       (display-to-file lib-source (build-path dir "lib.rkt") #:exists 'truncate)
+       (define app-path (simplify-path (build-path dir "app.rkt")))
+       (display-to-file app-source app-path #:exists 'truncate)
+
+       ;; 1. Real #lang path executes macro exactly once
+       (define-values (_wat _wasm) (eval-lang-from-cwd dir links-path app-path))
+       (check-equal? (file->string counter-path) "x")
+
+       ;; 2. Compiler API path (opt?=#f and opt?=#t) executes macro exactly once each
+       (define-values (tier forms) (read-file-forms app-path))
+       (delete-file counter-path)
+       (compile-pre-racket forms #:tier tier #:opt? #f)
+       (check-equal? (file->string counter-path) "x")
+       (delete-file counter-path)
+       (compile-pre-racket forms #:tier tier #:opt? #t)
+       (check-equal? (file->string counter-path) "x"))))
+
+  (test-case "Host Racket module guard on both public paths: source-located error without loading or executing host file"
+    (with-temp-tree
+     '()
+     (λ (dir links-path)
+       (define p0-sentinel (build-path dir "host-p0.txt"))
+       (define p1-sentinel (build-path dir "host-p1.txt"))
+       (define host-source
+         (format
+          (string-append
+           "#lang racket/base\n"
+           "(require (for-syntax racket/base racket/file) racket/file)\n"
+           "(begin-for-syntax (display-to-file \"p1\" ~s #:exists 'replace))\n"
+           "(display-to-file \"p0\" ~s #:exists 'replace)\n"
+           "(provide inc)\n"
+           "(define (inc x) (+ x 1))\n")
+          (path->string p1-sentinel)
+          (path->string p0-sentinel)))
+       (define app-source
+         #<<APP
+#lang pre-racket/base
+(require "host.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+         )
+       (display-to-file host-source (build-path dir "host.rkt") #:exists 'truncate)
+       (define app-path (simplify-path (build-path dir "app.rkt")))
+       (display-to-file app-source app-path #:exists 'truncate)
+
+       (define (host-reject-exn? e)
+         (and (exn:fail:syntax? e)
+              (regexp-match? #rx"refusing to load host module" (exn-message e))
+              (regexp-match? #rx"for-syntax" (exn-message e))
+              (pair? (exn:fail:syntax-exprs e))
+              (let ([stx (car (exn:fail:syntax-exprs e))])
+                (and (equal? (syntax-line stx) 2)
+                     (equal? (syntax-column stx) 9)))))
+
+       ;; 1. Real #lang path
+       (check-exn host-reject-exn?
+                  (λ () (eval-lang-from-cwd dir links-path app-path)))
+       (check-false (file-exists? p0-sentinel))
+       (check-false (file-exists? p1-sentinel))
+
+       ;; 2. Compiler API path
+       (define-values (tier forms) (read-file-forms app-path))
+       (check-exn host-reject-exn?
+                  (λ () (compile-pre-racket forms #:tier tier #:opt? #t)))
+       (check-false (file-exists? p0-sentinel))
+       (check-false (file-exists? p1-sentinel)))))
+
+  (test-case "Public paths enforce library visibility, alias collisions, unsupported forms, centralized checker guards, and preserve single-file features"
+    (define lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide step)
+(: secret (-> i32 i32))
+(define (secret x) (i32+ x 1))
+(: step (-> i32 i32))
+(define (step x) (secret x))
+LIB
+      )
+
+    ;; 1. Entry calling unexported `secret` rejected on public #lang
+    (with-temp-tree
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt"
+                 #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (secret 41))
+APP
+                 ))
+     (λ (dir links-path)
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"unknown function: secret" (exn-message e))))
+        (λ () (eval-lang-from-cwd dir links-path (build-path dir "app.rkt"))))))
+
+    ;; 2. Entry re-exporting imported `step` rejected on public #lang
+    (with-temp-tree
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt"
+                 #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(provide step)
+(: main (-> i32))
+(define (main) (step 41))
+APP
+                 ))
+     (λ (dir links-path)
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"entry provide refers to undefined local function: step"
+                              (exn-message e))))
+        (λ () (eval-lang-from-cwd dir links-path (build-path dir "app.rkt"))))))
+
+    ;; 3. Entry type-alias colliding with public import `step` rejected at alias name srcloc on public #lang
+    (with-temp-tree
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt"
+                 #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type step i32)
+(: main (-> step))
+(define (main) (step 41))
+APP
+                 ))
+     (λ (dir links-path)
+       (define app-path (simplify-path (build-path dir "app.rkt")))
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"type alias step conflicts with imported function" (exn-message e))
+               (pair? (exn:fail:syntax-exprs e))
+               (let ([stx (car (exn:fail:syntax-exprs e))])
+                 (and (equal? (syntax-line stx) 3)
+                      (equal? (syntax-column stx) 13)))))
+        (λ () (eval-lang-from-cwd dir links-path app-path)))))
+
+    ;; 4. Unsupported require modifier `(only-in "lib.rkt" step)` rejected on public #lang
+    (with-temp-tree
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt"
+                 #<<APP
+#lang pre-racket/base
+(require (only-in "lib.rkt" step))
+(: main (-> i32))
+(define (main) (step 41))
+APP
+                 ))
+     (λ (dir links-path)
+       (check-exn
+        (λ (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? #rx"only supports phase-1 compile-time imports" (exn-message e))))
+        (λ () (eval-lang-from-cwd dir links-path (build-path dir "app.rkt"))))))
+
+    ;; 5. Centralized checker guard: check-module rejects imported schemes colliding with primitive or nominal op
+    (define simple-prog
+      (parse-module (list (datum->syntax #f '(struct pt ([x : i32]) #:type-name Pt))
+                          (datum->syntax #f '(: main (-> i32)))
+                          (datum->syntax #f '(define (main) 0)))
+                    #:tier 'base))
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"imported function i32\\+ conflicts with a primitive" (exn-message e))))
+     (λ () (check-module simple-prog #:tier 'base
+                         #:imported-schemes (hasheq 'i32+ '(→ i32 i32)))))
+    (check-exn
+     (λ (e)
+       (and (exn:fail:syntax? e)
+            (regexp-match? #rx"imported function pt conflicts with a nominal operation" (exn-message e))))
+     (λ () (check-module simple-prog #:tier 'base
+                         #:imported-schemes (hasheq 'pt '(→ i32 i32)))))
+
+    ;; 6. Single-file program with struct + Box still compiles cleanly on BOTH public #lang and compiler API
+    (define single-struct-source
+      #<<SINGLE
+#lang pre-racket/base
+(struct pt ([x : i32] [y : i32]) #:type-name Pt)
+(: main (-> i32))
+(define (main)
+  (let*-values ([(eb x y) (pt-take (pt-put (ebox) 20 22))])
+    (debox eb)
+    (i32+ x y)))
+SINGLE
+      )
+    (with-temp-tree
+     (list (cons "single.rkt" single-struct-source))
+     (λ (dir links-path)
+       (define single-path (simplify-path (build-path dir "single.rkt")))
+       (define-values (lang-wat _lang-wasm) (eval-lang-from-cwd dir links-path single-path))
+       (define-values (lang-bytes lang-out)
+         (assemble-wat-with-wabt lang-wat #:suite-label "tests/public-two-file-modules.rkt"))
+       (when lang-bytes
+         (check-false (wasm-has-import-section? lang-bytes))
+         (check-equal? (output-lines lang-out) '("main() => i32:42")))
+       (define-values (tier forms) (read-file-forms single-path))
+       (define api-wat (compile-pre-racket forms #:tier tier #:opt? #t))
+       (define-values (api-bytes api-out)
+         (assemble-wat-with-wabt api-wat #:suite-label "tests/public-two-file-modules.rkt"))
+       (when api-bytes
+         (check-false (wasm-has-import-section? api-bytes))
+         (check-equal? (output-lines api-out) '("main() => i32:42"))))))
+
+  (test-case "Two-file compiler API honors #:opt? and current-wasm-opt?: distinct WAT structure, identical execution"
+    ;; Library exports a self-tail-recursive i32 function `sum-to`.
+    ;; opt?=#t optimizes self-tail-recursion into `(loop $tail ... (br $tail))`;
+    ;; opt?=#f preserves the recursive `(call $lib__0__sum-to)` with no `(loop ...)`.
+    (define lib-source
+      #<<LIB
+#lang pre-racket/base
+(provide sum-to)
+(: sum-to (-> i32 i32 i32))
+(define (sum-to n acc)
+  (if (i32= n 0)
+      acc
+      (sum-to (i32- n 1) (i32+ acc n))))
+LIB
+      )
+    (define app-source
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (sum-to 6 21))
+APP
+      )
+    (with-temp-tree
+     (list (cons "lib.rkt" lib-source)
+           (cons "app.rkt" app-source))
+     (λ (dir _links-path)
+       (define app-path (simplify-path (build-path dir "app.rkt")))
+       (define-values (tier forms) (read-file-forms app-path))
+
+       (define opt-wasm (compile-pre-racket-wasm forms #:tier tier #:opt? #t))
+       (define unopt-wasm (compile-pre-racket-wasm forms #:tier tier #:opt? #f))
+       (define param-unopt-wasm
+         (parameterize ([current-wasm-opt? #f])
+           (compile-pre-racket-wasm forms #:tier tier)))
+
+       (define opt-wat (compile-pre-racket forms #:tier tier #:opt? #t))
+       (define unopt-wat (compile-pre-racket forms #:tier tier #:opt? #f))
+       (define param-unopt-wat
+         (parameterize ([current-wasm-opt? #f])
+           (compile-pre-racket forms #:tier tier)))
+
+       (check-equal? (map wasm-export-name (wasm-module-exports opt-wasm)) '("main"))
+       (check-equal? (map wasm-export-name (wasm-module-exports unopt-wasm)) '("main"))
+       (check-equal? opt-wat (wasm-module->wat opt-wasm))
+       (check-equal? unopt-wat (wasm-module->wat unopt-wasm))
+       (check-equal? param-unopt-wat unopt-wat)
+       (check-equal? (wasm-module->wat param-unopt-wasm) unopt-wat)
+
+       ;; Structural proof that #:opt? #f actually disables optimization
+       (check-not-equal? opt-wat unopt-wat)
+       (check-regexp-match #px"\\(loop\\b" opt-wat)
+       (check-regexp-match #rx"\\(br \\$tail\\)" opt-wat)
+       (check-false (regexp-match? #px"\\(loop\\b" unopt-wat))
+       (check-regexp-match #rx"\\(call \\$lib__0__sum-to\\)" unopt-wat)
+
+       ;; Both Wasm artifacts validate without imports and compute main() => i32:42
+       (for ([wat (in-list (list unopt-wat opt-wat))])
+         (define-values (wasm-bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when wasm-bytes
+           (check-false (wasm-has-import-section? wasm-bytes))
+           (check-equal? (output-lines out) '("main() => i32:42")))))))
+
+  (test-case "Real raco make incremental recompilation: reuse when unmodified, rebuild on lib.rkt and lib for-syntax helper edits"
+    (define helper-v1
+      #<<HELPER
+#lang racket/base
+(provide lib-step)
+(call-with-output-file "helper-init.log" #:exists 'append
+  (lambda (out) (displayln "initialized" out)))
+(define lib-step 0)
+HELPER
+      )
+    (define helper-v2
+      #<<HELPER
+#lang racket/base
+(provide lib-step)
+(define lib-step 1)
+HELPER
+      )
+    (define lib-v1
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "lib-helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx
+    [(_ x:expr) #`(i32+ x #,lib-step)]))
+(: inc (-> i32 i32))
+(define (inc x) (i32+ (add-step x) 1))
+LIB
+      )
+    (define lib-v2
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "lib-helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx
+    [(_ x:expr) #`(i32+ x #,lib-step)]))
+(: inc (-> i32 i32))
+(define (inc x) (i32+ (add-step x) 2))
+LIB
+      )
+    (define app-source
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+      )
+    (with-temp-tree
+     (list (cons "proj/lib-helper.rkt" helper-v1)
+           (cons "proj/lib.rkt" lib-v1)
+           (cons "proj/app.rkt" app-source))
+     (λ (root _links-path)
+       (define collects-dir (build-path root "collects"))
+       (make-directory* collects-dir)
+       (make-file-or-directory-link (simplify-path repo-root)
+                                    (build-path collects-dir "pre-racket"))
+       (define proj-dir (build-path root "proj"))
+       (define app-zo (build-path proj-dir "compiled" "app_rkt.zo"))
+       (define app-dep (build-path proj-dir "compiled" "app_rkt.dep"))
+
+       (define (run-compiled-app-and-check expected-line)
+         (define wat (run-with-pltcollects proj-dir collects-dir "racket" "app.rkt"))
+         (define-values (wasm-bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when wasm-bytes
+           (check-false (wasm-has-import-section? wasm-bytes))
+           (check-equal? (output-lines out) (list expected-line))))
+
+       ;; A dependency record must not require the helper again in the entry module.
+       (run-compiled-app-and-check "main() => i32:42")
+       (check-equal? (file->lines (build-path proj-dir "helper-init.log"))
+                     '("initialized"))
+
+       ;; 1. Initial `raco make app.rkt` builds compiled/app_rkt.zo + .dep and runs to 42
+       (run-with-pltcollects proj-dir collects-dir "raco" "make" "app.rkt")
+       (check-true (file-exists? app-zo))
+       (check-true (file-exists? app-dep))
+       (define dep-text (file->string app-dep))
+       (check-regexp-match #rx"lib\\.rkt" dep-text)
+       (check-regexp-match #rx"lib-helper\\.rkt" dep-text)
+       (run-compiled-app-and-check "main() => i32:42")
+
+       ;; 2. Unmodified control: `raco make -v app.rkt` reuses compiled/app_rkt.zo
+       (define zo-mtime-before (file-or-directory-modify-seconds app-zo))
+       (define reuse-out (run-with-pltcollects proj-dir collects-dir "raco" "make" "-v" "app.rkt"))
+       (check-regexp-match #rx"already up-to-date" reuse-out)
+       (check-equal? (file-or-directory-modify-seconds app-zo) zo-mtime-before)
+       (run-compiled-app-and-check "main() => i32:42")
+
+       ;; Racket's external file dependencies use whole-second mtimes.
+       ;; For cache behavior, make each observed source edit strictly newer.
+       (define (replace-after-build source path)
+         (let wait ()
+           (when (<= (current-seconds) (file-or-directory-modify-seconds app-zo))
+             (sleep 0.05)
+             (wait)))
+         (display-to-file source path #:exists 'truncate))
+       ;; 3. Edit direct runtime library (+1 -> +2), keep compiled/ cache -> 43
+       (replace-after-build lib-v2 (build-path proj-dir "lib.rkt"))
+       (run-with-pltcollects proj-dir collects-dir "raco" "make" "app.rkt")
+       (run-compiled-app-and-check "main() => i32:43")
+
+       ;; 4. Edit library's relative for-syntax helper (lib-step 0 -> 1), keep compiled/ cache -> 44
+       (replace-after-build helper-v2 (build-path proj-dir "lib-helper.rkt"))
+       (run-with-pltcollects proj-dir collects-dir "raco" "make" "app.rkt")
+       (run-compiled-app-and-check "main() => i32:44")
+
+       ;; Both calls share this Racket process, not a cached helper instance.
+       (define-values (tier forms) (read-file-forms (build-path proj-dir "app.rkt")))
+       (define (check-api expected)
+         (for ([opt? '(#f #t)])
+           (define wat (compile-pre-racket forms #:tier tier #:opt? opt?))
+           (define-values (bytes out)
+             (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+           (when bytes (check-equal? (output-lines out) (list expected)))))
+       (check-api "main() => i32:44")
+       (define helper-v3 (regexp-replace #rx"lib-step 1" helper-v2 "lib-step 2"))
+       (define helper-path (build-path proj-dir "lib-helper.rkt"))
+       (replace-after-build helper-v3 helper-path)
+       (check-api "main() => i32:45"))))
+
+  (test-case "Rebuilding the entry ignores a stale precompiled host helper"
+    (define app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+      )
+    (define lib
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx [(_ x:expr) #`(i32+ x #,step)]))
+(: inc (-> i32 i32))
+(define (inc x) (add-step x))
+LIB
+      )
+    (define helper
+      #<<HELPER
+#lang racket/base
+(require (for-syntax racket/base "leaf.rkt"))
+(provide step)
+(define-syntax (compile-step stx) (datum->syntax stx leaf))
+(define step (compile-step))
+HELPER
+      )
+    (with-temp-tree
+     (list (cons "proj/app.rkt" app)
+           (cons "proj/lib.rkt" lib)
+           (cons "proj/helper.rkt" helper)
+           (cons "proj/leaf.rkt" "#lang racket/base\n(provide leaf)\n(define leaf 1)\n"))
+     (lambda (root _links-path)
+       (define collects-dir (build-path root "collects"))
+       (make-directory* collects-dir)
+       (make-file-or-directory-link (simplify-path repo-root)
+                                    (build-path collects-dir "pre-racket"))
+       (define proj (build-path root "proj"))
+       (define helper-zo (build-path proj "compiled" "helper_rkt.zo"))
+       (define entry-zo (build-path proj "compiled" "app_rkt.zo"))
+       (define (check-result wat expected)
+         (define-values (bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when bytes (check-equal? (output-lines out) (list expected))))
+       (run-with-pltcollects proj collects-dir "raco" "make" "helper.rkt")
+       (define old-helper-zo (file->bytes helper-zo))
+       (run-with-pltcollects proj collects-dir "raco" "make" "app.rkt")
+       (check-result (run-with-pltcollects proj collects-dir "racket" "app.rkt") "main() => i32:42")
+       (let wait ()
+         (when (<= (current-seconds) (file-or-directory-modify-seconds entry-zo))
+           (sleep 0.05)
+           (wait)))
+       (display-to-file "#lang racket/base\n(provide leaf)\n(define leaf 2)\n"
+                        (build-path proj "leaf.rkt") #:exists 'truncate)
+       (run-with-pltcollects proj collects-dir "raco" "make" "app.rkt")
+       (check-result (run-with-pltcollects proj collects-dir "racket" "app.rkt") "main() => i32:43")
+       (check-equal? (file->bytes helper-zo) old-helper-zo)
+       (define-values (tier forms) (read-file-forms (build-path proj "app.rkt")))
+       (for ([opt? '(#f #t)])
+         (check-result (compile-pre-racket forms #:tier tier #:opt? opt?) "main() => i32:43")))))
+
+  (test-case "Replacing a bytecode-only helper invalidates the entry"
+    (define app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+      )
+    (define lib
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx [(_ x:expr) #`(i32+ x #,step)]))
+(: inc (-> i32 i32))
+(define (inc x) (add-step x))
+LIB
+      )
+    (with-temp-tree
+     (list (cons "proj/app.rkt" app) (cons "proj/lib.rkt" lib))
+     (lambda (root _links-path)
+       (define collects-dir (build-path root "collects"))
+       (make-directory* collects-dir)
+       (make-file-or-directory-link (simplify-path repo-root)
+                                    (build-path collects-dir "pre-racket"))
+       (define proj (build-path root "proj"))
+       (define helper-source (build-path proj "helper.rkt"))
+       (define entry-zo (build-path proj "compiled" "app_rkt.zo"))
+       (define (install-helper step)
+         (display-to-file (format "#lang racket/base\n(provide step)\n(define step ~a)\n" step)
+                          helper-source #:exists 'truncate)
+         (run-with-pltcollects proj collects-dir "raco" "make" "helper.rkt")
+         (delete-file helper-source)
+         (check-true (file-exists? (build-path proj "compiled" "helper_rkt.zo"))))
+       (define (check-entry expected)
+         (check-false (file-exists? helper-source))
+         (run-with-pltcollects proj collects-dir "raco" "make" "app.rkt")
+         (define wat (run-with-pltcollects proj collects-dir "racket" "app.rkt"))
+         (define-values (bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when bytes (check-equal? (output-lines out) (list expected))))
+       (install-helper 1)
+       (check-entry "main() => i32:42")
+       (let wait ()
+         (when (<= (current-seconds) (file-or-directory-modify-seconds entry-zo))
+           (sleep 0.05)
+           (wait)))
+       (install-helper 5)
+       (check-entry "main() => i32:46")))))
