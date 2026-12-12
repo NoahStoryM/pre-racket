@@ -119,6 +119,8 @@
                   [begin rkt:begin]
                   [require rkt:require]
                   [for-syntax rkt:for-syntax]
+                  [for-label rkt:for-label]
+                  [only-in rkt:only-in]
                   [file rkt:file])
          (submod "." prelude)
          "wasm-ir.rkt"
@@ -168,6 +170,22 @@
    (module-path-index-resolve
     (variable-reference->module-path-index (#%variable-reference)))))
 
+(define-for-syntax (compiled-module-for-syntax-paths compiled-mod)
+  (define seen (make-hash))
+  (define paths '())
+  (for ([phase+mpis (in-list (module-compiled-imports compiled-mod))]
+        #:when (let ([ph (car phase+mpis)]) (and (exact-integer? ph) (>= ph 1))))
+    (for ([mpi (in-list (cdr phase+mpis))])
+      (define resolved (resolved-module-path-name (module-path-index-resolve mpi)))
+      (define p (if (pair? resolved) (car resolved) resolved))
+      (when (and (path? p)
+                 (complete-path? p)
+                 (not (equal? p self-language-path))
+                 (not (hash-has-key? seen p)))
+        (hash-set! seen p #t)
+        (set! paths (cons p paths)))))
+  (reverse paths))
+
 (define-for-syntax (expand-library-forms forms tier lib-dir)
   (define submod-name
     (case tier
@@ -181,8 +199,11 @@
                  [current-module-declare-source #f])
     (define mod-name (gensym 'pre-racket-lib-mod))
     (define stripped (map strip-context forms))
-    (eval (datum->syntax #f (list* #'module mod-name lang-spec stripped)))
-    (dynamic-require `',mod-name 'expanded-forms)))
+    (define compiled-mod
+      (compile (datum->syntax #f (list* #'module mod-name lang-spec stripped))))
+    (define for-syntax-paths (compiled-module-for-syntax-paths compiled-mod))
+    (eval compiled-mod)
+    (values (dynamic-require `',mod-name 'expanded-forms) for-syntax-paths)))
 
 (define-for-syntax (parse-provide-ids forms)
   (define provided-ids '())
@@ -320,6 +341,7 @@
      (define tier-sym (syntax-e #'tier))
      (define phase0-reqs (syntax->list #'(phase0-req ...)))
      (define prov-ids (syntax->list #'(prov-id ...)))
+     (define lib-for-syntax-paths '())
      (define lowered
        (cond
          [(and (null? phase0-reqs) (null? prov-ids))
@@ -341,9 +363,14 @@
             (or (source-dir-from-syntax req-stx)
                 (current-load-relative-directory)
                 (current-directory)))
+          (define (expand-lib-and-record-deps lib-forms lib-tier lib-dir)
+            (define-values (expanded dep-paths)
+              (expand-library-forms lib-forms lib-tier lib-dir))
+            (set! lib-for-syntax-paths dep-paths)
+            expanded)
           (define-values (lib-path lib-defs lib-provided-records imported-names)
             (prepare-library-imports req-stx entry-path entry-dir
-                                     expand-library-forms
+                                     expand-lib-and-record-deps
                                      #:who 'pre-racket))
           (define entry-expanded
             (expand-module (syntax->list #'(form ...))
@@ -362,7 +389,13 @@
                                      #:who 'pre-racket))
           (lower-linked-wasm merged-checked entry-export-name-set)]))
      (define wat-str (wasm-module->wat lowered))
+     ;; Let Racket's compiler track the helper and its dependencies, without
+     ;; bringing bindings into scope or instantiating the helper again.
+     (define dep-requires
+       (for/list ([p (in-list lib-for-syntax-paths)])
+         #`(rkt:require (rkt:for-label (rkt:only-in (rkt:file #,(path->string p)))))))
      #`(rkt:begin
+         #,@dep-requires
          (define result '#,wat-str)
          (provide (rename-out [result wat-id]))
          (module+ pre-racket-wasm

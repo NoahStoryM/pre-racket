@@ -6,8 +6,10 @@
          "private/ast.rkt"
          "private/check.rkt"
          "private/link-core.rkt"
+         "private/lower.rkt"
          "private/structs.rkt"
          "private/wasm-opt.rkt"
+         "private/wat.rkt"
          (only-in "private/language.rkt")
          (only-in (submod "private/language.rkt" expand-lang))
          (only-in (submod "private/language.rkt" expand-kernel-lang))
@@ -88,27 +90,10 @@
 (define (resolve-load-dir forms)
   (or (source-dir-from-syntax forms) (current-load-relative-directory)))
 
-;; Compile a list of PreRacket source forms represented by syntax objects through
-;; the same hygienic macro expander and compiler pipeline as #lang pre-racket.
-(define (compile-pre-racket forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
-  (parameterize ([current-namespace compile-namespace]
-                 [current-wasm-opt? opt?]
-                 [current-load-relative-directory (resolve-load-dir forms)])
-    (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
-    (dynamic-require `',mod-name 'wat)))
-
-;; Lower a list of PreRacket source forms through the same #lang pre-racket front-end
-;; pipeline and return the structured wasm-module IR directly.
-(define (compile-pre-racket-wasm forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
-  (parameterize ([current-namespace compile-namespace]
-                 [current-wasm-opt? opt?]
-                 [current-load-relative-directory (resolve-load-dir forms)])
-    (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
-    (dynamic-require `(submod ',mod-name pre-racket-wasm) 'wasm)))
-
-;; Expand, parse, and check a list of PreRacket source forms through the exact same
-;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
-(define (compile-pre-racket-checked forms #:tier [tier 'main])
+;; Expand, parse, check, and (when a phase-0 relative import is present) link
+;; PreRacket source forms in a single macro-expansion pass without invoking Wasm
+;; lowering or WAT serialization. Returns `(values checked allowed-exports-or-#f)`.
+(define (compile-pre-racket-checked+exports forms #:tier [tier 'main])
   (define load-dir (resolve-load-dir forms))
   (define-values (phase0-reqs entry-provided-ids entry-body-forms)
     (partition-module-forms forms tier 'entry #:who 'pre-racket))
@@ -116,9 +101,11 @@
     [(null? phase0-reqs)
      (define expanded (expand-forms-in-dir entry-body-forms tier load-dir))
      (define parsed (parse-module expanded #:tier tier))
-     (unless (null? entry-provided-ids)
-       (validate-entry-exports (program-definitions parsed) entry-provided-ids #:who 'pre-racket))
-     (check-module parsed #:tier tier)]
+     (define allowed-exports
+       (if (null? entry-provided-ids)
+           #f
+           (validate-entry-exports (program-definitions parsed) entry-provided-ids #:who 'pre-racket)))
+     (values (check-module parsed #:tier tier) allowed-exports)]
     [else
      (define req-stx (car phase0-reqs))
      (define entry-path (or (source-path-from-syntax req-stx) (source-path-from-syntax forms)))
@@ -137,8 +124,36 @@
         f))
      (define entry-prog
        (parse-module entry-expanded #:tier tier #:imported-names imported-names))
-     (define-values (merged-checked _allowed-exports)
-       (link-entry-with-library entry-prog tier entry-provided-ids
-                                lib-path lib-defs lib-provided-records imported-names
-                                #:who 'pre-racket))
-     merged-checked]))
+     (link-entry-with-library entry-prog tier entry-provided-ids
+                              lib-path lib-defs lib-provided-records imported-names
+                              #:who 'pre-racket)]))
+
+;; Compile a list of PreRacket source forms represented by syntax objects through
+;; the same hygienic macro expander and compiler pipeline as #lang pre-racket.
+(define (compile-pre-racket forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
+  (if opt?
+      (parameterize ([current-namespace compile-namespace]
+                     [current-load-relative-directory (resolve-load-dir forms)])
+        (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
+        (dynamic-require `',mod-name 'wat))
+      (wasm-module->wat (compile-pre-racket-wasm forms #:tier tier #:opt? #f))))
+
+;; Lower a list of PreRacket source forms through the same #lang pre-racket front-end
+;; pipeline and return the structured wasm-module IR directly.
+(define (compile-pre-racket-wasm forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
+  (if opt?
+      (parameterize ([current-namespace compile-namespace]
+                     [current-load-relative-directory (resolve-load-dir forms)])
+        (define mod-name (eval-pre-racket-module forms (tier-lang tier)))
+        (dynamic-require `(submod ',mod-name pre-racket-wasm) 'wasm))
+      (let-values ([(checked allowed-exports) (compile-pre-racket-checked+exports forms #:tier tier)])
+        (if allowed-exports
+            (lower-linked-wasm checked allowed-exports #:opt? #f)
+            (lower-to-wasm checked #:opt? #f)))))
+
+;; Expand, parse, and check a list of PreRacket source forms through the exact same
+;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
+(define (compile-pre-racket-checked forms #:tier [tier 'main])
+  (define-values (checked _allowed-exports)
+    (compile-pre-racket-checked+exports forms #:tier tier))
+  checked)

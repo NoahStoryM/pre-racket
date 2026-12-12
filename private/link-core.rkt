@@ -11,7 +11,8 @@
 ;; - Binding identity is preserved via fresh uninterned (non-source-representable)
 ;;   per-module internal symbols with deterministic Wasm names.
 
-(require racket/list
+(require compiler/cm-accomplice
+         racket/list
          racket/match
          racket/path
          racket/port
@@ -286,13 +287,15 @@
 ;; Read, expand, parse, and type-check a single relative PreRacket library file
 ;; without ever loading or executing host Racket modules.
 (define (prepare-library-imports req-stx entry-path entry-dir expand-forms-fn #:who [who 'pre-racket])
-  (define lib-path (simplify-path (build-path entry-dir (syntax-e req-stx))))
+  (define lib-path
+    (simplify-path (path->complete-path (build-path entry-dir (syntax-e req-stx)))))
   (when (and entry-path (equal? lib-path entry-path))
     (raise-syntax-error who
                         "self-import cycle is out of scope in the two-file slice"
                         req-stx))
   (define lib-dir (or (path-only lib-path) entry-dir))
   (define-values (lib-tier lib-raw-forms) (read-pre-racket-source-file lib-path req-stx #:who who))
+  (register-external-file lib-path)
   (define-values (_lib-reqs lib-provided-ids lib-body-forms)
     (partition-module-forms lib-raw-forms lib-tier 'library #:who who))
 
