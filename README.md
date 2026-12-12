@@ -596,6 +596,36 @@ wasm-objdump -h /tmp/for-syntax-helper.wasm
 # Expected sections: Type, Function, Export, Code (no Import section)
 ```
 
+#### One PreRacket library and one Racket helper
+
+The [three-file quickstart](examples/module-quickstart/) shows the narrow
+module prototype in this draft: one entry file and one directly required
+PreRacket library, compiled together into one Wasm module.
+
+In [`app.rkt`](examples/module-quickstart/app.rkt), the two imports do different jobs:
+
+- **Compile time:** `(require (for-syntax "helper.rkt"))` lets the macro use
+  [ordinary Racket](examples/module-quickstart/helper.rkt) to parse `"10101"`
+  as binary. The macro expands `(double-bits "10101")` to `(twice 21)`.
+- **Runtime:** `(require "lib.rkt")` makes the PreRacket function
+  [`twice`](examples/module-quickstart/lib.rkt) available through the library’s
+  `(provide twice)`. Wasm calls it internally. Only the entry file’s `main`
+  is exported. No Racket runtime is needed.
+
+With this checkout linked (see [Run the prototype](#run-the-prototype)) and
+WABT on `PATH`, run from the repository root:
+
+```sh
+out=$(mktemp -d)
+racket examples/module-quickstart/app.rkt > "$out/app.wat"
+wat2wasm "$out/app.wat" -o "$out/app.wasm"
+wasm-validate "$out/app.wasm"
+wasm-interp "$out/app.wasm" --run-all-exports
+# Expected: main() => i32:42
+wasm-objdump -x "$out/app.wasm"
+# Expected: Export[1] with only "main", no Import section
+```
+
 ### Stack representation and heap layout
 
 Top-level `struct` declarations define stack-passable nominal product types
