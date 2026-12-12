@@ -24,7 +24,6 @@
          rackunit
          "../main.rkt"
          "../private/eval.rkt"
-         "../private/exp-two-file-link.rkt"
          "../private/wasm-ir.rkt"
          "../private/wat.rkt"
          (only-in "support.rkt"
@@ -295,10 +294,8 @@ SINGLE
 
        ;; 1. Path A independent evaluation (enforces zero-leak invariant)
        (define app-checked-pub (compile-pre-racket-checked app-forms #:tier app-tier))
-       (define-values (app-checked-exp _exp-exports) (compile-exp-two-file-checked app-path))
        (define single-checked (compile-pre-racket-checked single-forms #:tier single-tier))
        (check-equal? (eval-pre-racket-export app-checked-pub "main") (eval-ok '(42)))
-       (check-equal? (eval-pre-racket-export app-checked-exp "main") (eval-ok '(42)))
        (check-equal? (eval-pre-racket-export single-checked "main") (eval-ok '(42)))
 
        ;; 2. Public #lang path
@@ -306,20 +303,17 @@ SINGLE
        (check-equal? (map wasm-export-name (wasm-module-exports lang-wasm)) '("main"))
        (check-equal? lang-wat (wasm-module->wat lang-wasm))
 
-       ;; 3. Compare two-file (public API + exp linker) against handwritten single-file control
+       ;; 3. Compare the public two-file path against the handwritten single-file control
        ;;    for both opt?=#t and opt?=#f.
        (define wat-by-opt (make-hasheq))
        (for ([opt? (in-list '(#f #t))])
          (define pub-wasm (compile-pre-racket-wasm app-forms #:tier app-tier #:opt? opt?))
-         (define exp-wasm (compile-exp-two-file-wasm app-path #:opt? opt?))
          (define single-wasm (compile-pre-racket-wasm single-forms #:tier single-tier #:opt? opt?))
          (define pub-wat (compile-pre-racket app-forms #:tier app-tier #:opt? opt?))
-         (define exp-wat (compile-exp-two-file-wat app-path #:opt? opt?))
          (hash-set! wat-by-opt opt? pub-wat)
 
-         ;; Exact consistency between public API and experimental linker
+         ;; Exact consistency across the public API and #lang entry points
          (check-equal? pub-wat (wasm-module->wat pub-wasm))
-         (check-equal? exp-wat pub-wat)
          (when opt?
            (check-equal? lang-wat pub-wat))
 
@@ -360,7 +354,12 @@ SINGLE
            (assemble-wat-with-wabt pub-wat #:suite-label "tests/box101-two-file.rkt"))
          (when wasm-bytes
            (check-false (wasm-has-import-section? wasm-bytes))
-           (check-equal? (output-lines out) '("main() => i32:42")))
+           (check-equal? (output-lines out) '("main() => i32:42"))
+           (define-values (single-bytes single-out)
+             (assemble-wat-with-wabt (wasm-module->wat single-wasm)
+                                     #:suite-label "tests/box101-two-file.rkt"))
+           (check-equal? single-bytes wasm-bytes)
+           (check-equal? (output-lines single-out) '("main() => i32:42")))
 
          ;; Actual WABT runtime probe on the compiled $main and $lib__0__inc-box:
          ;; proves runtime 1-alloc/1-free lifecycle, exact pointer identity preservation,
@@ -408,8 +407,6 @@ APP
        (check-exn dup-consume-at-call-site?
                   (λ () (compile-pre-racket-checked forms #:tier tier)))
        (check-exn dup-consume-at-call-site?
-                  (λ () (compile-exp-two-file-checked app-path)))
-       (check-exn dup-consume-at-call-site?
                   (λ () (eval-lang-from-cwd dir links-path app-path))))))
 
   (test-case "BOX101-ONE: boundary stays tight (entry Box export and non-exact Box library signatures remain rejected)"
@@ -432,7 +429,7 @@ APP
     (with-temp-tree
      (list (cons "lib.rkt" box-lib-source)
            (cons "app.rkt" entry-box-export-app))
-     (λ (dir _links-path)
+     (λ (dir links-path)
        (define app-path (simplify-path (build-path dir "app.rkt")))
        (define-values (tier forms) (read-file-forms app-path))
        (define (entry-reject? e)
@@ -440,7 +437,7 @@ APP
               (regexp-match? #rx"entry exported function local-inc must have a monomorphic i32 signature"
                              (exn-message e))))
        (check-exn entry-reject? (λ () (compile-pre-racket forms #:tier tier)))
-       (check-exn entry-reject? (λ () (compile-exp-two-file-wasm app-path)))))
+       (check-exn entry-reject? (λ () (eval-lang-from-cwd dir links-path app-path)))))
 
     ;; 2. Non-exact Box signatures in library remain rejected at library provide site
     (define bad-lib-cases
@@ -510,11 +507,11 @@ APP
       (with-temp-tree
        (list (cons "lib.rkt" (cdr entry))
              (cons "app.rkt" dummy-app))
-       (λ (dir _links-path)
+       (λ (dir links-path)
          (define app-path (simplify-path (build-path dir "app.rkt")))
          (define-values (tier forms) (read-file-forms app-path))
          (define (lib-reject? e)
            (and (exn:fail:syntax? e)
                 (regexp-match? #rx"monomorphic i32 exports from library" (exn-message e))))
          (check-exn lib-reject? (λ () (compile-pre-racket-checked forms #:tier tier)))
-         (check-exn lib-reject? (λ () (compile-exp-two-file-checked app-path))))))))
+         (check-exn lib-reject? (λ () (eval-lang-from-cwd dir links-path app-path))))))))
