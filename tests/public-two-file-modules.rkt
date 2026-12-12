@@ -63,7 +63,7 @@
 
 ;; Run actual `racket <abs-file-path>` directly (invoking `#lang`'s `(module+ main (display result))`)
 ;; from `cwd` using the already-linked `pre-racket` collection.
-(define (run-direct-racket-file cwd links-path abs-file-path)
+(define (run-direct-racket-file/status cwd links-path abs-file-path)
   (define racket-exe (find-executable-path "racket"))
   (unless racket-exe
     (fail-check "racket executable not found on PATH"))
@@ -77,9 +77,14 @@
                (format "(parameterize ([current-library-collection-links (cons (string->path ~s) (current-library-collection-links))]) (dynamic-require `(submod ,(string->path ~s) main) #f))"
                        (path->string links-path)
                        (path->string abs-file-path)))))
+  (values ok? (get-output-string out) (get-output-string err)))
+
+(define (run-direct-racket-file cwd links-path abs-file-path)
+  (define-values (ok? out err)
+    (run-direct-racket-file/status cwd links-path abs-file-path))
   (unless ok?
-    (fail-check (format "CLI `#lang` main execution failed: ~a" (get-output-string err))))
-  (get-output-string out))
+    (fail-check (format "CLI `#lang` main execution failed: ~a" err)))
+  out)
 
 (define (eval-lang-from-cwd cwd links-path abs-file-path)
   (define ns (make-base-namespace))
@@ -119,6 +124,98 @@
   (get-output-string out))
 
 (module+ test
+  ;; Fail at the source file/line responsible, with no output Wasm on the CLI.
+  (define (check-public-source-error files entry-name blamed-name line reason)
+    (with-temp-tree
+     files
+     (lambda (dir links)
+       (define app (build-path dir entry-name))
+       (define blamed (build-path dir blamed-name))
+       (define-values (ok? out err) (run-direct-racket-file/status dir links app))
+       (check-false ok?)
+       (check-equal? out "")
+       (check-regexp-match reason err)
+       (check-regexp-match (regexp (format "~a:~a:" (regexp-quote blamed-name) line)) err)
+       (define-values (tier forms) (read-file-forms app))
+       (check-exn
+        (lambda (e)
+          (and (exn:fail:syntax? e)
+               (regexp-match? reason (exn-message e))
+               (pair? (exn:fail:syntax-exprs e))
+               (let ([blame (car (exn:fail:syntax-exprs e))])
+                 (and (equal? (syntax-source blame) blamed)
+                      (equal? (syntax-line blame) line)))))
+        (lambda () (compile-pre-racket-wasm forms #:tier tier))))))
+
+  (define leaf-source
+    #<<LEAF
+#lang pre-racket/base
+(provide base-one)
+(: base-one (-> i32))
+(define (base-one) 1)
+LEAF
+    )
+
+  (define mid-source
+    #<<MID
+#lang pre-racket/base
+(require "leaf.rkt")
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x (base-one)))
+MID
+    )
+
+  (define transitive-app
+    #<<APP
+#lang pre-racket/base
+(require "mid.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+    )
+
+  (define cycle-source
+    #<<CYCLE
+#lang pre-racket/base
+(require "self.rkt")
+(: main (-> i32))
+(define (main) 42)
+CYCLE
+    )
+
+  (define bad-call-lib
+    #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 1))
+LIB
+    )
+
+  (define bad-call-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (inc #t))
+APP
+    )
+
+  (test-case "Public paths reject phase-0 self-import and transitive imports at the require site"
+    (check-public-source-error
+     (list (cons "self.rkt" cycle-source))
+     "self.rkt" "self.rkt" 2 #rx"self-import cycle is out of scope")
+    (check-public-source-error
+     (list (cons "app.rkt" transitive-app) (cons "mid.rkt" mid-source) (cons "leaf.rkt" leaf-source))
+     "app.rkt" "mid.rkt" 2 #rx"transitive phase-0 imports are out of scope"))
+
+  (test-case "Public paths point an imported-call type error to the entry source"
+    (check-public-source-error
+     (list (cons "app.rkt" bad-call-app) (cons "lib.rkt" bad-call-lib))
+     "app.rkt" "app.rkt" 5 #rx"expected.*i32"))
+
   ;; Keep these cases on the real entry points before retiring the experiment
   ;; harness. Every expected result comes from the fixture, not the other API.
   (define (check-public-cross-file-witness app-source [lib-source #f])
