@@ -29,6 +29,14 @@
         (hash-set schemes name (nominal-operation-scheme op))))
     (define base-schemes
       (for/fold ([schemes builtin-schemes]) ([(name scheme) (in-hash imported-schemes)])
+        (when (hash-has-key? primitive-types name)
+          (raise-syntax-error 'pre-racket
+                              (format "imported function ~a conflicts with a primitive" name)
+                              #f))
+        (when (hash-has-key? operations name)
+          (raise-syntax-error 'pre-racket
+                              (format "imported function ~a conflicts with a nominal operation" name)
+                              #f))
         (hash-set schemes name scheme)))
     (define schemes
       (for/fold ([schemes base-schemes]) ([def (in-list definitions)])

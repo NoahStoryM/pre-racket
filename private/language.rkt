@@ -124,13 +124,18 @@
          "wasm-ir.rkt"
          (for-syntax racket/base
                      racket/match
+                     racket/path
                      syntax/parse
+                     syntax/strip-context
                      "ast.rkt"
                      "check.rkt"
                      "expand.rkt"
+                     "link-core.rkt"
                      "lower.rkt"
+                     "structs.rkt"
                      "types.rkt"
                      "wasm-ir.rkt"
+                     "wasm-opt.rkt"
                      "wat.rkt"))
 
 (provide (rename-out [pre-racket-module-begin #%module-begin])
@@ -158,13 +163,57 @@
                 (match-define (wasm-export name kind id) e)
                 #`(wasm-export '#,name '#,kind '#,id)))))
 
+(define-for-syntax self-language-path
+  (resolved-module-path-name
+   (module-path-index-resolve
+    (variable-reference->module-path-index (#%variable-reference)))))
+
+(define-for-syntax (expand-library-forms forms tier lib-dir)
+  (define submod-name
+    (case tier
+      [(kernel) 'expand-kernel-lang]
+      [(base) 'expand-base-lang]
+      [(main) 'expand-lang]))
+  (define lang-spec `(submod (file ,(path->string self-language-path)) ,submod-name))
+  (parameterize ([current-namespace (make-base-namespace)]
+                 [current-load-relative-directory lib-dir]
+                 [current-module-declare-name #f]
+                 [current-module-declare-source #f])
+    (define mod-name (gensym 'pre-racket-lib-mod))
+    (define stripped (map strip-context forms))
+    (eval (datum->syntax #f (list* #'module mod-name lang-spec stripped)))
+    (dynamic-require `',mod-name 'expanded-forms)))
+
+(define-for-syntax (parse-provide-ids forms)
+  (define provided-ids '())
+  (define seen-provided '())
+  (define rest-forms '())
+  (for ([f (in-list forms)])
+    (syntax-parse f
+      #:datum-literals (provide)
+      [(provide id ...)
+       (define ids (syntax->list #'(id ...)))
+       (when (null? ids)
+         (raise-syntax-error 'pre-racket "provide requires at least one identifier" f))
+       (for ([id (in-list ids)])
+         (unless (identifier? id)
+           (raise-syntax-error 'pre-racket "provide expects bare function identifiers" id))
+         (when (ormap (λ (prev) (bound-identifier=? prev id)) seen-provided)
+           (raise-syntax-error 'pre-racket
+                               (format "duplicate provide identifier: ~a" (syntax-e id))
+                               id))
+         (set! seen-provided (cons id seen-provided))
+         (set! provided-ids (cons id provided-ids)))]
+      [_ (set! rest-forms (cons f rest-forms))]))
+  (values (reverse provided-ids) (reverse rest-forms)))
+
 (define-for-syntax (parse-pre-racket-module-forms stx [tier 'main])
   (cond
     [(eq? tier 'kernel)
      (syntax-parse stx
        [(_ form ...)
-        (define forms (syntax->list #'(form ...)))
-        (for ([f (in-list forms)])
+        (define raw-forms (syntax->list #'(form ...)))
+        (for ([f (in-list raw-forms)])
           (syntax-parse f
             #:datum-literals (require define-syntax define-syntax-rule syntax-rules)
             [(require . _)
@@ -184,7 +233,8 @@
                                  "syntax-rules is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                  f)]
             [_ (void)]))
-        (values '() '() forms)])]
+        (define-values (provided-ids forms) (parse-provide-ids raw-forms))
+        (values '() '() provided-ids '() forms)])]
     [else
      (define-syntax-class phase1-mod-path
        #:description "phase-1 module path (string, module path identifier, or (file path))"
@@ -198,11 +248,6 @@
        #:datum-literals (for-syntax)
        (pattern (for-syntax mod:phase1-mod-path ...+)
          #:with (spec ...) #'(mod.spec ...)))
-     (define-syntax-class phase1-require
-       #:description "top-level phase-1 compile-time require"
-       #:datum-literals (require)
-       (pattern (require clause:phase1-require-clause ...+)
-         #:with (spec ...) #'(clause.spec ... ...)))
      (define-syntax-class macro-def
        #:description "top-level macro definition"
        #:datum-literals (define-syntax define-syntax-rule)
@@ -213,22 +258,41 @@
        (pattern (define-syntax-rule (name:id . pat) template)
          #:with rhs #'(syntax-rules () [(_ . pat) template])))
      (syntax-parse stx
-       [(_ (~alt r:phase1-require m:macro-def form) ...)
+       [(_ form ...)
+        (define req-specs '())
+        (define phase0-reqs '())
+        (define macros '())
+        (define raw-body '())
         (for ([f (in-list (syntax->list #'(form ...)))])
           (syntax-parse f
             #:datum-literals (require define-syntax define-syntax-rule)
-            [(require bad-clause ...)
-             (define bad-list (syntax->list #'(bad-clause ...)))
-             (define site
-               (or (for/first ([c (in-list bad-list)]
-                               #:unless (syntax-parse c
-                                          [c*:phase1-require-clause #t]
-                                          [_ #f]))
-                     c)
-                   f))
-             (raise-syntax-error 'pre-racket
-                                 "require in PreRacket only supports phase-1 compile-time imports via (require (for-syntax module-path ...+))"
-                                 site)]
+            [(require clause ...)
+             (define clauses (syntax->list #'(clause ...)))
+             (when (null? clauses)
+               (raise-syntax-error 'pre-racket "empty require form" f))
+             (for ([c (in-list clauses)])
+               (syntax-parse c
+                 [c*:phase1-require-clause
+                  (for ([sp (in-list (syntax->list #'(c*.spec ...)))])
+                    (set! req-specs (cons sp req-specs)))]
+                 [p:str
+                  (define p-str (syntax-e #'p))
+                  (when (or (string=? p-str "") (not (relative-path? (string->path p-str))))
+                    (raise-syntax-error 'pre-racket
+                                        "phase-0 require only accepts a relative file path string"
+                                        c))
+                  (set! phase0-reqs (cons #'p phase0-reqs))]
+                 [_
+                  (raise-syntax-error
+                   'pre-racket
+                   "require in PreRacket only supports phase-1 compile-time imports via (require (for-syntax module-path ...+)) or a relative PreRacket file path string"
+                   c)]))]
+            [m:macro-def
+             (when (reserved-name? (syntax-e #'m.name))
+               (raise-syntax-error 'pre-racket
+                                   (format "reserved macro name: ~a" (syntax-e #'m.name))
+                                   #'m.name))
+             (set! macros (cons (cons #'m.name #'m.rhs) macros))]
             [(define-syntax . _)
              (raise-syntax-error 'pre-racket
                                  "expected (define-syntax name transformer-expr) or (define-syntax (name stx) body ...+)"
@@ -237,24 +301,66 @@
              (raise-syntax-error 'pre-racket
                                  "expected (define-syntax-rule (name pattern ...) template)"
                                  f)]
-            [_ (void)]))
-        (define entries (syntax->list #'((m.name . m.rhs) ...)))
-        (for ([entry (in-list entries)])
-          (define m (car (syntax-e entry)))
-          (when (reserved-name? (syntax-e m))
-            (raise-syntax-error 'pre-racket (format "reserved macro name: ~a" (syntax-e m)) m)))
-        (values (syntax->list #'(r.spec ... ...))
-                entries
-                (syntax->list #'(form ...)))])]))
+            [_ (set! raw-body (cons f raw-body))]))
+        (define ordered-phase0 (reverse phase0-reqs))
+        (when (> (length ordered-phase0) 1)
+          (raise-syntax-error 'pre-racket
+                              "PreRacket currently supports at most one phase-0 PreRacket import"
+                              (cadr ordered-phase0)))
+        (define-values (provided-ids body-forms) (parse-provide-ids (reverse raw-body)))
+        (values (reverse req-specs)
+                ordered-phase0
+                provided-ids
+                (reverse macros)
+                body-forms)])]))
 
 (define-syntax (pre-racket-compile-module stx)
   (syntax-parse stx
-    [(_ tier:id wat-id form ...)
+    [(_ tier:id wat-id (phase0-req ...) (prov-id ...) form ...)
      (define tier-sym (syntax-e #'tier))
-     (define expanded (expand-module (syntax->list #'(form ...)) #:tier tier-sym))
-     (define parsed (parse-module expanded #:tier tier-sym))
-     (define checked (check-module parsed #:tier tier-sym))
-     (define lowered (lower-to-wasm checked))
+     (define phase0-reqs (syntax->list #'(phase0-req ...)))
+     (define prov-ids (syntax->list #'(prov-id ...)))
+     (define lowered
+       (cond
+         [(and (null? phase0-reqs) (null? prov-ids))
+          (define expanded (expand-module (syntax->list #'(form ...)) #:tier tier-sym))
+          (define parsed (parse-module expanded #:tier tier-sym))
+          (define checked (check-module parsed #:tier tier-sym))
+          (lower-to-wasm checked)]
+         [(null? phase0-reqs)
+          (define expanded (expand-module (syntax->list #'(form ...)) #:tier tier-sym))
+          (define parsed (parse-module expanded #:tier tier-sym))
+          (define checked (check-module parsed #:tier tier-sym))
+          (define allowed-exports
+            (validate-entry-exports (program-definitions parsed) prov-ids #:who 'pre-racket))
+          (lower-linked-wasm checked allowed-exports)]
+         [else
+          (define req-stx (car phase0-reqs))
+          (define entry-path (source-path-from-syntax req-stx))
+          (define entry-dir
+            (or (source-dir-from-syntax req-stx)
+                (current-load-relative-directory)
+                (current-directory)))
+          (define-values (lib-path lib-defs lib-provided-records imported-names)
+            (prepare-library-imports req-stx entry-path entry-dir
+                                     expand-library-forms
+                                     #:who 'pre-racket))
+          (define entry-expanded
+            (expand-module (syntax->list #'(form ...))
+                           #:tier tier-sym
+                           #:imported-names imported-names))
+          (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
+            (raise-syntax-error
+             'pre-racket
+             "entry nominal/struct declarations are out of scope in the two-file monomorphic i32 slice"
+             f))
+          (define entry-prog
+            (parse-module entry-expanded #:tier tier-sym #:imported-names imported-names))
+          (define-values (merged-checked entry-export-name-set)
+            (link-entry-with-library entry-prog tier-sym prov-ids
+                                     lib-path lib-defs lib-provided-records imported-names
+                                     #:who 'pre-racket))
+          (lower-linked-wasm merged-checked entry-export-name-set)]))
      (define wat-str (wasm-module->wat lowered))
      #`(rkt:begin
          (define result '#,wat-str)
@@ -279,10 +385,11 @@
          (provide expanded-forms))]))
 
 (define-for-syntax (emit-tier-module-begin stx tier make-tail)
-  (define-values (req-specs macros forms) (parse-pre-racket-module-forms stx tier))
+  (define-values (req-specs phase0-reqs provided-ids macros forms)
+    (parse-pre-racket-module-forms stx tier))
   (with-syntax ([(req-spec ...) req-specs]
                 [((macro . rhs) ...) macros]
-                [tail (make-tail (datum->syntax stx tier) forms)])
+                [tail (make-tail (datum->syntax stx tier) phase0-reqs provided-ids forms)])
     #'(#%plain-module-begin
        (rkt:require (rkt:for-syntax req-spec)) ...
        (define-syntax macro (make-pre-racket-rule 'macro rhs (quote-syntax macro))) ...
@@ -291,13 +398,14 @@
 (define-for-syntax (make-tier-module-begin stx tier)
   (emit-tier-module-begin
    stx tier
-   (λ (tier-id forms)
-     #`(pre-racket-compile-module #,tier-id #,(datum->syntax stx 'wat) #,@forms))))
+   (λ (tier-id phase0-reqs provided-ids forms)
+     #`(pre-racket-compile-module #,tier-id #,(datum->syntax stx 'wat)
+                                  (#,@phase0-reqs) (#,@provided-ids) #,@forms))))
 
 (define-for-syntax (make-tier-expand-module-begin stx tier [imported-ids '()])
   (emit-tier-module-begin
    stx tier
-   (λ (tier-id forms)
+   (λ (tier-id _phase0-reqs _provided-ids forms)
      #`(pre-racket-expand-only-module #,tier-id (#,@imported-ids) #,@forms))))
 
 (define-for-syntax (make-tier-expand-with-imports-module-begin stx tier)

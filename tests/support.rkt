@@ -1,15 +1,19 @@
 #lang racket/base
 
-(require racket/list
+(require racket/file
+         racket/list
          racket/port
          racket/runtime-path
          racket/string
+         racket/system
          rackunit
          "../main.rkt")
 
 (provide compile-datums compile-datums-wasm compile-datums-checked demo-wat demo-wasm demo-checked polymorphic-program climb-program
          copy-operations copy-kind-program structure-program struct-match-program
-         wabt-required? require-or-find-wabt)
+         wabt-required? require-or-find-wabt
+         wasm-has-import-section? output-has-exact-line?
+         assemble-wat-with-wabt run-wat-with-wabt)
 
 (define (wabt-required?)
   (define val (getenv "PRE_RACKET_REQUIRE_WABT"))
@@ -41,6 +45,60 @@
               suite-label
               (string-join missing ", "))
      (values #f #f #f)]))
+
+(define (run-wabt-tool tool . args)
+  (define out (open-output-string))
+  (define ok?
+    (parameterize ([current-output-port out] [current-error-port out])
+      (apply system* tool args)))
+  (define output (get-output-string out))
+  (unless ok?
+    (fail-check (format "~a failed: ~a" tool output)))
+  output)
+
+(define (wasm-has-import-section? wasm-bytes)
+  (define len (bytes-length wasm-bytes))
+  (unless (and (>= len 8)
+               (bytes=? (subbytes wasm-bytes 0 8) #"\0asm\1\0\0\0"))
+    (error 'wasm-has-import-section? "invalid wasm header"))
+  (let loop ([i 8])
+    (cond
+      [(>= i len) #f]
+      [else
+       (define sec-id (bytes-ref wasm-bytes i))
+       (let read-uleb ([j (add1 i)] [shift 0] [size 0])
+         (define b (bytes-ref wasm-bytes j))
+         (define next-size (bitwise-ior size (arithmetic-shift (bitwise-and b #x7f) shift)))
+         (if (zero? (bitwise-and b #x80))
+             (or (= sec-id 2)
+                 (loop (+ (add1 j) next-size)))
+             (read-uleb (add1 j) (+ shift 7) next-size)))])))
+
+(define (output-has-exact-line? text expected-line)
+  (and (member expected-line (string-split (string-replace text "\r" "") "\n")) #t))
+
+(define (assemble-wat-with-wabt wat #:run? [run? #t] #:suite-label [suite-label "pre-racket"])
+  (define-values (wat2wasm wasm-validate wasm-interp)
+    (require-or-find-wabt suite-label))
+  (if (and wat2wasm (or (not run?) wasm-interp))
+      (let ([dir (make-temporary-file "pre-racket-wabt-~a" 'directory)])
+        (dynamic-wind
+          void
+          (λ ()
+            (define wat-path (build-path dir "program.wat"))
+            (define wasm-path (build-path dir "program.wasm"))
+            (display-to-file wat wat-path)
+            (run-wabt-tool wat2wasm wat-path "-o" wasm-path)
+            (when wasm-validate (run-wabt-tool wasm-validate wasm-path))
+            (values (file->bytes wasm-path)
+                    (and run?
+                         (run-wabt-tool wasm-interp "-V" "200000" "--run-all-exports" wasm-path))))
+          (λ () (delete-directory/files dir))))
+      (values #f #f)))
+
+(define (run-wat-with-wabt wat #:suite-label [suite-label "pre-racket"])
+  (define-values (_wasm out) (assemble-wat-with-wabt wat #:run? #t #:suite-label suite-label))
+  out)
 
 (define (compile-datums forms)
   (compile-pre-racket (map (λ (form) (datum->syntax #f form)) forms)))

@@ -9,63 +9,19 @@
          rackunit
          "../main.rkt"
          "../eval.rkt"
-         (only-in "support.rkt" require-or-find-wabt))
+         (only-in "support.rkt"
+                  wasm-has-import-section?
+                  output-has-exact-line?
+                  [assemble-wat-with-wabt support:assemble-wat-with-wabt]
+                  [run-wat-with-wabt support:run-wat-with-wabt]))
 
 (define-runtime-path repo-root "..")
 
-(define (run-tool tool . args)
-  (define out (open-output-string))
-  (define ok?
-    (parameterize ([current-output-port out] [current-error-port out])
-      (apply system* tool args)))
-  (define output (get-output-string out))
-  (unless ok?
-    (fail-check (format "~a failed: ~a" tool output)))
-  output)
-
-(define (wasm-has-import-section? wasm-bytes)
-  (define len (bytes-length wasm-bytes))
-  (unless (and (>= len 8)
-               (bytes=? (subbytes wasm-bytes 0 8) #"\0asm\1\0\0\0"))
-    (error 'wasm-has-import-section? "invalid wasm header"))
-  (let loop ([i 8])
-    (cond
-      [(>= i len) #f]
-      [else
-       (define sec-id (bytes-ref wasm-bytes i))
-       (let read-uleb ([j (add1 i)] [shift 0] [size 0])
-         (define b (bytes-ref wasm-bytes j))
-         (define next-size (bitwise-ior size (arithmetic-shift (bitwise-and b #x7f) shift)))
-         (if (zero? (bitwise-and b #x80))
-             (or (= sec-id 2)
-                 (loop (+ (add1 j) next-size)))
-             (read-uleb (add1 j) (+ shift 7) next-size)))])))
-
-(define (output-has-exact-line? text expected-line)
-  (and (member expected-line (string-split (string-replace text "\r" "") "\n")) #t))
-
 (define (assemble-wat-with-wabt wat #:run? [run? #t])
-  (define-values (wat2wasm wasm-validate wasm-interp)
-    (require-or-find-wabt "tests/compile-time-modules.rkt"))
-  (if (and wat2wasm (or (not run?) wasm-interp))
-      (let ([dir (make-temporary-file "pre-racket-slice-b-wabt-~a" 'directory)])
-        (dynamic-wind
-          void
-          (λ ()
-            (define wat-path (build-path dir "program.wat"))
-            (define wasm-path (build-path dir "program.wasm"))
-            (display-to-file wat wat-path)
-            (run-tool wat2wasm wat-path "-o" wasm-path)
-            (when wasm-validate (run-tool wasm-validate wasm-path))
-            (values (file->bytes wasm-path)
-                    (and run?
-                         (run-tool wasm-interp "-V" "200000" "--run-all-exports" wasm-path))))
-          (λ () (delete-directory/files dir))))
-      (values #f #f)))
+  (support:assemble-wat-with-wabt wat #:run? run? #:suite-label "tests/compile-time-modules.rkt"))
 
 (define (run-wat-with-wabt wat)
-  (define-values (_wasm out) (assemble-wat-with-wabt wat #:run? #t))
-  out)
+  (support:run-wat-with-wabt wat #:suite-label "tests/compile-time-modules.rkt"))
 
 (define (with-two-file-fixture files proc)
   (define dir (make-temporary-file "pre-racket-slice-b-~a" 'directory))
@@ -297,7 +253,7 @@ SOURCE
         (λ () (eval-lang-fixture dir links-path "prog.rkt"))))))
 
   (test-case "Wrongly phased imports and kernel require are rejected"
-    ;; 1. Phase-0 (require "helper.rkt") rejected with span pointing at the offending clause
+    ;; 1. Phase-0 (require "helper.rkt") targeting a host Racket module rejected with span pointing at the offending clause
     (with-two-file-fixture
      (list (cons "helper.rkt" helper-source)
            (cons "prog.rkt"
@@ -309,7 +265,8 @@ SOURCE
        (check-exn
         (λ (e)
           (and (exn:fail:syntax? e)
-               (regexp-match? #rx"only supports phase-1 compile-time imports" (exn-message e))
+               (regexp-match? #rx"refusing to load host module" (exn-message e))
+               (regexp-match? #rx"for-syntax" (exn-message e))
                (let ([exprs (exn:fail:syntax-exprs e)])
                  (and (pair? exprs)
                       (= (syntax-line (car exprs)) 2)
