@@ -307,6 +307,18 @@
            id))
         (symbol->string sym))))
 
+(define (box-i32-unary-def? def)
+  (define-values (type-bindings arrow) (scheme-parts (definition-scheme def)))
+  (define-values (inputs outputs) (signature-parts arrow))
+  (and (null? type-bindings)
+       (not (definition-rest-param def))
+       (equal? inputs '((Box i32)))
+       (equal? outputs '((Box i32)))))
+
+(define (library-export-def? def)
+  (or (scalar-export-scheme? (definition-scheme def))
+      (box-i32-unary-def? def)))
+
 ;; Read, expand, parse, and type-check a single relative PreRacket library file
 ;; without ever loading or executing host Racket modules.
 (define (prepare-library-imports req-stx entry-path entry-dir expand-forms-fn #:who [who 'pre-racket])
@@ -346,10 +358,10 @@
                    who
                    (format "library provide refers to undefined function: ~a" sym)
                    id))))
-    (unless (scalar-export-scheme? (definition-scheme def))
+    (unless (library-export-def? def)
       (raise-syntax-error
        who
-       (format "two-file linking only allows monomorphic i32 exports from library: ~a" sym)
+       (format "two-file linking only allows monomorphic i32 exports from library (or exact (-> (Box i32) (Box i32))): ~a" sym)
        id))
     (hash-set! lib-provided-records sym (cons id def)))
 
