@@ -125,7 +125,7 @@
 
 (module+ test
   ;; Fail at the source file/line responsible, with no output Wasm on the CLI.
-  (define (check-public-source-error files entry-name blamed-name line reason)
+  (define (check-public-source-error files entry-name blamed-name line reason #:column [column #f])
     (with-temp-tree
      files
      (lambda (dir links)
@@ -135,7 +135,10 @@
        (check-false ok?)
        (check-equal? out "")
        (check-regexp-match reason err)
-       (check-regexp-match (regexp (format "~a:~a:" (regexp-quote blamed-name) line)) err)
+       (check-regexp-match
+        (regexp (format "~a:~a:~a" (regexp-quote blamed-name) line
+                        (if column (format "~a:" column) "")))
+        err)
        (define-values (tier forms) (read-file-forms app))
        (check-exn
         (lambda (e)
@@ -144,7 +147,8 @@
                (pair? (exn:fail:syntax-exprs e))
                (let ([blame (car (exn:fail:syntax-exprs e))])
                  (and (equal? (syntax-source blame) blamed)
-                      (equal? (syntax-line blame) line)))))
+                      (equal? (syntax-line blame) line)
+                      (or (not column) (equal? (syntax-column blame) column))))))
         (lambda () (compile-pre-racket-wasm forms #:tier tier))))))
 
   (define leaf-source
@@ -350,6 +354,228 @@ APP
     (check-public-cross-file-witness match-plus-app walker-lib-source)
     (check-public-cross-file-witness for-fold-app walker-lib-source)
     (check-public-cross-file-witness for-vec-app walker-lib-source))
+
+  (define collision-lib
+    #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: helper (-> i32 i32))
+(define (helper x) (i32+ x 1))
+(: inc (-> i32 i32))
+(define (inc x) (helper x))
+LIB
+    )
+
+  (define same-name-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(provide main)
+(: helper (-> i32 i32))
+(define (helper x) (i32+ x 100))
+(: main (-> i32))
+(define (main) (i32+ (inc 41) (i32- (helper 0) 100)))
+APP
+    )
+
+  (define export-collision-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 99))
+(: main (-> i32))
+(define (main) (inc 1))
+APP
+    )
+
+  (define private-lib
+    #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: secret (-> i32 i32))
+(define (secret x) (i32+ x 1))
+(: inc (-> i32 i32))
+(define (inc x) (secret x))
+LIB
+    )
+
+  (define generated-private-call
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (lib__0__secret 41))
+APP
+    )
+
+  (define generated-public-call
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (lib__1__inc 41))
+APP
+    )
+
+  (define alias-lib
+    #<<LIB
+#lang pre-racket/base
+(provide step)
+(: step (-> i32 i32))
+(define (step x) (i32+ x 1))
+LIB
+    )
+
+  (define plain-alias-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type step i32)
+(: main (-> step))
+(define (main) (step 41))
+APP
+    )
+
+  (define param-alias-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type (step a) a)
+(: main (-> (step i32)))
+(define (main) (step 41))
+APP
+    )
+
+  (define private-step-lib
+    #<<LIB
+#lang pre-racket/base
+(provide run)
+(: step (-> i32 i32))
+(define (step x) (i32+ x 1))
+(: run (-> i32 i32))
+(define (run x) (step x))
+LIB
+    )
+
+  (define private-step-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(define-type step i32)
+(: main (-> step))
+(define (main) (run 41))
+APP
+    )
+
+  (define single-alias-collision
+    #<<SINGLE
+#lang pre-racket/base
+(define-type step i32)
+(: step (-> i32 i32))
+(define (step x) (i32+ x 1))
+(: main (-> step))
+(define (main) (step 41))
+SINGLE
+    )
+
+  (test-case "Public module linking preserves private bindings and rejects public shadowing"
+    (check-public-cross-file-witness same-name-app collision-lib)
+    (check-public-source-error
+     (list (cons "app.rkt" export-collision-app) (cons "lib.rkt" collision-lib))
+     "app.rkt" "app.rkt" 4 #rx"imported function inc conflicts with local definition"))
+
+  (test-case "Source calls cannot resolve generated linker names"
+    (for ([source (in-list (list generated-private-call generated-public-call))]
+          [reason (in-list (list #rx"unknown function: lib__0__secret"
+                                 #rx"unknown function: lib__1__inc"))])
+      (check-public-source-error
+       (list (cons "app.rkt" source) (cons "lib.rkt" private-lib))
+       "app.rkt" "app.rkt" 4 reason)))
+
+  (test-case "Public imports and local type aliases cannot collide"
+    (for ([source (in-list (list plain-alias-app param-alias-app))]
+          [col (in-list '(13 14))])
+      (check-public-source-error
+       (list (cons "app.rkt" source) (cons "lib.rkt" alias-lib))
+       "app.rkt" "app.rkt" 3 #rx"type alias step conflicts with imported function"
+       #:column col))
+    (check-public-cross-file-witness private-step-app private-step-lib)
+    (check-public-source-error
+     (list (cons "app.rkt" single-alias-collision))
+     "app.rkt" "app.rkt" 4 #rx"function name conflicts with a type alias"))
+
+  (define nested-helper
+    #<<HELPER
+#lang racket/base
+(provide delta)
+(define delta 1)
+HELPER
+    )
+
+  (define nested-lib
+    #<<LIB
+#lang pre-racket/base
+(require (for-syntax "macro-helper.rkt"))
+(provide inc)
+(define-syntax (add-delta stx)
+  (syntax-parse stx
+    [(_ x:expr) #`(i32+ x #,delta)]))
+(: inc (-> i32 i32))
+(define (inc x) (add-delta x))
+LIB
+    )
+
+  (define nested-app
+    #<<APP
+#lang pre-racket/base
+(require "sub/lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+    )
+
+  (define wrap-lib-source
+    #<<WRAPLIB
+#lang pre-racket/base
+(provide wrap)
+(: wrap (-> i32 i32))
+(define (wrap x) (i32+ x 1))
+WRAPLIB
+    )
+
+  (define entry-nom-app
+    #<<NOMAPP
+#lang pre-racket/base
+(require "wrap-lib.rkt")
+(struct wrap ([v : i32]) #:type-name Wrap)
+(: main (-> i32))
+(define (main) (wrap 41))
+NOMAPP
+    )
+
+  (test-case "Public paths resolve a nested library's for-syntax helper at the library"
+    (with-temp-tree
+     (list (cons "app.rkt" nested-app)
+           (cons "sub/lib.rkt" nested-lib)
+           (cons "sub/macro-helper.rkt" nested-helper))
+     (lambda (dir links)
+       (define app (build-path dir "app.rkt"))
+       (define-values (tier forms) (read-file-forms app))
+       (define wat (run-direct-racket-file dir links app))
+       (define wasm (compile-pre-racket-wasm forms #:tier tier))
+       (check-equal? (map wasm-export-name (wasm-module-exports wasm)) '("main"))
+       (check-equal? wat (wasm-module->wat wasm))
+       (define-values (bytes result)
+         (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+       (when bytes
+         (check-false (wasm-has-import-section? bytes))
+         (check-equal? (output-lines result) '("main() => i32:42"))))))
+
+  (test-case "Public paths preserve the linked-entry nominal declaration guard"
+    (check-public-source-error
+     (list (cons "app.rkt" entry-nom-app) (cons "wrap-lib.rkt" wrap-lib-source))
+     "app.rkt" "app.rkt" 3 #rx"entry nominal/struct declarations are out of scope"))
 
   (test-case "End-to-end public #lang/CLI and compiler API from decoy CWD with absolute path (both opt?=#f and opt?=#t)"
     ;; Decoy directory holds same-named lib.rkt (+900), helper.rkt (delta=800), and lib-helper.rkt (+700).
