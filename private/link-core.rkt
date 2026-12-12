@@ -38,8 +38,27 @@
          fresh-internal-symbol
          validate-entry-exports
          prepare-library-imports
+         call-with-source-module-loads
          link-entry-with-library
          lower-linked-wasm)
+
+;; An isolated expansion namespace cannot rely on the outer compilation
+;; manager to validate a helper's bytecode against its transitive inputs.
+;; Prefer available source while preserving fallback for modules distributed
+;; without source. Observe loads, not artificial dependency imports.
+(define (call-with-source-module-loads thunk [observe void])
+  (define original-loader (current-load/use-compiled))
+  (define original-modes (use-compiled-file-paths))
+  (define (source-aware-load path name)
+    (define source
+      (and (path? path) name
+           (let ([absolute (simplify-path (path->complete-path path))])
+             (and (file-exists? absolute) absolute))))
+    (when source (observe source))
+    (parameterize ([use-compiled-file-paths (if source '() original-modes)])
+      (original-loader path name)))
+  (parameterize ([current-load/use-compiled source-aware-load])
+    (thunk)))
 
 ;; Explicit internal record for a resolved, checked phase-0 imported binding,
 ;; retaining its local name, fresh uninterned internal identity, checked type

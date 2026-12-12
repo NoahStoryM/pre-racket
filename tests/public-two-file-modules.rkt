@@ -672,4 +672,67 @@ APP
        (define helper-v3 (regexp-replace #rx"lib-step 1" helper-v2 "lib-step 2"))
        (define helper-path (build-path proj-dir "lib-helper.rkt"))
        (replace-after-build helper-v3 helper-path)
-       (check-api "main() => i32:45")))))
+       (check-api "main() => i32:45"))))
+
+  (test-case "Rebuilding the entry ignores a stale precompiled host helper"
+    (define app
+      #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main) (inc 41))
+APP
+      )
+    (define lib
+      #<<LIB
+#lang pre-racket/base
+(require (for-syntax "helper.rkt"))
+(provide inc)
+(define-syntax (add-step stx)
+  (syntax-parse stx [(_ x:expr) #`(i32+ x #,step)]))
+(: inc (-> i32 i32))
+(define (inc x) (add-step x))
+LIB
+      )
+    (define helper
+      #<<HELPER
+#lang racket/base
+(require (for-syntax racket/base "leaf.rkt"))
+(provide step)
+(define-syntax (compile-step stx) (datum->syntax stx leaf))
+(define step (compile-step))
+HELPER
+      )
+    (with-temp-tree
+     (list (cons "proj/app.rkt" app)
+           (cons "proj/lib.rkt" lib)
+           (cons "proj/helper.rkt" helper)
+           (cons "proj/leaf.rkt" "#lang racket/base\n(provide leaf)\n(define leaf 1)\n"))
+     (lambda (root _links-path)
+       (define collects-dir (build-path root "collects"))
+       (make-directory* collects-dir)
+       (make-file-or-directory-link (simplify-path repo-root)
+                                    (build-path collects-dir "pre-racket"))
+       (define proj (build-path root "proj"))
+       (define helper-zo (build-path proj "compiled" "helper_rkt.zo"))
+       (define entry-zo (build-path proj "compiled" "app_rkt.zo"))
+       (define (check-result wat expected)
+         (define-values (bytes out)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when bytes (check-equal? (output-lines out) (list expected))))
+       (run-with-pltcollects proj collects-dir "raco" "make" "helper.rkt")
+       (define old-helper-zo (file->bytes helper-zo))
+       (run-with-pltcollects proj collects-dir "raco" "make" "app.rkt")
+       (check-result (run-with-pltcollects proj collects-dir "racket" "app.rkt") "main() => i32:42")
+       (let wait ()
+         (when (<= (current-seconds) (file-or-directory-modify-seconds entry-zo))
+           (sleep 0.05)
+           (wait)))
+       (display-to-file "#lang racket/base\n(provide leaf)\n(define leaf 2)\n"
+                        (build-path proj "leaf.rkt") #:exists 'truncate)
+       (run-with-pltcollects proj collects-dir "raco" "make" "app.rkt")
+       (check-result (run-with-pltcollects proj collects-dir "racket" "app.rkt") "main() => i32:43")
+       (check-equal? (file->bytes helper-zo) old-helper-zo)
+       (define-values (tier forms) (read-file-forms (build-path proj "app.rkt")))
+       (for ([opt? '(#f #t)])
+         (check-result (compile-pre-racket forms #:tier tier #:opt? opt?) "main() => i32:43"))))))

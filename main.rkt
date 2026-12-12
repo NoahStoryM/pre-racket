@@ -71,8 +71,10 @@
           stripped
           (cons (datum->syntax #f imported-names) stripped)))
     (define lang (tier-expand-lang tier #:with-imports? (not (null? imported-names))))
-    (eval (datum->syntax #f (list* #'module mod-name lang body-stx)))
-    (dynamic-require `',mod-name 'expanded-forms)))
+    (call-with-source-module-loads
+     (lambda ()
+       (eval (datum->syntax #f (list* #'module mod-name lang body-stx)))
+       (dynamic-require `',mod-name 'expanded-forms)))))
 
 (define (resolve-load-dir forms)
   (or (source-dir-from-syntax forms) (current-load-relative-directory)))
