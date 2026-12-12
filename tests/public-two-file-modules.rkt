@@ -119,6 +119,141 @@
   (get-output-string out))
 
 (module+ test
+  ;; Keep these cases on the real entry points before retiring the experiment
+  ;; harness. Every expected result comes from the fixture, not the other API.
+  (define (check-public-cross-file-witness app-source [lib-source #f])
+    (with-temp-tree
+     (if lib-source
+         (list (cons "app.rkt" app-source) (cons "lib.rkt" lib-source))
+         (list (cons "app.rkt" app-source)))
+     (lambda (dir links)
+       (define app-path (build-path dir "app.rkt"))
+       (define-values (tier forms) (read-file-forms app-path))
+       (define (check-wat wat)
+         (define-values (bytes result)
+           (assemble-wat-with-wabt wat #:suite-label "tests/public-two-file-modules.rkt"))
+         (when bytes
+           (check-false (wasm-has-import-section? bytes))
+           (check-equal? (output-lines result) '("main() => i32:42"))))
+       (check-wat (run-direct-racket-file dir links app-path))
+       (for ([opt? (in-list '(#f #t))])
+         (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm)) '("main"))
+         (check-wat (wasm-module->wat wasm))))))
+
+  (define single-file-source
+    #<<SINGLE
+#lang pre-racket/base
+(provide main)
+(: tick.1 (-> i32 i32))
+(define (tick.1 x) (i32+ x 42))
+(: main (-> i32))
+(define (main)
+  (let ([tick 1])
+    (let tick : i32 ([n : i32 tick])
+      (if (i32= n 0) 7 (tick.1 0)))))
+SINGLE
+    )
+
+  (define tick-lib-source
+    #<<LIB
+#lang pre-racket/base
+(provide tick.1)
+(: tick.1 (-> i32 i32))
+(define (tick.1 x) (i32+ x 42))
+LIB
+    )
+
+  (define tick-app-source
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (let ([tick 1])
+    (let tick : i32 ([n : i32 tick])
+      (if (i32= n 0) 7 (tick.1 0)))))
+APP
+    )
+
+  (define loop-lib-source
+    #<<LIB
+#lang pre-racket/base
+(provide tick.1)
+(: tick.1 (-> i32 i32))
+(define (tick.1 x) (i32+ x 39))
+LIB
+    )
+
+  (define loop-app-source
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (let ([tick 3])
+    (let tick : i32 ([n : i32 tick] [acc : i32 0])
+      (if (i32= n 0)
+          (tick.1 acc)
+          (tick (i32- n 1) (i32+ acc 1))))))
+APP
+    )
+
+  (define walker-lib-source
+    #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: inc (-> i32 i32))
+(define (inc x) (i32+ x 1))
+LIB
+    )
+
+  (define match-plus-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (match+ (ann (variant 0 (inc 40)) (⊕ i32 i32))
+    [x (inc x)]
+    [_ 0]))
+APP
+    )
+
+  (define for-fold-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (for/fold ([acc (inc 35)]) ([i (in-range 3)])
+    (i32+ (inc acc) i)))
+APP
+    )
+
+  (define for-vec-app
+    #<<APP
+#lang pre-racket/base
+(require "lib.rkt")
+(: main (-> i32))
+(define (main)
+  (let ([v (for/vector #:length 1 ([i (in-range 1)]) (inc 41))])
+    (let*-values ([(v2 x) (vector-pop v 1)])
+      (drop-empty-vector v2)
+      x)))
+APP
+    )
+
+  (test-case "Public paths preserve named-let hygiene with a library tick.1"
+    (check-public-cross-file-witness single-file-source)
+    (check-public-cross-file-witness tick-app-source tick-lib-source)
+    (check-public-cross-file-witness loop-app-source loop-lib-source))
+
+  (test-case "Public paths link calls inside match+, for/fold, and for/vector"
+    (check-public-cross-file-witness match-plus-app walker-lib-source)
+    (check-public-cross-file-witness for-fold-app walker-lib-source)
+    (check-public-cross-file-witness for-vec-app walker-lib-source))
+
   (test-case "End-to-end public #lang/CLI and compiler API from decoy CWD with absolute path (both opt?=#f and opt?=#t)"
     ;; Decoy directory holds same-named lib.rkt (+900), helper.rkt (delta=800), and lib-helper.rkt (+700).
     ;; Real directory holds lib.rkt (+1 via lib-helper.rkt), helper.rkt (syntax/parse, delta=41), and app.rkt.
