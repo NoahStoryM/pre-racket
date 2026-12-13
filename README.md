@@ -630,6 +630,10 @@ wasm-objdump -x "$out/app.wasm"
 # Expected: Export[1] with only "main", no Import section
 ```
 
+For a larger runnable example, see the [two-file TLV decoder](examples/module-tlv/).
+It keeps recursive structs and ownership in the entry, imports one scalar
+accounting function, and runs five checks from a single Wasm module.
+
 ### Stack representation and heap layout
 
 Top-level `struct` declarations define stack-passable nominal product types

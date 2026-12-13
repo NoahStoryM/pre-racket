@@ -247,6 +247,29 @@ APP
          (when opt? (check-equal? cli-wat wat))
          (check-wat wat)))))
 
+  (test-case "Runnable TLV example keeps structs private in one Wasm module"
+    (define example-dir (build-path repo-root "examples" "module-tlv"))
+    (define exports '("check-ok" "check-truncated" "check-empty" "check-tag-only" "check-ok-view"))
+    (with-temp-tree
+     (for/list ([name (in-list '("app.rkt" "accounting.rkt"))])
+       (cons name (file->string (build-path example-dir name))))
+     (lambda (dir links)
+       (define app (build-path dir "app.rkt"))
+       (define-values (tier forms) (read-file-forms app))
+       (define cli-wat (run-direct-racket-file dir links app))
+       (for ([opt? (in-list '(#f #t))])
+         (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+         (define wat (wasm-module->wat wasm))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm)) exports)
+         (when opt? (check-equal? wat cli-wat))
+         (define-values (bytes result)
+           (assemble-wat-with-wabt wat #:suite-label "module-tlv"))
+         (when bytes
+           (check-false (wasm-has-import-section? bytes))
+           (check-equal? (output-lines result)
+                         (map (lambda (name) (string-append name "() => i32:1"))
+                              exports)))))))
+
   (define single-file-source
     #<<SINGLE
 #lang pre-racket/base
