@@ -598,9 +598,14 @@ wasm-objdump -h /tmp/for-syntax-helper.wasm
 
 #### One PreRacket library and one Racket helper
 
-The [three-file quickstart](examples/module-quickstart/) shows the narrow
-module prototype in this draft: one entry file and one directly required
-PreRacket library, compiled together into one Wasm module.
+The [three-file quickstart](examples/module-quickstart/) shows one entry
+file and one directly required PreRacket library, compiled into one Wasm
+module. An entry can directly require several relative PreRacket libraries,
+either in one `require` or in separate `require` forms. Each library keeps its
+private definitions separate. If two libraries provide the same name,
+the later import reports a conflict. Repeating a normalized library path
+also reports an error. Libraries cannot in turn require other PreRacket
+libraries at runtime; compile-time Racket helpers are still supported.
 
 In [`app.rkt`](examples/module-quickstart/app.rkt), the two imports do different jobs:
 
@@ -614,7 +619,7 @@ In [`app.rkt`](examples/module-quickstart/app.rkt), the two imports do different
 
 The entry file can declare and use its own `struct` types. Those types stay
 private: they cannot appear in cross-file signatures or Wasm exports. The
-required PreRacket library still cannot declare nominal structs in this slice.
+directly required PreRacket libraries still cannot declare nominal structs.
 
 With this checkout linked (see [Run the prototype](#run-the-prototype)) and
 WABT on `PATH`, run from the repository root:
