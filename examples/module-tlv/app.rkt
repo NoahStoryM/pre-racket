@@ -1,10 +1,10 @@
 #lang pre-racket
-(require "accounting.rkt")
+(require "payload.rkt" "accounting.rkt")
 (provide check-ok check-truncated check-empty check-tag-only check-ok-view)
 
 ;; Length-prefixed TLV decoder, adapted from ../tlv-decoder.rkt.
 ;; The entry owns the linked lists, nominal types, and boxes.
-;; The library only adds the payload sum for a completed record.
+;; Both decoders use the same per-byte and per-record scalar functions.
 ;;
 ;; Wire format: tag byte, length byte, then length payload bytes.
 ;; Decoder result: (Values status complete-records completed-payload-sum).
@@ -31,7 +31,8 @@
         [(bnil) (debox eb) (values 1 recs total)]
         [(bcons b rest)
          (debox eb)
-         (decode-payload rest (i32- rem 1) (i32+ acc b) recs total)])))
+         (let-values ([(next-rem next-acc) (payload-step rem acc b)])
+           (decode-payload rest next-rem next-acc recs total))])))
 
 (: decode-records (→ ByteList i32 i32 (Values i32 i32 i32)))
 (define (decode-records xs recs total)
@@ -58,7 +59,8 @@
       (match+ (box-ref xs)
         [(bnil) (values 1 recs total)]
         [(bcons b rest)
-         (decode-payload-view rest (i32- rem 1) (i32+ acc b) recs total)])))
+         (let-values ([(next-rem next-acc) (payload-step rem acc b)])
+           (decode-payload-view rest next-rem next-acc recs total))])))
 
 (: decode-records-view (→ (View ByteList) i32 i32 (Values i32 i32 i32)))
 (define (decode-records-view xs recs total)

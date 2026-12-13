@@ -248,11 +248,11 @@ APP
          (when opt? (check-equal? cli-wat wat))
          (check-wat wat)))))
 
-  (test-case "Runnable TLV example keeps structs private in one Wasm module"
+  (test-case "TLV example links two direct libraries for consuming and View decoders"
     (define example-dir (build-path repo-root "examples" "module-tlv"))
     (define exports '("check-ok" "check-truncated" "check-empty" "check-tag-only" "check-ok-view"))
     (with-temp-tree
-     (for/list ([name (in-list '("app.rkt" "accounting.rkt"))])
+     (for/list ([name (in-list '("app.rkt" "payload.rkt" "accounting.rkt"))])
        (cons name (file->string (build-path example-dir name))))
      (lambda (dir links)
        (define app (build-path dir "app.rkt"))
