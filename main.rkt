@@ -7,7 +7,6 @@
          "private/check.rkt"
          "private/link-core.rkt"
          "private/lower.rkt"
-         "private/structs.rkt"
          "private/wasm-opt.rkt"
          "private/wat.rkt"
          (only-in "private/language.rkt")
@@ -106,14 +105,7 @@
      (define entry-expanded
        (expand-forms-in-dir entry-body-forms tier entry-dir
                             #:imported-names imported-names))
-     (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
-       (raise-syntax-error
-        'pre-racket
-        "entry nominal/struct declarations are out of scope in the two-file monomorphic i32 slice"
-        f))
-     (define entry-prog
-       (parse-module entry-expanded #:tier tier #:imported-names imported-names))
-     (link-entry-with-library entry-prog tier entry-provided-ids
+     (link-expanded-entry-with-library entry-expanded tier entry-provided-ids
                               lib-path lib-defs lib-provided-records imported-names
                               #:who 'pre-racket)]))
 

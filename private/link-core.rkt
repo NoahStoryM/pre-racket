@@ -1,7 +1,7 @@
 #lang racket/base
 
 ;; Shared internal two-file linking core for PreRacket's public entry points
-;; (#lang pre-racket* and main.rkt compiler API) and experimental prototype.
+;; (#lang pre-racket* and main.rkt compiler API).
 ;;
 ;; Scope:
 ;; - One entry module -> at most one relative PreRacket library module.
@@ -39,7 +39,7 @@
          validate-entry-exports
          prepare-library-imports
          call-with-source-module-loads
-         link-entry-with-library
+         link-expanded-entry-with-library
          lower-linked-wasm)
 
 ;; An isolated expansion namespace cannot rely on the outer compilation
@@ -368,12 +368,18 @@
   (define imported-names (sort (hash-keys lib-provided-records) symbol<?))
   (values lib-path lib-defs lib-provided-records imported-names))
 
-;; Validate entry exports & collisions, independently check entry against
-;; explicit imported schemes, rewrite calls to fresh uninterned internal IDs,
-;; and check the merged whole program.
-(define (link-entry-with-library entry-prog entry-tier entry-provided-ids
-                                 lib-path lib-defs lib-provided-records imported-names
-                                 #:who [who 'pre-racket])
+;; Parse and validate the expanded linked entry, independently check it against
+;; explicit imported schemes, then link and check the merged whole program.
+(define (link-expanded-entry-with-library entry-expanded entry-tier entry-provided-ids
+                                          lib-path lib-defs lib-provided-records imported-names
+                                          #:who [who 'pre-racket])
+  (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
+    (raise-syntax-error
+     who
+     "entry nominal/struct declarations are out of scope in the two-file monomorphic i32 slice"
+     f))
+  (define entry-prog
+    (parse-module entry-expanded #:tier entry-tier #:imported-names imported-names))
   (define entry-defs (program-definitions entry-prog))
   (define entry-export-name-set
     (validate-entry-exports entry-defs entry-provided-ids #:who who))
