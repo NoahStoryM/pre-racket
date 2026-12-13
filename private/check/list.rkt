@@ -297,10 +297,10 @@
        (for/list ([a (in-list prefix-args)] [r (in-list prefix-results)] [idx (in-naturals 1)])
          (extract-list-elems ctx (car (check-result-types r))
                              "append*" (format "argument ~a" idx) (expression-source a))))
+     (define inner-elem-lists (extract-xss-elems last-res))
      (define outer-elem-types
        (match (walk-norm ctx (car (check-result-types last-res)))
          [`(List ,es ...) es]))
-     (define inner-elem-lists (extract-xss-elems last-res))
      (define-values (_in-types out-types)
        (signature-parts
         (instantiate-builtin-type-descriptor
