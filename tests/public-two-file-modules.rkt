@@ -236,11 +236,16 @@ APP
          (when bytes
            (check-false (wasm-has-import-section? bytes))
            (check-equal? (output-lines result) '("main() => i32:42"))))
-       (check-wat (run-direct-racket-file dir links app-path))
+       (define cli-wat (run-direct-racket-file dir links app-path))
+       (check-wat cli-wat)
        (for ([opt? (in-list '(#f #t))])
          (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+         (define wat (wasm-module->wat wasm))
          (check-equal? (map wasm-export-name (wasm-module-exports wasm)) '("main"))
-         (check-wat (wasm-module->wat wasm))))))
+         ;; wasm-interp skips exports that need arguments. Compare the full
+         ;; output against the API's checked export table, with default opts.
+         (when opt? (check-equal? cli-wat wat))
+         (check-wat wat)))))
 
   (define single-file-source
     #<<SINGLE
@@ -374,7 +379,8 @@ LIB
 (: helper (-> i32 i32))
 (define (helper x) (i32+ x 100))
 (: main (-> i32))
-(define (main) (i32+ (inc 41) (i32- (helper 0) 100)))
+;; Subtraction makes simultaneous cross-binding change the result, too.
+(define (main) (i32- (inc 41) (i32- (helper 0) 100)))
 APP
     )
 
