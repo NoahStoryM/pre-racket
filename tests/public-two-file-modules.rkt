@@ -578,11 +578,11 @@ NOMAPP
 #lang pre-racket
 (require "lib.rkt")
 (provide main)
-(struct packet ([tag : i32] [payload : i32]) #:type-name Packet)
+(struct packet ([version : i32] [payload : i32]) #:type-name Packet)
 (: unpack (-> Packet i32))
 (define (unpack p)
-  (let-values ([(tag payload) (packet->values p)])
-    (inc (i32+ tag payload))))
+  (let-values ([(version payload) (packet->values p)])
+    (inc (i32+ version payload))))
 (: main (-> i32))
 (define (main) (unpack (packet 1 40)))
 APP
