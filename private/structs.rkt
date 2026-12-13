@@ -95,7 +95,10 @@
   (for ([decl (in-list struct-decls)])
     (walk-struct (declaration-head decl) '() (declaration-source decl))))
 
-(define (parse-nominals forms [aliases (hasheq)] #:tier [tier (current-pre-racket-tier)])
+;; When requested, record the owning declaration for user-defined names.
+;; Built-in operations do not have a source declaration.
+(define (parse-nominals forms [aliases (hasheq)] #:tier [tier (current-pre-racket-tier)]
+                        #:sources [sources #f])
   (parameterize ([current-pre-racket-tier tier])
   ;; Pass 1: Register all nominal struct headers before expanding any fields.
   (define declarations
@@ -107,6 +110,7 @@
       (define name (nominal-name head))
       (when (hash-has-key? types name)
         (raise-syntax-error 'pre-racket (format "duplicate nominal type: ~a" name) (declaration-source decl)))
+      (when sources (hash-set! sources name (declaration-source decl)))
       (hash-set types name head)))
 
   ;; Pass 2a: Parse and normalize struct fields (0+ single-Value fields)
@@ -188,7 +192,8 @@
       (define out-ch (match outputs [(list single) single] [_ `(Values ,@outputs)]))
       (define scheme `(∀ ,parameters (→ ,inputs ,out-ch)))
       (hash-set! operations name
-                 (nominal-operation scheme action storage offset field-index variant-name field-slots)))
+                 (nominal-operation scheme action storage offset field-index variant-name field-slots))
+      (when sources (hash-set! sources name source)))
     (register-structure! decl (hash-ref struct-parsed-fields head)
                          object box ebox register!))
   (values nominals operations)))
