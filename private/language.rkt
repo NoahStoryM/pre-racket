@@ -72,6 +72,20 @@
        [(_ (e ...) clause ...)
         (match/values (values e ...) clause ...)])))
 
+  ;; Private declaration transformer, not an expression rule. Keep the
+  ;; generated match* at the declaration's location, not this template's.
+  (define-syntax (define/match stx)
+    (syntax-case stx ()
+      [(_ (name param ...) clause ...)
+       (identifier? #'name)
+       (begin
+         (for ([p (in-list (syntax->list #'(param ...)))])
+           (unless (identifier? p)
+             (raise-syntax-error 'pre-racket "define/match parameters must be plain identifiers" p)))
+         (with-syntax ([body (syntax/loc stx (match* (param ...) clause ...))])
+           (syntax/loc stx (define (name param ...) body))))]
+      [_ (raise-syntax-error 'pre-racket "expected (define/match (name arg ...) clause ...+)" stx)]))
+
   (define-syntax match-let*
     (pre-racket-rule
      (syntax-rules ()
@@ -112,7 +126,7 @@
        [(_ e) (ann e Boolean)]
        [(_ e1 e2 ...) (if e1 #t (or e2 ...))])))
 
-  (provide let let* let*-values absurd tag match* match/values
+  (provide define/match let let* let*-values absurd tag match* match/values
            match-let* match-let*-values cond else and or))
 
 (require (only-in racket/base
@@ -120,7 +134,7 @@
                   [require rkt:require]
                   [for-syntax rkt:for-syntax]
                   [file rkt:file])
-         (submod "." prelude)
+         (rename-in (submod "." prelude) [define/match surface:define/match])
          "wasm-ir.rkt"
          (for-syntax racket/base
                      compiler/cm-accomplice
@@ -324,6 +338,27 @@
                 provided-ids
                 (reverse macros)
                 body-forms)])]))
+
+(define-for-syntax declaration-transformers
+  (hasheq 'define/match #'surface:define/match))
+
+;; One closed declaration step before collecting names. The source head
+;; selects a private binding, never a user-supplied transformer.
+(define-for-syntax (expand-module forms #:tier tier #:imported-names [imports '()])
+  (define declarations
+    (for/list ([form (in-list forms)])
+      (syntax-parse form
+        [(head:id . _)
+         #:do [(define id (hash-ref declaration-transformers (syntax-e #'head) #f))]
+         #:when id
+         (when (eq? tier 'kernel)
+           (raise-syntax-error 'pre-racket
+                               (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
+                                       (syntax-e #'head))
+                               form))
+         (syntax-local-apply-transformer (syntax-local-value id) id 'module #f form)]
+        [_ form])))
+  (expand-core-module declarations #:tier tier #:imported-names imports))
 
 (define-syntax (pre-racket-compile-module stx)
   (syntax-parse stx

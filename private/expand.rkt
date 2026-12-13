@@ -10,7 +10,7 @@
 (provide (struct-out pre-racket-rule)
          make-pre-racket-rule
          (struct-out pre-racket-literal)
-         expand-module)
+         expand-core-module)
 
 ;; Only prelude and user rules registered by the module front end are transformers here.
 (struct pre-racket-rule (transform))
@@ -66,7 +66,6 @@
   (for ([form (in-list forms)])
     (match (syntax->datum form)
       [`(define (,(? symbol? name) . ,_) ,_ ...) (hash-set! names name #t)]
-      [`(define/match (,(? symbol? name) . ,_) ,_ ...) (hash-set! names name #t)]
       [`(define-type ,(? symbol? name) ,_) (hash-set! names name #t)]
       [`(define-type (,(? symbol? name) ,_ ...) ,_) (hash-set! names name #t)]
       [`(struct ,_ ... ,(? symbol? ctor) (,_ ...)) (hash-set! names ctor #t)]
@@ -1225,45 +1224,15 @@
      (datum->syntax def (list #'define header* body-expr) def)]
     [_ def]))
 
-(define (desugar-define/match forms tier)
-  (for/list ([form (in-list forms)])
-    (syntax-parse form
-      [((~datum define/match) (name:id param ...) clause ...)
-       (when (eq? tier 'kernel)
-         (raise-syntax-error 'pre-racket
-                             "define/match is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
-                             form))
-       (define params (syntax->list #'(param ...)))
-       (for ([p (in-list params)])
-         (unless (identifier? p)
-           (raise-syntax-error 'pre-racket "define/match parameters must be plain identifiers" p)))
-       (datum->syntax form
-                      (list (datum->syntax form 'define form)
-                            (datum->syntax form (cons #'name params) form)
-                            (datum->syntax form
-                                           (list* (datum->syntax form 'match* form)
-                                                  (datum->syntax form params form)
-                                                  (syntax->list #'(clause ...)))
-                                           form))
-                      form)]
-      [((~datum define/match) . _)
-       (when (eq? tier 'kernel)
-         (raise-syntax-error 'pre-racket
-                             "define/match is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
-                             form))
-       (raise-syntax-error 'pre-racket "expected (define/match (name arg ...) clause ...+)" form)]
-      [_ form])))
-
-(define (expand-module forms
-                       #:tier [tier (current-pre-racket-tier)]
-                       #:imported-names [imported-names '()])
-  (define forms* (desugar-define/match forms tier))
-  (define top-level-names (collect-top-level-names forms*))
+(define (expand-core-module forms
+                            #:tier [tier (current-pre-racket-tier)]
+                            #:imported-names [imported-names '()])
+  (define top-level-names (collect-top-level-names forms))
   (for ([sym (in-list imported-names)])
     (hash-set! top-level-names sym #t))
-  (define sig-erased-ids (collect-sig-erased-ids forms*))
-  (define struct-bang-ops (collect-struct-bang-ops forms* tier))
-  (for/list ([form (in-list forms*)])
+  (define sig-erased-ids (collect-sig-erased-ids forms))
+  (define struct-bang-ops (collect-struct-bang-ops forms tier))
+  (for/list ([form (in-list forms)])
     (syntax-parse form
       [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids struct-bang-ops tier)]
       [_ form])))

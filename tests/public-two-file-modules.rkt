@@ -247,6 +247,53 @@ APP
          (when opt? (check-equal? cli-wat wat))
          (check-wat wat)))))
 
+  (test-case "Private define/match preserves forward names, hygiene, and library calls"
+    (check-public-cross-file-witness
+     #<<APP
+#lang pre-racket
+(require "lib.rkt")
+(provide main)
+(define-syntax (surface:define/match stx) (error 'shadow "private binding captured"))
+(define-syntax-rule (bump e) (let ([tmp 1]) (i32+ tmp e)))
+(: main (-> i32))
+(define (main) (left 2))
+(: left (-> i32 i32))
+(define/match (left tmp)
+  [(0) (i32+ (seed 0) (bump tmp))]
+  [(n) (right (i32- n 1))])
+(: right (-> i32 i32))
+(define/match (right tmp)
+  [(0) (seed 0)]
+  [(n) (left (i32- tmp 1))])
+APP
+     #<<LIB
+#lang pre-racket/base
+(provide seed)
+(: seed (-> i32 i32))
+(define/match (seed x) [(a) (i32+ a 41)])
+LIB
+     ))
+
+  (test-case "Declaration staging preserves source blame and does not run user macros"
+    (check-public-source-error
+     (list (cons "app.rkt" "#lang pre-racket\n(require \"lib.rkt\")\n")
+           (cons "lib.rkt" "#lang pre-racket/base\n(provide f)\n(: f (-> i32 i32))\n(define/match (f (list x)) [(x) x])"))
+     "app.rkt" "lib.rkt" 4 #rx"define/match parameters must be plain identifiers" #:column 17)
+    (for ([case (in-list
+                 (list (list "(define/match (f x) [(a) missing])" 25 #rx"unbound variable")
+                       (list "(define/match (f x) [(0) x])" 0 #rx"non-exhaustive match")
+                       (list "(define/match (f x . rest) [(a) a])" 0 #rx"expected .*define/match")
+                       (list "(other)" 0 #rx"expected a function signature or definition")))])
+      (check-public-source-error
+       (list (cons "app.rkt"
+                   (string-append "#lang pre-racket\n(: f (-> i32 i32))\n"
+                                  "(define-syntax (other stx) (error 'other \"ran user macro\"))\n"
+                                  (car case))))
+       "app.rkt" "app.rkt" 4 (caddr case) #:column (cadr case)))
+    (check-public-source-error
+     (list (cons "app.rkt" "#lang pre-racket/kernel\n(define/match malformed)"))
+     "app.rkt" "app.rkt" 2 #rx"define/match is not available in pre-racket/kernel" #:column 0))
+
   (define single-file-source
     #<<SINGLE
 #lang pre-racket/base
