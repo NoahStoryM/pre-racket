@@ -323,6 +323,27 @@ APP
     (check-entry "(require \"a.rkt\")" "(i32+ (answer) 2)" #t)
     (check-entry "(require \"a.rkt\" \"b.rkt\")" "(i32+ (answer) (extra))" #f))
 
+  (test-case "README three-file Quickstart runs through the CLI and Path A"
+    (define example "examples/module-quickstart/app.rkt")
+    (define-values (tier forms) (read-file-forms (build-path repo-root example)))
+    (define expected (list (cons "main" (eval-ok '(42)))))
+    (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked forms #:tier tier))
+                  expected)
+    (define wasm (compile-pre-racket-wasm forms #:tier tier))
+    (check-equal? (map wasm-export-name (wasm-module-exports wasm)) '("main"))
+    (with-temp-tree
+     '()
+     (lambda (dir _links)
+       (make-file-or-directory-link (simplify-path repo-root) (build-path dir "pre-racket"))
+       ;; Run the repository file from the root exactly as shown in the README.
+       (define wat (run-with-pltcollects repo-root dir "racket" example))
+       (check-equal? wat (wasm-module->wat wasm))
+       (define-values (bytes result)
+         (assemble-wat-with-wabt wat #:suite-label "module-quickstart"))
+       (when bytes
+         (check-false (wasm-has-import-section? bytes))
+         (check-equal? (output-lines result) '("main() => i32:42"))))))
+
   (test-case "TLV example links two direct libraries for consuming and View decoders"
     (define example-dir (build-path repo-root "examples" "module-tlv"))
     (define exports '("check-ok" "check-truncated" "check-empty" "check-tag-only" "check-ok-view"))
