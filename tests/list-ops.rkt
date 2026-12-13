@@ -399,6 +399,14 @@
           #rx"element 2 of last argument must be a \\(List"
           '((: bad (→ (List i32 i32)))
             (define (bad) (append* (list (list 1) 2)))))
+  (reject "append* reports a non-List tail as a syntax error"
+          #rx"append\\*: last argument must be a \\(List"
+          '((: bad (→ i32 (List)))
+            (define (bad x) (append* x))))
+  (reject "append* still diagnoses an invalid prefix before a non-List tail"
+          #rx"append\\*: argument 1 must be a \\(List"
+          '((: bad (→ i32 (List)))
+            (define (bad x) (append* 1 x))))
   (reject "append* rejects non-List prefix argument"
           #rx"argument 1 must be a \\(List"
           '((: bad (→ (List i32)))
