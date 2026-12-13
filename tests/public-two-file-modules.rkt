@@ -623,6 +623,20 @@ LIB
      (list (cons "app.rkt" local-struct-app) (cons "lib.rkt" nominal-library))
      "app.rkt" "lib.rkt" 3 #rx"library nominal/struct declarations are out of scope"))
 
+  (test-case "Imported function conflicts blame the owning nominal declaration"
+    (for ([second (in-list '("(struct wrap ([v : i32]) #:type-name Wrapped)"
+                            "(struct later ([v : i32]) #:type-name wrap)"))]
+          [reason (in-list '(#rx"imported function wrap conflicts with a nominal operation"
+                            #rx"imported function wrap conflicts with a nominal type"))])
+      (define app
+        (string-append
+         "#lang pre-racket/base\n(require \"wrap-lib.rkt\")\n"
+         "(struct earlier ([v : i32]) #:type-name Earlier)\n"
+         second "\n(: main (-> i32))\n(define (main) 42)\n"))
+      (check-public-source-error
+       (list (cons "app.rkt" app) (cons "wrap-lib.rkt" wrap-lib-source))
+       "app.rkt" "app.rkt" 4 reason #:column 0)))
+
   (test-case "End-to-end public #lang/CLI and compiler API from decoy CWD with absolute path (both opt?=#f and opt?=#t)"
     ;; Decoy directory holds same-named lib.rkt (+900), helper.rkt (delta=800), and lib-helper.rkt (+700).
     ;; Real directory holds lib.rkt (+1 via lib-helper.rkt), helper.rkt (syntax/parse, delta=41), and app.rkt.

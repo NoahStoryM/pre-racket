@@ -547,20 +547,20 @@
         (raise-syntax-error 'pre-racket
                             (format "type alias ~a conflicts with imported function" sym)
                             name-stx))))
-  (define-values (nominals operations) (parse-nominals forms aliases #:tier tier))
-  (unless (set-empty? imported-set)
-    (define first-nominal
-      (for/first ([source (in-list forms)] #:when (nominal-declaration? source))
-        source))
+  (define nominal-sources (and (not (set-empty? imported-set)) (make-hasheq)))
+  (define-values (nominals operations)
+    (parse-nominals forms aliases #:tier tier #:sources nominal-sources))
+  (when nominal-sources
     (for ([sym (in-list imported-names)])
+      (define source (hash-ref nominal-sources sym #f))
       (when (hash-has-key? operations sym)
         (raise-syntax-error 'pre-racket
                             (format "imported function ~a conflicts with a nominal operation" sym)
-                            first-nominal))
+                            source))
       (when (hash-has-key? nominals sym)
         (raise-syntax-error 'pre-racket
                             (format "imported function ~a conflicts with a nominal type" sym)
-                            first-nominal))))
+                            source))))
   (define signatures (make-hasheq))
   (define names (make-hasheq))
   (define declarations '())
