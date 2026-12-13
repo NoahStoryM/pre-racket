@@ -47,6 +47,30 @@
   `private/check.rkt` without changing source acceptance, `*` identifiers,
   `Tree` non-value status, static-callee-only `apply`, evaluation, linearity,
   ABI, or lowering.
+- `(apply append ...)` can call the statically named `append` form. This
+  does not add first-class functions or user-defined dotted type packs.
+
+### Macros and Modules
+
+- Top-level procedural `define-syntax` in `#lang pre-racket/base` and
+  `#lang pre-racket` can use Racket's `syntax-parse` and load ordinary Racket
+  helpers through `(require (for-syntax ...))`. These helpers run as trusted
+  build-time code; the resulting Wasm does not need a Racket runtime.
+- An entry can directly require multiple relative PreRacket libraries. Each
+  library has private bindings, and all files link into a single Wasm module.
+  Library interfaces support monomorphic `i32` inputs/results and the exact
+  `(-> (Box i32) (Box i32))` case. Entry-local structs are supported, but
+  cannot cross file boundaries. Transitive runtime imports, re-exports, and
+  host Racket runtime imports are not supported.
+
+### Examples and Fixes
+
+- [Read and run the examples](README.md#read-and-run-the-examples) follows
+  compile-time helpers, linear boxes, and consuming vs. read-only decoding.
+- Batch Path A evaluation now follows the entry's export selection and runs
+  only its zero-argument scalar exports. Explicit named evaluation is unchanged.
+- A non-List final argument to `append*` now reports a source-level error
+  instead of an internal Racket exception.
 
 ## 0.3.0
 
