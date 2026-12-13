@@ -5,7 +5,8 @@
 ;;
 ;; Scope:
 ;; - One entry module -> at most one relative PreRacket library module.
-;; - Exported library functions are restricted to monomorphic i32 signatures.
+;; - Entry-local structs stay private; the library has no nominal declarations.
+;; - Library exports: monomorphic i32 or the exact unary Box i32 witness.
 ;; - Phase-0 paths are validated as PreRacket source headers before reading and
 ;;   are NEVER loaded, compiled, or evaluated as host Racket modules.
 ;; - Binding identity is preserved via fresh uninterned (non-source-representable)
@@ -373,11 +374,6 @@
 (define (link-expanded-entry-with-library entry-expanded entry-tier entry-provided-ids
                                           lib-path lib-defs lib-provided-records imported-names
                                           #:who [who 'pre-racket])
-  (for ([f (in-list entry-expanded)] #:when (nominal-declaration? f))
-    (raise-syntax-error
-     who
-     "entry nominal/struct declarations are out of scope in the two-file monomorphic i32 slice"
-     f))
   (define entry-prog
     (parse-module entry-expanded #:tier entry-tier #:imported-names imported-names))
   (define entry-defs (program-definitions entry-prog))

@@ -612,6 +612,10 @@ In [`app.rkt`](examples/module-quickstart/app.rkt), the two imports do different
   `(provide twice)`. Wasm calls it internally. Only the entry file’s `main`
   is exported. No Racket runtime is needed.
 
+The entry file can declare and use its own `struct` types. Those types stay
+private: they cannot appear in cross-file signatures or Wasm exports. The
+required PreRacket library still cannot declare nominal structs in this slice.
+
 With this checkout linked (see [Run the prototype](#run-the-prototype)) and
 WABT on `PATH`, run from the repository root:
 

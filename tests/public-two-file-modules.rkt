@@ -572,10 +572,50 @@ NOMAPP
          (check-false (wasm-has-import-section? bytes))
          (check-equal? (output-lines result) '("main() => i32:42"))))))
 
-  (test-case "Public paths preserve the linked-entry nominal declaration guard"
+  (test-case "Public paths allow entry-local structs without exposing their types"
+    (define local-struct-app
+      #<<APP
+#lang pre-racket
+(require "lib.rkt")
+(provide main)
+(struct packet ([tag : i32] [payload : i32]) #:type-name Packet)
+(: unpack (-> Packet i32))
+(define (unpack p)
+  (let-values ([(tag payload) (packet->values p)])
+    (inc (i32+ tag payload))))
+(: main (-> i32))
+(define (main) (unpack (packet 1 40)))
+APP
+      )
+    (define local-result-export
+      #<<APP
+#lang pre-racket
+(require "lib.rkt")
+(provide make-packet)
+(struct packet ([v : i32]) #:type-name Packet)
+(: make-packet (-> i32 Packet))
+(define (make-packet n) (packet (inc n)))
+APP
+      )
+    (define nominal-library
+      #<<LIB
+#lang pre-racket/base
+(provide inc)
+(struct hidden ([v : i32]) #:type-name Hidden)
+(: inc (-> i32 i32))
+(define (inc n) (i32+ n 1))
+LIB
+      )
+    (check-public-cross-file-witness local-struct-app collision-lib)
     (check-public-source-error
      (list (cons "app.rkt" entry-nom-app) (cons "wrap-lib.rkt" wrap-lib-source))
-     "app.rkt" "app.rkt" 3 #rx"entry nominal/struct declarations are out of scope"))
+     "app.rkt" "app.rkt" 3 #rx"imported function wrap conflicts with a nominal operation")
+    (check-public-source-error
+     (list (cons "app.rkt" local-result-export) (cons "lib.rkt" collision-lib))
+     "app.rkt" "app.rkt" 3 #rx"entry exported function make-packet must have a monomorphic i32 signature")
+    (check-public-source-error
+     (list (cons "app.rkt" local-struct-app) (cons "lib.rkt" nominal-library))
+     "app.rkt" "lib.rkt" 3 #rx"library nominal/struct declarations are out of scope"))
 
   (test-case "End-to-end public #lang/CLI and compiler API from decoy CWD with absolute path (both opt?=#f and opt?=#t)"
     ;; Decoy directory holds same-named lib.rkt (+900), helper.rkt (delta=800), and lib-helper.rkt (+700).
