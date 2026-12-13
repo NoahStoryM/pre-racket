@@ -902,6 +902,7 @@
   (unless (checked-module? checked)
     (raise-argument-error 'eval-pre-racket-exports "checked-module?" checked))
   (for/list ([def (in-list (checked-module-definitions checked))]
-             #:when (zero-arg-scalar-export? def))
-    (define name (symbol->string (definition-name def)))
-    (cons name (eval-pre-racket-export checked name '() #:fuel fuel))))
+             #:when (zero-arg-scalar-export? def)
+             #:when (checked-module-exported? checked (definition-name def)))
+    (define name (definition-name def))
+    (cons (symbol->string name) (eval-pre-racket-export checked name '() #:fuel fuel))))

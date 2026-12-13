@@ -14,6 +14,7 @@
          rackunit
          (only-in setup/dirs find-config-dir)
          "../main.rkt"
+         "../eval.rkt"
          "../private/ast.rkt"
          "../private/check.rkt"
          "../private/wasm-ir.rkt"
@@ -272,6 +273,55 @@ APP
          ;; output against the API's checked export table, with default opts.
          (when opt? (check-equal? cli-wat wat))
          (check-wat wat)))))
+
+  (test-case "Batch Path A runs only zero-argument entry exports, like wasm-interp"
+    (define (library name n)
+      (format (string-append "#lang pre-racket/base\n(provide ~a)\n"
+                             "(: secret (-> i32))\n(define (secret) ~a)\n"
+                             "(: ~a (-> i32))\n(define (~a) (secret))\n")
+              name n name name))
+    ;; A legal entry name can also look exactly like a linker-generated ID.
+    (define (check-entry requires body explicit?)
+      (define entry
+        (string-append "#lang pre-racket\n" requires "\n"
+                       (if explicit? "(provide main echo)\n" "")
+                       "(: lib__0__secret (-> i32))\n(define (lib__0__secret) 7)\n"
+                       "(: echo (-> i32 i32))\n(define (echo x) x)\n"
+                       "(: main (-> i32))\n(define (main) " body ")\n"))
+      (with-temp-tree
+       (list (cons "app.rkt" entry)
+             (cons "a.rkt" (library 'answer 40))
+             (cons "b.rkt" (library 'extra 2)))
+       (lambda (dir links)
+         (define app (build-path dir "app.rkt"))
+         (define-values (tier forms) (read-file-forms app))
+         (define checked (compile-pre-racket-checked forms #:tier tier))
+         ;; Named evaluation can still inspect private entry definitions.
+         (check-equal? (eval-pre-racket-export checked 'lib__0__secret) (eval-ok '(7)))
+         (check-equal? (eval-pre-racket-export checked 'main) (eval-ok '(42)))
+         (check-equal? (eval-pre-racket-exports checked)
+                       (if explicit?
+                           (list (cons "main" (eval-ok '(42))))
+                           (list (cons "lib__0__secret" (eval-ok '(7))) (cons "main" (eval-ok '(42))))))
+         (define cli-wat (run-direct-racket-file dir links app))
+         (for ([opt? '(#f #t)])
+           (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+           (define wat (wasm-module->wat wasm))
+           (check-equal? (map wasm-export-name (wasm-module-exports wasm))
+                         (if explicit? '("echo" "main") '("lib__0__secret" "echo" "main")))
+           (when opt? (check-equal? cli-wat wat))
+           (define-values (bytes result)
+             (assemble-wat-with-wabt wat #:suite-label "batch-entry-exports"))
+           (when bytes
+             (check-false (wasm-has-import-section? bytes))
+             (check-equal? (output-lines result)
+                           (if explicit?
+                               '("main() => i32:42")
+                               '("lib__0__secret() => i32:7" "main() => i32:42"))))))))
+    (check-entry "" "42" #f)
+    (check-entry "" "42" #t)
+    (check-entry "(require \"a.rkt\")" "(i32+ (answer) 2)" #t)
+    (check-entry "(require \"a.rkt\" \"b.rkt\")" "(i32+ (answer) (extra))" #f))
 
   (test-case "TLV example links two direct libraries for consuming and View decoders"
     (define example-dir (build-path repo-root "examples" "module-tlv"))
