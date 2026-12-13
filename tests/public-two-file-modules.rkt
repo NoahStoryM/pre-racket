@@ -126,7 +126,11 @@
 
 (module+ test
   ;; Fail at the source file/line responsible, with no output Wasm on the CLI.
-  (define (check-public-source-error files entry-name blamed-name line reason #:column [column #f])
+  (define (check-public-source-error files entry-name blamed-name line reason
+                                     #:column [column #f]
+                                     #:cli-line [cli-line line]
+                                     #:cli-column [cli-column column]
+                                     #:cli-reason [cli-reason reason])
     (with-temp-tree
      files
      (lambda (dir links)
@@ -135,10 +139,10 @@
        (define-values (ok? out err) (run-direct-racket-file/status dir links app))
        (check-false ok?)
        (check-equal? out "")
-       (check-regexp-match reason err)
+       (check-regexp-match cli-reason err)
        (check-regexp-match
-        (regexp (format "~a:~a:~a" (regexp-quote blamed-name) line
-                        (if column (format "~a:" column) "")))
+        (regexp (format "~a:~a:~a" (regexp-quote blamed-name) cli-line
+                        (if cli-column (format "~a:" cli-column) "")))
         err)
        (define-values (tier forms) (read-file-forms app))
        (check-exn
@@ -207,6 +211,27 @@ LIB
   (inc #t))
 APP
     )
+
+  (test-case "Entry #lang scans requires before provides; the API partitions in source order"
+    (define body "(provide f)\n(provide f)\n(require \"\")\n")
+    (check-public-source-error
+     (list (cons "app.rkt" (string-append "#lang pre-racket\n" body)))
+     "app.rkt" "app.rkt" 3 #rx"duplicate provide identifier: f" #:column 9
+     #:cli-line 4 #:cli-reason #rx"phase-0 require only accepts a relative file path")
+    (check-public-source-error
+     (list (cons "app.rkt" (string-append "#lang pre-racket/kernel\n" body)))
+     "app.rkt" "app.rkt" 3 #rx"duplicate provide identifier: f" #:column 9
+     #:cli-line 4 #:cli-column 0 #:cli-reason #rx"require is not available in pre-racket/kernel"))
+
+  (test-case "Only entry #lang validates a malformed for-syntax before the next path"
+    (define mixed "#lang pre-racket/base\n(require (for-syntax) \"\")\n")
+    (check-public-source-error
+     (list (cons "app.rkt" mixed))
+     "app.rkt" "app.rkt" 2 #rx"phase-0 require only accepts a relative file path" #:column 22
+     #:cli-column 9 #:cli-reason #rx"only supports phase-1 compile-time imports")
+    (check-public-source-error
+     (list (cons "app.rkt" transitive-app) (cons "mid.rkt" mixed))
+     "app.rkt" "mid.rkt" 2 #rx"transitive phase-0 imports are out of scope" #:column 22))
 
   (test-case "Public paths reject phase-0 self-import and transitive imports at the require site"
     (check-public-source-error

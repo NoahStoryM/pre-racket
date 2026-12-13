@@ -33,6 +33,8 @@
          source-path-from-syntax
          source-dir-from-syntax
          read-pre-racket-source-file
+         parse-phase0-require
+         collect-provided-ids
          partition-module-forms
          rewrite-expr
          rewrite-definition
@@ -125,12 +127,41 @@
           (port->list (λ (p) (read-syntax path p)) in)))
       (values tier forms))))
 
+;; Share individual checks, not the scan order. #lang checks requires and
+;; macros before provides; the API and libraries partition in source order.
+;; Each caller first handles its own phase-1 clauses.
+(define (parse-phase0-require clause role #:who [who 'pre-racket])
+  (define path (syntax-e clause))
+  (unless (string? path)
+    (raise-syntax-error
+     who
+     "require in PreRacket only supports phase-1 compile-time imports via (require (for-syntax module-path ...+)) or a relative PreRacket file path string"
+     clause))
+  (when (eq? role 'library)
+    (raise-syntax-error
+     who
+     "transitive phase-0 imports are out of scope in direct library imports"
+     clause))
+  (when (or (string=? path "") (not (relative-path? (string->path path))))
+    (raise-syntax-error who "phase-0 require only accepts a relative file path string" clause))
+  clause)
+
+;; Accumulate in reverse order across provide forms, retaining syntax scopes.
+(define (collect-provided-ids form ids previous #:who [who 'pre-racket])
+  (when (null? ids)
+    (raise-syntax-error who "provide requires at least one identifier" form))
+  (for/fold ([seen previous]) ([id (in-list ids)])
+    (unless (identifier? id)
+      (raise-syntax-error who "provide expects bare function identifiers" id))
+    (when (ormap (λ (prev) (bound-identifier=? prev id)) seen)
+      (raise-syntax-error who (format "duplicate provide identifier: ~a" (syntax-e id)) id))
+    (cons id seen)))
+
 ;; Separate phase-0 (require "rel.rkt") and (provide id ...) directives from
 ;; standard PreRacket body forms (including (require (for-syntax ...))).
 (define (partition-module-forms forms tier role #:who [who 'pre-racket])
   (define phase0-reqs '())
   (define provided-ids '())
-  (define seen-provided '())
   (define body-forms '())
   (for ([form (in-list forms)])
     (syntax-parse form
@@ -149,41 +180,15 @@
            #:datum-literals (for-syntax)
            [(for-syntax . _)
             (set! for-syntax-clauses (cons c for-syntax-clauses))]
-           [p:str
-            (when (eq? role 'library)
-              (raise-syntax-error
-               who
-               "transitive phase-0 imports are out of scope in direct library imports"
-               c))
-            (define p-str (syntax-e #'p))
-            (when (or (string=? p-str "") (not (relative-path? (string->path p-str))))
-              (raise-syntax-error
-               who
-               "phase-0 require only accepts a relative file path string"
-               c))
-            (set! phase0-reqs (cons #'p phase0-reqs))]
            [_
-            (raise-syntax-error
-             who
-             "require in PreRacket only supports phase-1 compile-time imports via (require (for-syntax module-path ...+)) or a relative PreRacket file path string"
-             c)]))
+            (set! phase0-reqs (cons (parse-phase0-require c role #:who who) phase0-reqs))]))
        (unless (null? for-syntax-clauses)
          (define req-stx
            (datum->syntax form (cons (car (syntax-e form)) (reverse for-syntax-clauses)) form form))
          (set! body-forms (cons req-stx body-forms)))]
       [(provide id ...)
        (define ids (syntax->list #'(id ...)))
-       (when (null? ids)
-         (raise-syntax-error who "provide requires at least one identifier" form))
-       (for ([id (in-list ids)])
-         (unless (identifier? id)
-           (raise-syntax-error who "provide expects bare function identifiers" id))
-         (when (ormap (λ (prev) (bound-identifier=? prev id)) seen-provided)
-           (raise-syntax-error who
-                               (format "duplicate provide identifier: ~a" (syntax-e id))
-                               id))
-         (set! seen-provided (cons id seen-provided))
-         (set! provided-ids (cons id provided-ids)))]
+       (set! provided-ids (collect-provided-ids form ids provided-ids #:who who))]
       [_
        (set! body-forms (cons form body-forms))]))
   (values (reverse phase0-reqs) (reverse provided-ids) (reverse body-forms)))

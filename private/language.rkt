@@ -125,7 +125,6 @@
          (for-syntax racket/base
                      compiler/cm-accomplice
                      racket/match
-                     racket/path
                      syntax/parse
                      syntax/strip-context
                      "ast.rkt"
@@ -197,24 +196,13 @@
 
 (define-for-syntax (parse-provide-ids forms)
   (define provided-ids '())
-  (define seen-provided '())
   (define rest-forms '())
   (for ([f (in-list forms)])
     (syntax-parse f
       #:datum-literals (provide)
       [(provide id ...)
        (define ids (syntax->list #'(id ...)))
-       (when (null? ids)
-         (raise-syntax-error 'pre-racket "provide requires at least one identifier" f))
-       (for ([id (in-list ids)])
-         (unless (identifier? id)
-           (raise-syntax-error 'pre-racket "provide expects bare function identifiers" id))
-         (when (ormap (λ (prev) (bound-identifier=? prev id)) seen-provided)
-           (raise-syntax-error 'pre-racket
-                               (format "duplicate provide identifier: ~a" (syntax-e id))
-                               id))
-         (set! seen-provided (cons id seen-provided))
-         (set! provided-ids (cons id provided-ids)))]
+       (set! provided-ids (collect-provided-ids f ids provided-ids))]
       [_ (set! rest-forms (cons f rest-forms))]))
   (values (reverse provided-ids) (reverse rest-forms)))
 
@@ -286,18 +274,8 @@
                  [c*:phase1-require-clause
                   (for ([sp (in-list (syntax->list #'(c*.spec ...)))])
                     (set! req-specs (cons sp req-specs)))]
-                 [p:str
-                  (define p-str (syntax-e #'p))
-                  (when (or (string=? p-str "") (not (relative-path? (string->path p-str))))
-                    (raise-syntax-error 'pre-racket
-                                        "phase-0 require only accepts a relative file path string"
-                                        c))
-                  (set! phase0-reqs (cons #'p phase0-reqs))]
                  [_
-                  (raise-syntax-error
-                   'pre-racket
-                   "require in PreRacket only supports phase-1 compile-time imports via (require (for-syntax module-path ...+)) or a relative PreRacket file path string"
-                   c)]))]
+                  (set! phase0-reqs (cons (parse-phase0-require c 'entry) phase0-reqs))]))]
             [m:macro-def
              (when (reserved-name? (syntax-e #'m.name))
                (raise-syntax-error 'pre-racket
