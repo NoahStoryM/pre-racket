@@ -1,11 +1,11 @@
 #lang racket/base
 
-;; Shared internal two-file linking core for PreRacket's public entry points
+;; Shared internal linking core for PreRacket's public entry points
 ;; (#lang pre-racket* and main.rkt compiler API).
 ;;
 ;; Scope:
-;; - One entry module -> at most one relative PreRacket library module.
-;; - Entry-local structs stay private; the library has no nominal declarations.
+;; - One entry module -> direct, independent relative PreRacket libraries.
+;; - Entry-local structs stay private; libraries have no nominal declarations.
 ;; - Library exports: monomorphic i32 or the exact unary Box i32 witness.
 ;; - Phase-0 paths are validated as PreRacket source headers before reading and
 ;;   are NEVER loaded, compiled, or evaluated as host Racket modules.
@@ -40,7 +40,7 @@
          validate-entry-exports
          prepare-library-imports
          call-with-source-module-loads
-         link-expanded-entry-with-library
+         link-expanded-entry-with-libraries
          lower-linked-wasm)
 
 ;; An isolated expansion namespace cannot rely on the outer compilation
@@ -153,7 +153,7 @@
             (when (eq? role 'library)
               (raise-syntax-error
                who
-               "transitive phase-0 imports are out of scope in the two-file slice"
+               "transitive phase-0 imports are out of scope in direct library imports"
                c))
             (define p-str (syntax-e #'p))
             (when (or (string=? p-str "") (not (relative-path? (string->path p-str))))
@@ -186,13 +186,7 @@
          (set! provided-ids (cons id provided-ids)))]
       [_
        (set! body-forms (cons form body-forms))]))
-  (define reqs (reverse phase0-reqs))
-  (when (> (length reqs) 1)
-    (raise-syntax-error
-     who
-     "PreRacket currently supports at most one phase-0 PreRacket import"
-     (cadr reqs)))
-  (values reqs (reverse provided-ids) (reverse body-forms)))
+  (values (reverse phase0-reqs) (reverse provided-ids) (reverse body-forms)))
 
 ;; Rewrite top-level function call targets in a parsed expression AST according
 ;; to `call-map : (hash/c symbol? symbol?)`. Local lexical bindings are represented
@@ -320,15 +314,12 @@
   (or (scalar-export-scheme? (definition-scheme def))
       (box-i32-unary-def? def)))
 
-;; Read, expand, parse, and type-check a single relative PreRacket library file
-;; without ever loading or executing host Racket modules.
-(define (prepare-library-imports req-stx entry-path entry-dir expand-forms-fn #:who [who 'pre-racket])
-  (define lib-path
-    (simplify-path (path->complete-path (build-path entry-dir (syntax-e req-stx)))))
-  (when (and entry-path (equal? lib-path entry-path))
-    (raise-syntax-error who
-                        "self-import cycle is out of scope in the two-file slice"
-                        req-stx))
+;; Keep definitions grouped by owner until each library has its own call map.
+(struct checked-library (path defs provided) #:transparent)
+
+;; Only explicit for-syntax helpers run on the host. Each library is checked
+;; in isolation, without access to either the entry or any sibling.
+(define (check-library lib-path req-stx entry-dir expand-forms-fn who)
   (define lib-dir (or (path-only lib-path) entry-dir))
   (define-values (lib-tier lib-raw-forms) (read-pre-racket-source-file lib-path req-stx #:who who))
   (register-external-file lib-path)
@@ -339,7 +330,7 @@
   (for ([f (in-list lib-expanded)] #:when (nominal-declaration? f))
     (raise-syntax-error
      who
-     "library nominal/struct declarations are out of scope in the two-file monomorphic i32 slice"
+     "library nominal/struct declarations are out of scope in direct library imports"
      f))
   (define lib-prog (parse-module lib-expanded #:tier lib-tier))
   (check-module lib-prog #:tier lib-tier)
@@ -362,18 +353,43 @@
     (unless (library-export-def? def)
       (raise-syntax-error
        who
-       (format "two-file linking only allows monomorphic i32 exports from library (or exact (-> (Box i32) (Box i32))): ~a" sym)
+       (format "linking only allows monomorphic i32 exports from library (or exact (-> (Box i32) (Box i32))): ~a" sym)
        id))
     (hash-set! lib-provided-records sym (cons id def)))
 
-  (define imported-names (sort (hash-keys lib-provided-records) symbol<?))
-  (values lib-path lib-defs lib-provided-records imported-names))
+  (checked-library lib-path lib-defs lib-provided-records))
+
+(define (prepare-library-imports reqs entry-path entry-dir expand-forms-fn #:who [who 'pre-racket])
+  ;; Validate path identities before expanding any library or its helpers.
+  (define seen (make-hash))
+  (define paths
+    (for/list ([req (in-list reqs)])
+      (define path (simplify-path (path->complete-path (build-path entry-dir (syntax-e req)))))
+      (when (equal? path entry-path)
+        (raise-syntax-error who "self-import cycle is out of scope in direct library imports" req))
+      (when (hash-has-key? seen path)
+        (raise-syntax-error who (format "duplicate phase-0 import: ~a" path) req))
+      (hash-set! seen path #t)
+      path))
+  (define owners (make-hasheq))
+  (define libraries
+    (for/list ([req (in-list reqs)] [path (in-list paths)])
+      (define lib (check-library path req entry-dir expand-forms-fn who))
+      (for ([name (in-list (sort (hash-keys (checked-library-provided lib)) symbol<?))])
+        (define prev (hash-ref owners name #f))
+        (when prev
+          (raise-syntax-error
+           who (format "duplicate imported function ~a provided by ~s and ~s"
+                       name (syntax-e prev) (syntax-e req))
+           req))
+        (hash-set! owners name req))
+      lib))
+  (values libraries (sort (hash-keys owners) symbol<?)))
 
 ;; Parse and validate the expanded linked entry, independently check it against
 ;; explicit imported schemes, then link and check the merged whole program.
-(define (link-expanded-entry-with-library entry-expanded entry-tier entry-provided-ids
-                                          lib-path lib-defs lib-provided-records imported-names
-                                          #:who [who 'pre-racket])
+(define (link-expanded-entry-with-libraries entry-expanded entry-tier entry-provided-ids
+                                            libraries imported-names #:who [who 'pre-racket])
   (define entry-prog
     (parse-module entry-expanded #:tier entry-tier #:imported-names imported-names))
   (define entry-defs (program-definitions entry-prog))
@@ -382,7 +398,7 @@
 
   (for ([def (in-list entry-defs)])
     (define sym (definition-name def))
-    (when (hash-has-key? lib-provided-records sym)
+    (when (memq sym imported-names)
       (raise-syntax-error
        who
        (format "imported function ~a conflicts with local definition in entry module" sym)
@@ -390,26 +406,27 @@
 
   (define used-syms (mutable-seteq))
   (for ([d (in-list entry-defs)]) (set-add! used-syms (definition-name d)))
-  (for ([d (in-list lib-defs)]) (set-add! used-syms (definition-name d)))
+  (for* ([lib (in-list libraries)] [d (in-list (checked-library-defs lib))])
+    (set-add! used-syms (definition-name d)))
   (for ([k (in-hash-keys primitive-types)]) (set-add! used-syms k))
 
-  (define lib-internal-map
-    (for/hasheq ([d (in-list lib-defs)] [idx (in-naturals)])
-      (define orig (definition-name d))
-      (values orig (fresh-internal-symbol orig idx used-syms))))
-
-  (define imported-bindings
-    (for/hasheq ([sym (in-list imported-names)])
-      (define rec (hash-ref lib-provided-records sym))
-      (define prov-stx (car rec))
+  ;; Share only the Wasm spelling guard. Never merge the source-name maps:
+  ;; even a private helper spelling a sibling's public name stays local.
+  (define imported-bindings (make-hasheq))
+  (define (rename-library lib)
+    (match-define (checked-library path defs provided) lib)
+    (define internals
+      (for/hasheq ([d (in-list defs)] [idx (in-naturals)])
+        (define orig (definition-name d))
+        (values orig (fresh-internal-symbol orig idx used-syms))))
+    (for ([(sym rec) (in-hash provided)])
       (define def (cdr rec))
-      (values sym
-              (imported-binding sym
-                                (hash-ref lib-internal-map sym)
-                                (definition-scheme def)
-                                lib-path
-                                prov-stx
-                                (definition-source def)))))
+      (hash-set! imported-bindings sym
+                 (imported-binding sym (hash-ref internals sym) (definition-scheme def)
+                                   path (car rec) (definition-source def))))
+    (for/list ([d (in-list defs)])
+      (rewrite-definition d (hash-ref internals (definition-name d)) internals)))
+  (define renamed-lib-defs (append-map rename-library libraries))
 
   (define imported-schemes
     (for/hasheq ([(sym b) (in-hash imported-bindings)])
@@ -419,11 +436,6 @@
   (define entry-import-map
     (for/hasheq ([(sym b) (in-hash imported-bindings)])
       (values sym (imported-binding-internal-id b))))
-
-  (define renamed-lib-defs
-    (for/list ([d (in-list lib-defs)])
-      (define orig (definition-name d))
-      (rewrite-definition d (hash-ref lib-internal-map orig) lib-internal-map)))
 
   (define rewritten-entry-defs
     (for/list ([d (in-list entry-defs)])

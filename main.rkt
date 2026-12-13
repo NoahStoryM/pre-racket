@@ -98,16 +98,15 @@
      (define req-stx (car phase0-reqs))
      (define entry-path (or (source-path-from-syntax req-stx) (source-path-from-syntax forms)))
      (define entry-dir (or load-dir (current-directory)))
-     (define-values (lib-path lib-defs lib-provided-records imported-names)
-       (prepare-library-imports req-stx entry-path entry-dir
+     (define-values (libraries imported-names)
+       (prepare-library-imports phase0-reqs entry-path entry-dir
                                 expand-forms-in-dir
                                 #:who 'pre-racket))
      (define entry-expanded
        (expand-forms-in-dir entry-body-forms tier entry-dir
                             #:imported-names imported-names))
-     (link-expanded-entry-with-library entry-expanded tier entry-provided-ids
-                              lib-path lib-defs lib-provided-records imported-names
-                              #:who 'pre-racket)]))
+     (link-expanded-entry-with-libraries entry-expanded tier entry-provided-ids
+                                         libraries imported-names #:who 'pre-racket)]))
 
 ;; Compile a list of PreRacket source forms represented by syntax objects through
 ;; the same hygienic macro expander and compiler pipeline as #lang pre-racket.

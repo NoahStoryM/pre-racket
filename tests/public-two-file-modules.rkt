@@ -2,9 +2,10 @@
 
 ;; End-to-end regressions for PreRacket's real public entry points
 ;; (#lang pre-racket* / `racket <file>` CLI and `main.rkt` compiler API)
-;; handling minimal two-file relative `(require "lib.rkt")` and `(provide f)`.
+;; handling direct relative `(require "lib.rkt")` and `(provide f)`.
 
 (require racket/file
+         racket/list
          racket/path
          racket/port
          racket/runtime-path
@@ -222,11 +223,11 @@ APP
 
   ;; Keep these cases on the real entry points before retiring the experiment
   ;; harness. Every expected result comes from the fixture, not the other API.
-  (define (check-public-cross-file-witness app-source [lib-source #f])
+  (define (check-public-cross-file-witness app-source [lib-source #f] [extra-files '()])
     (with-temp-tree
-     (if lib-source
-         (list (cons "app.rkt" app-source) (cons "lib.rkt" lib-source))
-         (list (cons "app.rkt" app-source)))
+     (append (list (cons "app.rkt" app-source))
+             (if lib-source (list (cons "lib.rkt" lib-source)) '())
+             extra-files)
      (lambda (dir links)
        (define app-path (build-path dir "app.rkt"))
        (define-values (tier forms) (read-file-forms app-path))
@@ -269,6 +270,60 @@ APP
            (check-equal? (output-lines result)
                          (map (lambda (name) (string-append name "() => i32:1"))
                               exports)))))))
+
+  (define sibling-left
+    #<<LIB
+#lang pre-racket/base
+(provide inc)
+(: secret (-> i32 i32))
+(define (secret x) (i32+ x 1))
+(: twice (-> i32 i32))
+(define (twice x) (secret x))
+(: inc (-> i32 i32))
+(define (inc x) (twice x))
+LIB
+    )
+  (define sibling-right
+    #<<LIB
+#lang pre-racket
+(provide twice)
+(: secret (-> i32 i32))
+(define (secret x) (i32+ x x))
+(: twice (-> i32 i32))
+(define (twice x) (secret x))
+LIB
+    )
+  (define (sibling-app reqs [body "(twice (inc 20))"])
+    (format "#lang pre-racket\n~a\n(provide main)\n(: main (-> i32))\n(define (main) ~a)\n"
+            reqs body))
+
+  (test-case "Direct libraries preserve private/private and private/public identity in either order"
+    (for ([reqs (in-list '("(require \"lib.rkt\")\n(require \"other.rkt\")"
+                           "(require \"other.rkt\" \"lib.rkt\")"))])
+      (check-public-cross-file-witness (sibling-app reqs) sibling-left
+                                      (list (cons "other.rkt" sibling-right)))))
+
+  (test-case "Duplicate public names and normalized paths blame the later require operand"
+    (check-public-source-error
+     (list (cons "app.rkt" (sibling-app "(require \"a.rkt\")\n(require \"b.rkt\")" "42"))
+           (cons "a.rkt" sibling-left) (cons "b.rkt" bad-call-lib))
+     "app.rkt" "app.rkt" 3 #rx"duplicate imported function inc.*a[.]rkt.*b[.]rkt" #:column 9)
+    (check-public-source-error
+     (list (cons "app.rkt" (sibling-app "(require \"a.rkt\" \"./a.rkt\")" "42"))
+           (cons "a.rkt" sibling-left))
+     "app.rkt" "app.rkt" 2 #rx"duplicate phase-0 import" #:column 17))
+
+  (test-case "Siblings neither see each other nor leak private helpers to the entry"
+    (define reqs "(require \"a.rkt\" \"b.rkt\")")
+    (check-public-source-error
+     (list (cons "app.rkt" (sibling-app reqs "42"))
+           (cons "a.rkt" sibling-left)
+           (cons "b.rkt" (string-replace sibling-right "(secret x))" "(inc x))")))
+     "app.rkt" "b.rkt" 6 #rx"unknown function: inc")
+    (check-public-source-error
+     (list (cons "app.rkt" (sibling-app reqs "(secret 41)"))
+           (cons "a.rkt" sibling-left) (cons "b.rkt" sibling-right))
+     "app.rkt" "app.rkt" 5 #rx"unknown function: secret"))
 
   (define single-file-source
     #<<SINGLE
@@ -1215,6 +1270,73 @@ APP
        (define helper-path (build-path proj-dir "lib-helper.rkt"))
        (replace-after-build helper-v3 helper-path)
        (check-api "main() => i32:45"))))
+
+  (test-case "Three direct libraries rebuild independently when same-named helpers change"
+    (define libraries '(("a" add-a 1) ("b" add-b 10) ("c" add-c 31)))
+    (define (helper-source delta)
+      (format "#lang racket/base\n(provide delta)\n(define delta ~a)\n" delta))
+    (define (library-source name)
+      (format (string-append
+               "#lang pre-racket/base\n"
+               "(require (for-syntax \"helper.rkt\"))\n"
+               "(provide ~a)\n"
+               "(define-syntax (step stx)\n"
+               "  (syntax-parse stx [(_ x:expr) #`(i32+ x #,delta)]))\n"
+               "(: ~a (-> i32 i32))\n(define (~a x) (step x))\n")
+              name name name))
+    (define app-source
+      (sibling-app "(require \"a/lib.rkt\" \"b/lib.rkt\")\n(require \"c/lib.rkt\")"
+                   "(add-c (add-b (add-a 0)))"))
+    (with-temp-tree
+     (cons (cons "app.rkt" app-source)
+           (append-map
+            (lambda (spec)
+              (define dir (car spec))
+              (list (cons (string-append dir "/helper.rkt") (helper-source (caddr spec)))
+                    (cons (string-append dir "/lib.rkt") (library-source (cadr spec)))))
+            libraries))
+     (lambda (root links)
+       (define collects-dir (build-path root "collects"))
+       (make-directory* collects-dir)
+       (make-file-or-directory-link (simplify-path repo-root)
+                                    (build-path collects-dir "pre-racket"))
+       (define app (build-path root "app.rkt"))
+       (define app-zo (build-path root "compiled" "app_rkt.zo"))
+       (define (check-wat wat expected)
+         (define-values (bytes out) (assemble-wat-with-wabt wat #:suite-label "direct-library-cache"))
+         (when bytes
+           (check-false (wasm-has-import-section? bytes))
+           (check-equal? (output-lines out) (list (format "main() => i32:~a" expected)))))
+       (define (check-cached expected)
+         (check-wat (run-with-pltcollects root collects-dir "racket" "app.rkt") expected))
+       (run-with-pltcollects root collects-dir "raco" "make" "app.rkt")
+       (define initial-wat (run-with-pltcollects root collects-dir "racket" "app.rkt"))
+       (check-wat initial-wat 42)
+       (define-values (tier forms) (read-file-forms app))
+       (for ([opt? '(#f #t)])
+         (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+         (define wat (wasm-module->wat wasm))
+         (check-equal? (map wasm-export-name (wasm-module-exports wasm)) '("main"))
+         (when opt? (check-equal? wat initial-wat))
+         (check-wat wat 42))
+       (define unchanged (file-or-directory-modify-seconds app-zo))
+       (check-regexp-match #rx"already up-to-date"
+                           (run-with-pltcollects root collects-dir "raco" "make" "-v" "app.rkt"))
+       (check-equal? (file-or-directory-modify-seconds app-zo) unchanged)
+       (check-cached 42)
+       (for ([dir (in-list '("a" "b" "c"))]
+             [new-delta (in-list '(5 16 38))]
+             [expected (in-list '(46 52 59))])
+         ;; External dependencies use whole-second mtimes.
+         (define built-at (file-or-directory-modify-seconds app-zo))
+         (let wait ()
+           (when (<= (current-seconds) built-at)
+             (sleep 0.05)
+             (wait)))
+         (display-to-file (helper-source new-delta) (build-path root dir "helper.rkt") #:exists 'truncate)
+         (run-with-pltcollects root collects-dir "raco" "make" "app.rkt")
+         (check-true (> (file-or-directory-modify-seconds app-zo) built-at))
+         (check-cached expected)))))
 
   (test-case "Only the compiler is preloaded, not helpers under the installation pkgs-dir"
     (define app

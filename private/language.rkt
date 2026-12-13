@@ -314,10 +314,6 @@
                                  f)]
             [_ (set! raw-body (cons f raw-body))]))
         (define ordered-phase0 (reverse phase0-reqs))
-        (when (> (length ordered-phase0) 1)
-          (raise-syntax-error 'pre-racket
-                              "PreRacket currently supports at most one phase-0 PreRacket import"
-                              (cadr ordered-phase0)))
         (define-values (provided-ids body-forms) (parse-provide-ids (reverse raw-body)))
         (values (reverse req-specs)
                 ordered-phase0
@@ -356,10 +352,10 @@
           (define (expand-lib-and-record-deps lib-forms lib-tier lib-dir)
             (define-values (expanded dep-paths)
               (expand-library-forms lib-forms lib-tier lib-dir))
-            (set! lib-for-syntax-paths dep-paths)
+            (set! lib-for-syntax-paths (append dep-paths lib-for-syntax-paths))
             expanded)
-          (define-values (lib-path lib-defs lib-provided-records imported-names)
-            (prepare-library-imports req-stx entry-path entry-dir
+          (define-values (libraries imported-names)
+            (prepare-library-imports phase0-reqs entry-path entry-dir
                                      expand-lib-and-record-deps
                                      #:who 'pre-racket))
           (define entry-expanded
@@ -367,9 +363,8 @@
                            #:tier tier-sym
                            #:imported-names imported-names))
           (define-values (merged-checked entry-export-name-set)
-            (link-expanded-entry-with-library entry-expanded tier-sym prov-ids
-                                     lib-path lib-defs lib-provided-records imported-names
-                                     #:who 'pre-racket))
+            (link-expanded-entry-with-libraries entry-expanded tier-sym prov-ids
+                                              libraries imported-names #:who 'pre-racket))
           (lower-linked-wasm merged-checked entry-export-name-set)]))
      (define wat-str (wasm-module->wat lowered))
      (for ([p (in-list lib-for-syntax-paths)])
