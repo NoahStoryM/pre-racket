@@ -125,6 +125,8 @@
 ;; Expand, parse, and check a list of PreRacket source forms through the exact same
 ;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
 (define (compile-pre-racket-checked forms #:tier [tier 'main])
-  (define-values (checked _allowed-exports)
+  (define-values (checked allowed-exports)
     (compile-pre-racket-checked+exports forms #:tier tier))
-  checked)
+  (if allowed-exports
+      (checked-module-with-exports checked allowed-exports)
+      checked))
