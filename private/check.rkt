@@ -17,7 +17,22 @@
          "check/linearity.rkt")
 
 (provide check-module
-         (struct-out checked-module))
+         (struct-out checked-module)
+         checked-module-with-exports
+         checked-module-exported?)
+
+;; Keep all definitions available for internal calls and named evaluation.
+;; Only entries with a validated export set need extra metadata; ordinary
+;; checked modules retain the six-field constructor and default visibility.
+(struct checked-entry checked-module (exports) #:transparent)
+
+(define (checked-module-with-exports checked exports)
+  (match-define (checked-module defs ops results dead matches sizes) checked)
+  (checked-entry defs ops results dead matches sizes exports))
+
+(define (checked-module-exported? checked name)
+  (or (not (checked-entry? checked))
+      (set-member? (checked-entry-exports checked) (symbol->string name))))
 
 (define (check-module parsed
                       #:tier [tier (current-pre-racket-tier)]
