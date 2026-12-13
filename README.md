@@ -84,6 +84,79 @@ Each file below can replace `examples/demo.rkt` in the commands above.
 | [Slices and ranges](examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
 | [List operations](examples/list-ops.rkt) | Static heterogeneous `List` `cons`, `split-at`, `append`/`append*`, parametric `flatten`, and `c[ad]{1,4}r` on owned and `View` lists |
 
+## Read and run the examples
+
+Start with the three-file quickstart, then follow the same module boundary with
+a linear resource. Use the setup in [Run the prototype](#run-the-prototype)
+and run these commands from the repository root:
+
+```sh
+out=$(mktemp -d)
+run_wasm() {
+  racket "$1" > "$out/app.wat" &&
+  wat2wasm "$out/app.wat" -o "$out/app.wasm" &&
+  wasm-validate "$out/app.wasm" &&
+  wasm-interp "$out/app.wasm" --run-all-exports
+}
+```
+
+### 1. See what runs at compile time
+
+```sh
+run_wasm examples/module-quickstart/app.rkt
+# main() => i32:42
+```
+
+Read [`app.rkt`](examples/module-quickstart/app.rkt) first. Its `for-syntax`
+import lets the macro use a [Racket helper](examples/module-quickstart/helper.rkt)
+to turn `"10101"` into `21`. Its ordinary `require` brings in the PreRacket
+[library's `twice`](examples/module-quickstart/lib.rkt), which runs in Wasm.
+There is one Wasm module, exporting only `main` and with no Wasm imports.
+Inspect `"$out/app.wat"` to see the constant and the internal function call.
+
+### 2. Follow a box across the same boundary
+
+In [`tests/box101-two-file.rkt`](tests/box101-two-file.rkt), read
+`box-lib-source` and `box-app-source` before the test harness. The library
+takes `41` out of the box and puts `42` back into the same storage. The
+entry receives the box back, takes its value, and frees the empty box.
+Then read `dup-app-source`: the macro-generated program tries to pass the
+original box to the library twice. PreRacket rejects the second use and
+points to the box argument at the macro call.
+
+```sh
+PRE_RACKET_REQUIRE_WABT=1 raco test tests/box101-two-file.rkt
+# 3 tests passed
+```
+
+For an optional look at the same operations without surface macros,
+open [`kernel-core.rkt`](examples/kernel-core.rkt) and trace `put`, `view`,
+`take`, and `debox` in `kernel-demo`.
+
+### 3. Compare consuming and read-only code
+
+```sh
+run_wasm examples/module-tlv/app.rkt
+```
+
+Read [`module-tlv/app.rkt`](examples/module-tlv/app.rkt)'s `decode-records`
+and `decode-records-view` side by side. One consumes and frees each list
+node; the other borrows the list and leaves freeing to the owner. Both
+call the same two scalar libraries. The five exported checks each return
+`1` because all three fields match:
+
+| Input | `(status, complete records, completed payload sum)` |
+| --- | --- |
+| Two complete records | `(0, 2, 357)` |
+| The same records, followed by a truncated record | `(1, 2, 357)` |
+| Empty input | `(0, 0, 0)` |
+| A tag with no following length | `(1, 0, 0)` |
+| Read-only pass over the two complete records | `(0, 2, 357)` |
+
+Status `1` means truncated input. The partial record contributes neither
+a record nor any bytes to the sum. See the [example README](examples/module-tlv/README.md)
+for the roles of the two libraries.
+
 ## Core Model (v0.1.0)
 
 Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), built-in
