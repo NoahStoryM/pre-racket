@@ -1,15 +1,20 @@
-# Two-file TLV decoder
+# TLV decoder with two direct libraries
 
 A TLV record is a tag byte, a length byte, and that many payload bytes.
 This example uses the same wire format as the [single-file decoder](../tlv-decoder.rkt).
 
-- [`app.rkt`](app.rkt) owns the boxed linked list, its recursive local structs,
-  and the consuming and read-only decoder paths.
-- [`accounting.rkt`](accounting.rkt) exports one scalar function that adds a
-  completed record's payload sum. No list, box, or nominal type crosses the boundary.
+[`app.rkt`](app.rkt) owns the boxed list and defines its recursive structs.
+Both the consuming decoder and the read-only `View` decoder use the same
+two libraries via `(require "payload.rkt" "accounting.rkt")`:
 
-The entry and its relative library compile to one Wasm module. With the
-repository linked and WABT installed, run from the repository root:
+- [`payload.rkt`](payload.rkt) takes one payload byte at a time. `payload-step`
+  returns the remaining length and the running sum for this record.
+- [`accounting.rkt`](accounting.rkt) adds that sum to the total only when
+  the record is complete. A truncated record contributes nothing.
+
+Only `i32` values cross the file boundaries. The entry and both libraries
+compile to one Wasm module. With the repository linked and WABT installed,
+run from the repository root:
 
 ```sh
 out=$(mktemp -d)
@@ -30,5 +35,5 @@ check-ok-view() => i32:1
 ```
 
 Each scalar wrapper checks the decoder's status, completed record count, and
-payload sum. The library function is internal to Wasm; only the five checks
-are exported, and there are no Wasm imports.
+payload sum. Both library functions are internal to Wasm. Only the five
+checks are exported, and there are no Wasm imports.

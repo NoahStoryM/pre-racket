@@ -635,9 +635,10 @@ wasm-objdump -x "$out/app.wasm"
 # Expected: Export[1] with only "main", no Import section
 ```
 
-For a larger runnable example, see the [two-file TLV decoder](examples/module-tlv/).
-It keeps recursive structs and ownership in the entry, imports one scalar
-accounting function, and runs five checks from a single Wasm module.
+The [TLV decoder](examples/module-tlv/) uses two direct libraries: one tracks
+each payload byte, and the other adds completed payloads to the total. The
+entry keeps the recursive structs and owns the byte list. All five checks
+run in one Wasm module.
 
 ### Stack representation and heap layout
 
