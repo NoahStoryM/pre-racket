@@ -215,7 +215,7 @@
 (define (lower-to-wasm checked #:opt? [opt? (current-wasm-opt?)])
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
-  (match-define (checked-module definitions operations results dead resolved-matches vector-sizes) checked)
+  (define definitions (checked-module-definitions checked))
   (define used-func-ids (mutable-seteq))
   (define names
     (for/hasheq ([def (in-list definitions)])
@@ -227,7 +227,7 @@
     `(call ,(sized-name name size)))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names operations results dead resolved-matches vector-sizes allocator-call opt?)))
+      (lower-function def names checked allocator-call opt?)))
   ;; Automatic Wasm host exports are restricted to monomorphic scalar (i32) signatures.
   ;; Export names are stored as raw Racket strings; WAT serialization handles escaping.
   (define exports
@@ -251,7 +251,8 @@
   (define mod (wasm-module memory all-globals all-functions exports))
   (if opt? (optimize-wasm-module mod) mod))
 
-(define (lower-function def names operations results dead resolved-matches vector-sizes allocator-call [opt? #t])
+(define (lower-function def names checked allocator-call [opt? #t])
+  (match-define (checked-module _ operations results dead resolved-matches vector-sizes) checked)
   (match-define (definition name fixed-params rest-param scheme body _) def)
   (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
   (define-values (type-bindings arrow) (scheme-parts scheme))
@@ -1453,7 +1454,7 @@
        (define size (layout-size (type-layout elem type-names)))
        (if (zero? size) '() `(,@ptr-get ,(allocator-call 'free size)))]
       [(drop-empty-vector!)
-       (define total-bytes (hash-ref vector-sizes expr 0))
+       (define total-bytes (checked-drop-bytes checked expr))
        (if (zero? total-bytes) '() `(,@ptr-get ,(allocator-call 'free total-bytes)))]
       [(vector-push! vector-pop! vector-swap! vector-set!)
        (define-values (elem _f _e) (vector-type-parts old-ty))
