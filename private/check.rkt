@@ -17,6 +17,7 @@
          "check/linearity.rkt")
 
 (provide check-module
+         checked-drop-bytes
          (struct-out checked-module)
          checked-module-with-exports
          checked-module-exported?)
@@ -33,6 +34,25 @@
 (define (checked-module-exported? checked name)
   (or (not (checked-entry? checked))
       (set-member? (checked-entry-exports checked) (symbol->string name))))
+
+;; A lowered release must have a verified size on the final node. Unlike
+;; ordinary calls this writeback has no operand expression to query. Check
+;; against its resolved pre-state, never a stale node or a guessed zero.
+(define (checked-drop-bytes checked expr)
+  (define recorded
+    (hash-ref (checked-module-vector-sizes checked) expr
+              (lambda () (error 'checked-ir "drop-empty-vector!: missing byte count"))))
+  (match-define (list 'bang-op 'drop-empty-vector! _ #f
+                      (list 'Slice (prov-root) elem _filled empty) #f '())
+    (expression-form expr))
+  (define cap (lin-constant? empty))
+  (define layout (type-layout elem))
+  ;; Emptiness was proved under the local refinement context. The filled
+  ;; index need not be a literal zero. Only the allocation size is static.
+  (unless (and (exact-nonnegative-integer? cap) layout
+               (equal? recorded (* cap (layout-size layout))))
+    (error 'checked-ir "drop-empty-vector!: inconsistent byte count ~e" recorded))
+  recorded)
 
 (define (check-module parsed
                       #:tier [tier (current-pre-racket-tier)]
