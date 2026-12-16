@@ -30,6 +30,11 @@
       (pre-racket-rule? v)
       (pre-racket-literal? v)))
 
+;; Only the expression annotation is shared. Binding scopes, declaration
+;; matching and the primary blame site belong to each enclosing form.
+(define (annotate-rhs context site rhs ty)
+  (datum->syntax context (list (datum->syntax context 'ann site) rhs ty) site))
+
 (define (safe-syntax-local-value id ctx)
   (with-handlers ([exn:fail:syntax? (λ (_) #f)])
     (syntax-local-value id (λ () #f) ctx)))
@@ -441,9 +446,7 @@
                                   site))
             (check-body-duplicates! (list id-stx) seen call)
             (define ann-rhs
-              (datum->syntax first
-                             (list (datum->syntax first 'ann site) rhs-stx ty-stx)
-                             site))
+              (annotate-rhs first site rhs-stx ty-stx))
             (bind-let-values-formals
              first (list id-stx) #f (walk ann-rhs ctx call) ctx call site
              #:body (λ (child all-in)
@@ -500,9 +503,7 @@
                                    "inline (define-values formals : Type expr) annotations are not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket"
                                    site))
              (define ann-rhs
-               (datum->syntax first
-                              (list (datum->syntax first 'ann site) #'rhs #'ty)
-                              site))
+               (annotate-rhs first site #'rhs #'ty))
              (expand-define-values #'formals ann-rhs)]
             [(_ formals rhs)
              (expand-define-values #'formals #'rhs)]
@@ -1090,9 +1091,7 @@
                         #:datum-literals (:)
                         [(acc-id:id : ty init-e)
                          (define ann-init
-                           (datum->syntax cl
-                                          (list (datum->syntax cl 'ann csite) #'init-e #'ty)
-                                          csite))
+                           (annotate-rhs cl csite #'init-e #'ty))
                          (list #'acc-id (sub ann-init) cl csite)]
                         [(pat init-e) (list #'pat (sub #'init-e) cl csite)]
                         [_ (raise-syntax-error 'pre-racket (format "expected [pat init] accumulator clause in ~a" fh) csite)])))
