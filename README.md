@@ -1,3 +1,5 @@
+<img src="docs/assets/pre-racket-lambda.svg" alt="Pre-Racket logo" width="64" align="right">
+
 # PreRacket
 
 An experimental linear systems language built in Racket, targeting WebAssembly (WAT) linear memory.
