@@ -7,6 +7,8 @@
          "structs.rkt"
          "refine.rkt"
          "types.rkt"
+         "phase1-signature.rkt"
+         "check/phase1-proof.rkt"
          "check/context.rkt"
          "check/primitives.rkt"
          "check/unify.rkt"
@@ -101,20 +103,48 @@
     (define dead (make-hasheq))
     (define resolved-matches (make-hasheq))
     (define vector-sizes (make-hasheq))
+    (define phase1?
+      (for/or ([def (in-list definitions)])
+        (define-values (_ arrow) (scheme-parts (definition-scheme def)))
+        (call-contract? arrow)))
+    (define (uses-word-contract? node)
+      (match node
+        [(expression (and form (list (or 'call 'inst-call) name _ ...)) _)
+         (or (let ([scheme (hash-ref schemes name #f)])
+               (and scheme (let-values ([(_ arrow) (scheme-parts scheme)])
+                             (call-contract? arrow))))
+             (uses-word-contract? form))]
+        [(expression form _) (uses-word-contract? form)]
+        [(variant-arm _ _ body _) (uses-word-contract? body)]
+        [(seq-range start end step _) (uses-word-contract? (list start end step))]
+        [(seq-in-vector vec start stop _) (uses-word-contract? (list vec start stop))]
+        [(seq-expr expr _) (uses-word-contract? expr)]
+        [(cons a d) (or (uses-word-contract? a) (uses-word-contract? d))]
+        [_ #f]))
     (define checked-defs
       (for/list ([def (in-list definitions)])
         (define-values (param-types def* loop-param-types version-owners)
-          (check-types def schemes operations results dead resolved-matches vector-sizes))
+          (check-types def schemes operations results dead resolved-matches vector-sizes
+                       (and phase1?
+                            (let-values ([(_ arrow) (scheme-parts (definition-scheme def))])
+                              (or (call-contract? arrow)
+                                  (uses-word-contract? (definition-body def)))))))
         (check-linearity def* param-types results resolved-matches loop-param-types version-owners)
         def*))
-    (checked-entry checked-defs operations results dead resolved-matches vector-sizes
-                   (or export-names
-                       (for/set ([def (in-list checked-defs)]
-                                 #:when (scalar-export-scheme? (definition-scheme def)))
-                         (symbol->string (definition-name def))))
-                   (and export-names #t))))
+    (define exports
+      (or export-names
+          (for/set ([def (in-list checked-defs)]
+                    #:when (scalar-export-scheme? (definition-scheme def)))
+            (symbol->string (definition-name def)))))
+    (define erased
+      (if phase1?
+          (for/list ([def (in-list checked-defs)])
+            (struct-copy definition def [scheme (erase-contract-scheme (definition-scheme def))]))
+          checked-defs))
+    (checked-entry erased operations results dead resolved-matches vector-sizes
+                   exports (and export-names #t))))
 
-(define (check-types def schemes operations results dead resolved-matches vector-sizes)
+(define (check-types def schemes operations results dead resolved-matches vector-sizes phase1?)
   (match-define (definition name fixed-params rest-param scheme body _) def)
   (define params (if rest-param (append fixed-params (list rest-param)) fixed-params))
   (define-values (type-bindings arrow) (scheme-parts scheme))
@@ -146,6 +176,39 @@
   (define bool-facts (check-ctx-bool-facts ctx))
   (define binder-bool-facts (check-ctx-binder-bool-facts ctx))
 
+  ;; Proof-only snapshots keyed by source computations. No generated loads, calls,
+  ;; copies or output slots. The usual SSA variable identity and left-to-right
+  ;; inference supply the observations; fresh unknowns describe unread results.
+  (define tuple-vals (and phase1? (make-hasheq)))
+  (define proof-contexts (and phase1? (make-hasheq)))
+  (define rest-observations (and phase1? (make-hasheq)))
+  (define entry-rest '())
+  (define (i32-observation-type? t)
+    (define normal (walk-norm ctx t))
+    (or (eq? normal 'i32) (refine-type? normal)))
+  (define (observe-i32 expr t)
+    (and (i32-observation-type? t)
+         (or (hash-ref expr-vals expr #f) (lin-var (gensym 'word)))))
+  (define (observe-results expr types)
+    (or (and tuple-vals (hash-ref tuple-vals expr #f))
+        (if (= (length types) 1)
+            (list (observe-i32 expr (car types)))
+            (for/list ([t (in-list types)])
+              (and (i32-observation-type? t) (lin-var (gensym 'result)))))))
+  (define (remember-results! expr observations)
+    (hash-set! tuple-vals expr observations)
+    (when (and (= (length observations) 1) (car observations))
+      (hash-set! expr-vals expr (car observations))))
+  (define (contract-label ctxt labels snapshots args)
+    (format "~a (actual ~s)" ctxt
+            (for/list ([label (in-list labels)] [value (in-list snapshots)] [arg (in-list args)]
+                       #:when value)
+              (list label
+                    (or (lin-constant? value)
+                        (and (syntax? (expression-source arg))
+                             (syntax->datum (expression-source arg)))
+                        'snapshot)))))
+
   (define (resolve-annotation type substitutions env source)
     (match type
       [(checked-loop-type checked) (substitute-type checked substitutions)]
@@ -156,6 +219,8 @@
     (match-define (expression form source) expr)
     (hash-remove! expr-vals expr)
     (hash-remove! bool-facts expr)
+    (when tuple-vals (hash-remove! tuple-vals expr))
+    (when rest-observations (hash-remove! rest-observations expr))
     (define (infer-single-result arg context [want #f] [arg-reachable? reachable?] [arg-gamma gamma])
       (define res
         (parameterize ([current-tail-loop #f])
@@ -201,6 +266,9 @@
               (values binder (hash-ref env binder))]))
          (unless (eq? ver binder)
            (hash-set! rewritten expr (expression `(var ,ver) source)))
+         (when (and rest-observations (eq? binder rest-param) (eq? ver binder)
+                    (pair? entry-rest))
+           (hash-set! rest-observations expr entry-rest))
          (define rbt (walk-norm ctx bt))
          (when (or (eq? rbt 'i32) (refine-type? rbt))
            (hash-set! expr-vals expr (lin-var ver)))
@@ -226,6 +294,13 @@
          (types->check-result (infer-heap-op ctx expr name args env source expected reachable? insts gamma))]
         [`(apply ,callee ,insts ,prefix-args ,last-arg)
          (check-ordinary-call! ctx callee source)
+         (define callee-scheme (hash-ref schemes callee #f))
+         (when callee-scheme
+           (define-values (_ arrow) (scheme-parts callee-scheme))
+           (when (call-contract? arrow)
+             (raise-syntax-error 'pre-racket
+                                 "Phase 1 dependent contracts require a fixed-arity direct call"
+                                 source)))
          (define literal-elems
            (match (expression-form last-arg)
              [`(list ,es) es]
@@ -462,7 +537,8 @@
                overall-res])])])]
         [(or `(call ,name ,args) `(inst-call ,name ,_ ,args))
          (define call-insts (match form [`(inst-call ,_ ,is ,_) is] [_ '()]))
-         (define-values (inputs outputs) (signature-parts (call-signature ctx expr name source reachable? gamma call-insts)))
+         (define signature (call-signature ctx expr name source reachable? gamma call-insts))
+         (define-values (inputs outputs) (signature-parts signature))
          (unless (= (length inputs) (length args))
            (raise-syntax-error 'pre-racket
                                (format "~a: expected ~a argument(s), got ~a"
@@ -489,18 +565,41 @@
                   (live-result outputs)])])]
            [else
             (define call-hints (collect-hints ctx expected outputs))
+            (define snapshots '())
             (define any-dead?
               (for/fold ([dead? #f]) ([arg (in-list args)] [want (in-list inputs)] [index (in-naturals 1)])
                 (define context (format "~a argument ~a" name index))
                 (define arg-live? (and reachable? (not dead?)))
                 (define arg-res (infer-single-result arg context (apply-hints ctx want call-hints) arg-live? gamma))
-                (when (result-has-shape? arg-res)
-                  (check-subtype! ctx want (car (check-result-types arg-res)) arg gamma arg-live?
-                                  (expression-source arg) context))
-                (or dead? (result-dead? arg-res))))
+                 (when (result-has-shape? arg-res)
+                   (check-subtype! ctx want (car (check-result-types arg-res)) arg gamma arg-live?
+                                   (expression-source arg) context))
+                 (when (call-contract? signature)
+                   (set! snapshots
+                         (cons (and (result-has-shape? arg-res)
+                                    (observe-i32 arg (car (check-result-types arg-res))))
+                               snapshots)))
+                 (or dead? (result-dead? arg-res))))
             (cond
               [any-dead? (dead-result)]
               [else
+               (when (and reachable? (call-contract? signature))
+                 (define actuals (reverse snapshots))
+                 (define available (current-gamma ctx gamma))
+                 (for ([p (in-list (call-contract-inputs signature))])
+                   (prove-word-clause p actuals '() available
+                                      (contract-label (format "~a input" name)
+                                                      (call-contract-labels signature) actuals args)
+                                      #:site source
+                                      #:input-labels (call-contract-labels signature)))
+                 (define returned
+                   (for/list ([t (in-list outputs)])
+                     (and (i32-observation-type? t) (lin-var (gensym 'return)))))
+                 (remember-results! expr returned)
+                 (for ([q (in-list (call-contract-outputs signature))])
+                   (define fact (word-clause-fact (clause-term q) actuals returned available))
+                   (when fact
+                     (set-box! extra-gamma-cell (cons (car fact) (unbox extra-gamma-cell))))))
                ;; Record overflow-guarded arithmetic values and signed comparison facts.
                (when reachable?
                  (case name
@@ -521,8 +620,14 @@
                         (define in-range-goal
                           (pred-and (pred-cmp '>= math-e (lin-const S32-MIN))
                                     (pred-cmp '<= math-e (lin-const S32-MAX))))
-                        (when (eq? (refine-prove gamma in-range-goal) 'proved)
-                          (hash-set! expr-vals expr math-e))))]
+                         (cond
+                           [(eq? (refine-prove gamma in-range-goal) 'proved)
+                            (hash-set! expr-vals expr math-e)]
+                           ;; Machine results are signed word observations even
+                           ;; when no dependent signature appears in the module.
+                           [(lin-constant? math-e)
+                            (hash-set! expr-vals expr
+                                       (lin-const (signed-word (lin-constant? math-e))))])))]
                    [(s32< s32<= s32> s32>= i32= i32!=)
                     (define va (hash-ref expr-vals (car args) #f))
                     (define vb (hash-ref expr-vals (cadr args) #f))
@@ -558,7 +663,12 @@
                         want)
                       got)]))
              (values (cons final-got acc) (or dead? (result-dead? arg-res)))))
-         (if any-dead? (dead-result) (live-result (reverse got-rev)))]
+          (define types (reverse got-rev))
+          (when (and phase1? (not any-dead?))
+            (remember-results! expr
+                               (for/list ([a (in-list args)] [t (in-list types)])
+                                 (observe-i32 a t))))
+          (if any-dead? (dead-result) (live-result types))]
         [`(list ,args)
          (define wants
            (match expected
@@ -620,6 +730,9 @@
                (instantiate-builtin-sequence-scheme
                 (hash-ref builtin-sequence-types 'list->values)
                 elems)))
+            (when (and rest-observations (not (result-dead? arg-res)))
+              (define known (hash-ref rest-observations arg #f))
+              (when known (remember-results! expr known)))
             (check-result (result-dead? arg-res) out-types)])]
         [`(list-cons ,x ,xs)
          (check-list-cons ctx infer expr x xs source env expected reachable? gamma)]
@@ -632,7 +745,19 @@
         [`(list-flatten ,x)
          (check-list-flatten ctx infer expr x source env expected reachable? gamma)]
         [`(list-cxr ,op ,x)
-         (check-list-cxr ctx infer expr op x source env expected reachable? gamma)]
+         (define out (check-list-cxr ctx infer expr op x source env expected reachable? gamma))
+         (when (and rest-observations reachable? (result-live? out))
+           (define base-list (hash-ref rest-observations x #f))
+           (when base-list
+             (define projected
+               (for/fold ([current base-list]) ([step (in-list (cxr-steps op))])
+                 ;; An aggregate slot is intentionally unobserved; further
+                 ;; selectors still run normally but yield no proof fact.
+                 (and (pair? current)
+                      (if (eq? step 'a) (car current) (cdr current)))))
+             (cond [(list? projected) (hash-set! rest-observations expr projected)]
+                   [projected (hash-set! expr-vals expr projected)])))
+         out]
         [`(variant ,tag ,arg)
          (cond
            [(not expected)
@@ -994,6 +1119,25 @@
               (wrap-branch-moves! ctx bexpr moves))
             (wrap-with-locals! ctx expr join-decls)
             (define merged (merge-branch-types ctx yes-live no-live source "if branch result"))
+            (when (and proof-contexts branch-reachable? (list? merged)
+                       (ormap i32-observation-type? merged))
+              (define entry-ids
+                (for/hasheq ([bs (in-hash-values post-cond-state)]
+                             #:when (and (bstate-live? bs)
+                                         (i32-observation-type? (bstate-live-type bs))))
+                  (values (bstate-live-version bs) #t)))
+              (define exits
+                (for/list ([branch (in-list (list yes no))]
+                           [types (in-list (list yes-live no-live))]
+                           #:when (list? types))
+                  (word-exit (observe-results branch types)
+                             (hash-ref proof-contexts branch))))
+              (define observed
+                (for/list ([t (in-list merged)])
+                  (and (i32-observation-type? t) (lin-var (gensym 'join)))))
+              (define shared (common-word-result-facts observed exits entry-ids))
+              (remember-results! expr observed)
+              (set-box! extra-gamma-cell (append shared (unbox extra-gamma-cell))))
             (when (and (list? merged) (= (length merged) 1) (eq? (walk-norm ctx (car merged)) 'Boolean) has-test-fact?)
               (define py (hash-ref bool-facts yes 'none))
               (define pn (hash-ref bool-facts no 'none))
@@ -1109,9 +1253,15 @@
             (set-box! state-cell
                       (for/fold ([st (unbox state-cell)]) ([binder (in-list all-binders)] [type (in-list all-types)])
                         (hash-set st binder (bstate-live binder type))))
-            (define body-gamma0 (gamma-add-binders ctx (current-gamma ctx gamma) all-binders all-types))
-            (define body-gamma
-              (if (and (not rest-binder) (= k 1))
+             (define body-gamma0 (gamma-add-binders ctx (current-gamma ctx gamma) all-binders all-types))
+             (define observations (and tuple-vals (hash-ref tuple-vals rhs #f)))
+             (define body-gamma
+               (cond
+                 [observations
+                  (for/fold ([facts body-gamma0]) ([b (in-list bindings)] [value (in-list observations)])
+                    (if value (cons (pred-eq (lin-var b) value) facts) facts))]
+                 [else
+                  (if (and (not rest-binder) (= k 1))
                   (let ([b (car bindings)]
                         [rv (hash-ref expr-vals rhs #f)]
                         [bf (hash-ref bool-facts rhs 'none)])
@@ -1119,8 +1269,8 @@
                     (if rv
                         (cons (pred-eq (lin-var b) rv) body-gamma0)
                         body-gamma0))
-                  body-gamma0))
-            (define body-res (infer body body-env expected reachable? body-gamma))
+                  body-gamma0)]))
+             (define body-res (infer body body-env expected reachable? body-gamma))
             (define post-let-gamma (current-gamma ctx body-gamma))
             (set-box! state-cell
                       (for/fold ([st (unbox state-cell)]) ([binder (in-list all-binders)])
@@ -1141,9 +1291,13 @@
                  (check-no-split-escape! ctx kappa entry-seq (append coerced outer-live-types) expected source))
                (define bval (hash-ref expr-vals body #f))
                (when bval (hash-set! expr-vals expr bval))
+                (when (and tuple-vals (hash-has-key? tuple-vals body))
+                  (hash-set! tuple-vals expr (hash-ref tuple-vals body)))
                (define bbf (hash-ref bool-facts body 'none))
                (unless (eq? bbf 'none) (hash-set! bool-facts expr bbf))
                (live-result coerced)])])]))
+    (when (and proof-contexts reachable? (result-live? res))
+      (hash-set! proof-contexts expr (current-gamma ctx gamma)))
     (record-synth-expr! ctx expr res expected reachable?)
     res)
 
@@ -1166,10 +1320,44 @@
       (if (eq? kind 'Nat)
           (cons (pred-cmp '>= (lin-var (rigid bname 'Nat)) (lin-const 0)) g)
           g)))
-  (define init-gamma (gamma-add-binders ctx nat-gamma params param-types))
+  (define initial-facts (gamma-add-binders ctx nat-gamma params param-types))
+  (define entry-values
+    (and (call-contract? arrow)
+         (for/list ([t (in-list inputs)] [index (in-naturals)])
+           (and (i32-observation-type? t)
+                (lin-var (if (< index (length fixed-params))
+                             (list-ref fixed-params index)
+                             (gensym 'rest-word)))))))
+  (when (and rest-param entry-values)
+    (set! entry-rest (drop entry-values (length fixed-params))))
+  (define init-gamma
+    (if (call-contract? arrow)
+        (for/fold ([facts initial-facts]) ([p (in-list (call-contract-inputs arrow))])
+          (define fact (word-clause-fact (clause-term p) entry-values '() facts))
+          ;; Assume only the part expressible in the sound affine abstraction.
+          ;; An unrepresentable modular premise is not false; callers still
+          ;; check the original word predicate at each call site.
+          (if fact (cons (car fact) facts) facts))
+        initial-facts))
   (define body-res (infer body env outputs #t init-gamma))
   (unless (result-dead? body-res)
-    (check-subtype-results! ctx outputs (check-result-types body-res) body init-gamma #t (expression-source body) (format "~a return" name)))
+    (check-subtype-results! ctx outputs (check-result-types body-res) body init-gamma #t (expression-source body) (format "~a return" name))
+    (when (and (call-contract? arrow) (pair? (call-contract-outputs arrow)))
+      ;; Verify normal result leaves in their local proof context. Crossing a
+      ;; let-values boundary never exports its local names to a caller.
+      (let verify-return ([expr body])
+        (define local (hash-ref proof-contexts expr #f))
+        (unless (dead-expr? ctx expr)
+          (unless local
+            (error 'phase1 "missing proof context on a normal return"))
+          (match (expression-form expr)
+            [`(if ,_ ,yes ,no) (verify-return yes) (verify-return no)]
+            [`(let-values ,_ ,_ ,_ ,tail) (verify-return tail)]
+            [`(ann ,tail ,_) (verify-return tail)]
+            [_
+             (define returned (observe-results expr (hash-ref results expr)))
+             (for ([q (in-list (call-contract-outputs arrow))])
+               (prove-word-clause q entry-values returned local (format "~a return" name)))])))))
   ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints,
   ;; leaving any hole with conflicting dead-path hints unresolved so an explicit annotation is required.
   (define fallback-candidates (make-hasheq))
