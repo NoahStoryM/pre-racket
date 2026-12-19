@@ -141,8 +141,9 @@
 
 (module+ test
   ;; This integration suite launches many fresh compiler subprocesses.
+  ;; Cold Racket CS 9.3 replays can take over seven minutes.
   (module config info
-    (define timeout 240))
+    (define timeout 600))
 
   ;; Fail at the source file/line responsible, with no output Wasm on the CLI.
   (define (check-public-source-error files entry-name blamed-name line reason
