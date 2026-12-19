@@ -20,12 +20,16 @@
          checked-drop-bytes
          (struct-out checked-module)
          checked-module-with-exports
+         checked-module-has-export-policy?
          checked-module-exported?)
 
 ;; Keep all definitions available for internal calls and named evaluation.
 ;; Only entries with a validated export set need extra metadata; ordinary
 ;; checked modules retain the six-field constructor and default visibility.
 (struct checked-entry checked-module (exports) #:transparent)
+
+(define (checked-module-has-export-policy? checked)
+  (checked-entry? checked))
 
 (define (checked-module-with-exports checked exports)
   (match-define (checked-module defs ops results dead matches sizes) checked)

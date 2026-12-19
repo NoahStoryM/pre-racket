@@ -215,6 +215,10 @@
 (define (lower-to-wasm checked #:opt? [opt? (current-wasm-opt?)])
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
+  ;; This entry point emits default scalar exports; never discard a checked
+  ;; export policy. Public linked emission filters before optimization.
+  (when (checked-module-has-export-policy? checked)
+    (error 'checked-ir "lower-to-wasm: default emission would discard an export policy"))
   (define definitions (checked-module-definitions checked))
   (define used-func-ids (mutable-seteq))
   (define names
