@@ -293,6 +293,36 @@ APP
          (when opt? (check-equal? cli-wat wat))
          (check-wat wat)))))
 
+  (test-case "define/match discovers forward names before checking linked bodies"
+    (check-public-cross-file-witness
+     #<<DECLARATION-APP
+#lang pre-racket
+(require "lib.rkt")
+(provide main)
+(define-syntax-rule (bump e) (let ([tmp 1]) (i32+ tmp e)))
+(: main (-> i32))
+(define (main) (left 2))
+(: left (-> i32 i32))
+(|define/match| (left tmp)
+  [(0) (i32+ (seed 0) (bump tmp))]
+  [(n) (right (i32- n 1))])
+(: right (-> i32 i32))
+(define/match (right tmp)
+  [(0) (seed 0)]
+  [(n) (left (i32- tmp 1))])
+DECLARATION-APP
+     #<<DECLARATION-LIB
+#lang pre-racket/base
+(provide seed)
+(: seed (-> i32 i32))
+(define/match (seed x) [(a) (i32+ a 41)])
+DECLARATION-LIB
+     )
+    (check-public-source-error
+     (list (cons "app.rkt" "#lang pre-racket\n(require \"lib.rkt\")\n")
+           (cons "lib.rkt" "#lang pre-racket/base\n(provide f)\n(: f (-> i32 i32))\n(define/match (f (list x)) [(x) x])"))
+     "app.rkt" "lib.rkt" 4 #rx"define/match parameters must be plain identifiers" #:column 17))
+
   (test-case "Batch Path A runs only zero-argument entry exports, like wasm-interp"
     (define (library name n)
       (format (string-append "#lang pre-racket/base\n(provide ~a)\n"
