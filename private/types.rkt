@@ -1,11 +1,11 @@
 #lang racket/base
 
-(require racket/list racket/match)
+(require racket/list racket/match "phase1-signature.rkt")
 
 (provide normalize-type normalize-value-type normalize-channel-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-prov-arg normalize-signature normalize-scheme
          normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
-         scheme-parts signature-parts substitute-type substitute-nat-expr substitute-prov instantiate-signature
+         scheme-parts signature-parts erase-contract-scheme substitute-type substitute-nat-expr substitute-prov instantiate-signature
          (struct-out seq-splice) (struct-out builtin-sequence-scheme)
          normalize-builtin-sequence-scheme builtin-sequence-scheme->datum instantiate-builtin-sequence-scheme
          (struct-out pack-ref) (struct-out group-pack-ref) (struct-out tuple-each) (struct-out pack-concat)
@@ -470,6 +470,7 @@
   (define-values (type-bindings arrow) (scheme-parts scheme))
   (define-values (inputs outputs) (signature-parts arrow))
   (and (null? type-bindings)
+       (not (call-contract? arrow))
        (andmap scalar-type? (append inputs outputs))))
 
 ;; Quantifier [t : Copy] means copyable AND 1 Word; Type/Word mean 1 Word.
@@ -899,6 +900,8 @@
      (view-project (norm inner) kind-env)]
     [`(View ,_ ...)
      (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
+    [`(Refine (,binder-spec) ,pred-datum)
+     (normalize-refine-datum binder-spec (normalize-closed-word-predicate pred-datum source) nat-env source)]
     [`(Refine ,binder-spec ,pred-datum)
      (normalize-refine-datum binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)
@@ -1071,20 +1074,97 @@
   (define type-env (bindings->type-env bindings))
   (define nat-env (bindings->nat-env bindings))
   (define prov-env (bindings->prov-env bindings))
-  (define (norm-val datum) (normalize-value-datum datum type-env nat-env prov-env bindings nominals aliases source))
-  (define (norm-ch datum) (normalize-channel-datum datum type-env nat-env prov-env bindings nominals aliases source))
-  (match (syntax->datum source)
-    [`(,arrow ,args ... ,result) #:when (memq arrow '(→ ->))
-     (define normalized-args (map norm-val args))
-     (for ([arg-type (in-list normalized-args)])
-       (when (zero-factor? arg-type)
-         (raise-syntax-error 'pre-racket
-                             (format "function parameter cannot have uninhabited type ~s"
-                                     (type-datum arg-type))
-                             source)))
-     (define out-ch (norm-ch result))
-     `(→ ,normalized-args ,out-ch)]
-    [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (-> Arg ... Ret)" source)]))
+  (define (norm-val stx)
+    (normalize-value-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
+  (define (norm-ch stx)
+    (normalize-channel-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
+  (define (named-slot stx)
+    (match (syntax->list stx)
+      [(list id colon type)
+       #:when (and (identifier? id)
+                   (eq? (syntax-e colon) ':)
+                   (not (or (reserved-name? (syntax-e id)) (eq? (syntax-e id) '_))))
+       (values id type)]
+      [_ (raise-syntax-error 'pre-racket "expected [name : Type]" stx)]))
+  (define (check-distinct ids)
+    (when (check-duplicates ids bound-identifier=?)
+      (raise-syntax-error 'pre-racket "duplicate signature binder" source)))
+  (define (scalar-binder spec)
+    (define-values (id type) (named-slot spec))
+    (unless (eq? (norm-val type) 'i32)
+      (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" type))
+    id)
+  (define (normalized-result stx env)
+    (cond
+      [(phase1-result-refine? stx)
+       (match-define (list _ specs pred) (syntax->list stx))
+       (define output-names (map scalar-binder (syntax->list specs)))
+       (check-distinct output-names)
+       (for ([out (in-list output-names)])
+         (when (assoc out env bound-identifier=?)
+           (raise-syntax-error 'pre-racket "duplicate signature binder" out)))
+       (define out-env (for/list ([name (in-list output-names)] [i (in-naturals)])
+                         (cons name (position 'out i))))
+       (values (types->channel-type (map (lambda (_) 'i32) output-names))
+               (list (parse-phase1-clause pred (append out-env env))))]
+      [else (values (norm-ch stx) '())]))
+  (define-values (inputs in-clauses labels out out-clauses)
+    (match (syntax->list source)
+      [(list head args ... result) #:when (memq (syntax-e head) '(→ ->))
+       (define-values (channel predicates)
+         (if (phase1-result-refine? result)
+             ;; The original one-binder scalar result of an ordinary arrow is
+             ;; still a single value; flat multi-result refinement needs no Π
+             ;; names if it refers only to outputs.
+             (normalized-result result '())
+             (values (norm-ch result) '())))
+       (values (map norm-val args) '() (build-list (length args) add1) channel predicates)]
+      [(list head inputs-stx result) #:when (eq? (syntax-e head) 'Π)
+       (when (eq? (current-pre-racket-tier) 'kernel)
+         (raise-syntax-error 'pre-racket "Π surface signatures require pre-racket/base" source))
+       (define rows (syntax->list inputs-stx))
+       (unless (pair? rows)
+         (raise-syntax-error 'pre-racket "Π requires one or more named inputs; use (→ R) for zero inputs" inputs-stx))
+       (define-values (types predicates ids env)
+         (for/fold ([types '()] [predicates '()] [ids '()] [env '()])
+                   ([row (in-list rows)] [i (in-naturals)])
+           (define-values (id ty) (named-slot row))
+           (define ref (position 'in i))
+           (define-values (type predicate)
+             (if (phase1-result-refine? ty)
+                 (match-let ([(list _ specs pred) (syntax->list ty)])
+                   (define slots (syntax->list specs))
+                   (unless (= (length slots) 1)
+                     (raise-syntax-error 'pre-racket
+                                         "Π parameter: exactly one value is required, not a result-channel Refine"
+                                         ty))
+                   (define local (scalar-binder (car slots)))
+                   (values 'i32 (parse-phase1-clause pred (cons (cons local ref) env))))
+                 (values (norm-val ty) #f)))
+           (values (cons type types)
+                   (if predicate (cons predicate predicates) predicates)
+                   (cons id ids)
+                   (if (or (eq? type 'i32) (refine-type? type))
+                       (cons (cons id ref) env)
+                       env))))
+       (check-distinct ids)
+       (define-values (channel result-predicates) (normalized-result result env))
+       (values (reverse types) (reverse predicates) (map syntax-e (reverse ids))
+               channel result-predicates)]
+      [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (Π ([id : Type] ...) Ret)" source)]))
+  (for ([arg-type (in-list inputs)])
+    (when (zero-factor? arg-type)
+      (raise-syntax-error 'pre-racket
+                          (format "function parameter cannot have uninhabited type ~s"
+                                  (type-datum arg-type))
+                          source)))
+  (define arrow `(→ ,inputs ,out))
+  (cond
+    [(and (null? in-clauses) (null? out-clauses)) arrow]
+    [else
+     (unless (null? bindings)
+       (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic" source))
+     (call-contract arrow in-clauses out-clauses labels)]))
 
 (define (normalize-binders parameters #:allow-nat? [allow-nat? #f])
   (define binders (syntax->list parameters))
@@ -1138,10 +1218,18 @@
       [_ `(∀ ,acc ,(normalize-signature stx acc nominals aliases))])))
 
 (define (signature-parts type)
-  (match type
+  (match (if (call-contract? type) (call-contract-arrow type) type)
     [`(→ ,(? list? inputs) ,out-ch)
      (values inputs (unpack-channel-type out-ch))]
     [_ (raise-argument-error 'signature-parts "(→ (Value ...) Channel)" type)]))
+
+;; Keep a sealed source-eligibility marker for Path A while removing all
+;; predicates and diagnostic syntax from the checked program.
+(define (erase-contract-scheme scheme)
+  (define-values (bindings arrow) (scheme-parts scheme))
+  (if (call-contract? arrow)
+      `(∀ ,bindings ,(call-contract (call-contract-arrow arrow) '() '() '()))
+      scheme))
 
 (define (scheme-parts scheme)
   (match scheme
@@ -1193,6 +1281,10 @@
 (define (substitute-type type substitutions)
   (let substitute ([type type])
     (match type
+      [(? call-contract?)
+       ;; Contract positions are not static scheme binders. Phase 1 contracts
+       ;; are monomorphic, so only the underlying arrow uses this operation.
+       (struct-copy call-contract type [arrow (substitute (call-contract-arrow type))])]
       [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? nat-unknown?) (? prov-unknown?) (? rigid?)) type]
       [(? lin-expr? le) (substitute-nat-expr le substitutions)]
       [(? prov-expr? p) (substitute-prov p substitutions)]
