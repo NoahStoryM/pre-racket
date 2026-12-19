@@ -119,13 +119,13 @@
                   (or prev-collects #"")))
   (environment-variables-set! env #"PLTCOLLECTS" new-collects)
   ;; These fixtures inspect and invalidate their local compiled/*.zo and
-  ;; *.dep files. Keep the Catalog cache readable, but write to same first.
+  ;; *.dep files. An empty first root expands to the default local root,
+  ;; before the Catalog cache, which remains available for reads.
   (define compiled-roots (environment-variables-ref env #"PLTCOMPILEDROOTS"))
   (when compiled-roots
     (environment-variables-set!
      env #"PLTCOMPILEDROOTS"
-     (bytes-append #"same"
-                   (if (eq? (system-type 'os) 'windows) #";" #":")
+     (bytes-append (if (eq? (system-type 'os) 'windows) #";" #":")
                    compiled-roots)))
   (define out (open-output-string))
   (define err (open-output-string))
