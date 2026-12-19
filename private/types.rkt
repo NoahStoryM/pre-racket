@@ -900,8 +900,14 @@
      (view-project (norm inner) kind-env)]
     [`(View ,_ ...)
      (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
-    [`(Refine (,binder-spec) ,pred-datum)
-     (normalize-refine-datum binder-spec (normalize-closed-word-predicate pred-datum source) (hasheq) source)]
+    [`(Refine ((,(? symbol? name) : ,mother)) ,pred-datum)
+     ;; Normalize the mother in the surrounding type scope, before the
+     ;; predicate introduces its own word observation.
+     (unless (eq? (norm mother) 'i32)
+       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" source))
+     (normalize-refine-datum `(,name : i32)
+                             (normalize-closed-word-predicate pred-datum source)
+                             (hasheq) source)]
     [`(Refine ,binder-spec ,pred-datum)
      (normalize-refine-datum binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)

@@ -751,7 +751,10 @@
            (when base-list
              (define projected
                (for/fold ([current base-list]) ([step (in-list (cxr-steps op))])
-                 (if (eq? step 'a) (car current) (cdr current))))
+                 ;; An aggregate slot is intentionally unobserved; further
+                 ;; selectors still run normally but yield no proof fact.
+                 (and (pair? current)
+                      (if (eq? step 'a) (car current) (cdr current)))))
              (cond [(list? projected) (hash-set! rest-observations expr projected)]
                    [projected (hash-set! expr-vals expr projected)])))
          out]

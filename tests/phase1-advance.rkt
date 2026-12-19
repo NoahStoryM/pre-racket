@@ -271,6 +271,17 @@
       (check-equal? (wat program opt?)
                     (wat (sample '(→ i32 i32 i32 i32) '(cadr yz)) opt?))))
 
+  (test-case "dotted rest does not observe nested aggregate slots"
+    (define (sample body)
+      `((: probe (Π ([x : i32] [items : (List i32)])
+                    (Refine ([r : i32]) (i32= r x))))
+        (define (probe head . rest) ,body)
+        (: run (→ i32))
+        (define (run) (probe 11 (list 22)))))
+    (check-equal? (eval-pre-racket-export (checked (sample '(begin (caar rest) head))) 'run)
+                  (eval-ok '(11)))
+    (reject #rx"probe return: refinement failed" (sample '(caar rest))))
+
   (test-case "new scalar predicates never read Nat binders as words"
     (reject #rx"Refine predicate: unbound variable"
             '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (i32= r n)) i32)))
@@ -281,6 +292,19 @@
               (define (f x) x)))
     (checked '((: f (∀ ([n : Nat]) (→ (Refine [r : i32] (= r n)) i32)))
                (define (f x) 0))))
+
+  (test-case "transparent i32 mothers normalize identically in either declaration order"
+    (define aliases '((define-type WordAlias i32)
+                      (define-type Nonneg (Refine ([r : WordAlias]) (s32>= r 0)))))
+    (for* ([ds (in-list (list aliases (reverse aliases)))]
+           [ret (in-list '(Nonneg (Refine ([r : WordAlias]) (s32>= r 0))))])
+      (define program (append ds `((: f (→ ,ret)) (define (f) 7)
+                                    (: run (→ i32)) (define (run) (f)))))
+      (check-equal? (eval-pre-racket-export (checked program) 'run) (eval-ok '(7))))
+    (reject #rx"requires an i32 observation"
+            '((define-type BoolAlias Boolean)
+              (: f (→ (Refine ([r : BoolAlias]) #t)))
+              (define (f) #t))))
 
   (test-case "scalar alias and inline proof agree with or without unrelated Π"
     (define result '(Refine ([r : i32]) (i32= r #x80000000)))
