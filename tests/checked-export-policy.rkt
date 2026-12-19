@@ -2,8 +2,9 @@
 
 (require rackunit racket/set
          "../main.rkt" "../private/eval.rkt"
-         "../private/link-core.rkt" "../private/lower.rkt"
-         "../private/wasm-ir.rkt" "../private/wat.rkt"
+         "../private/ast.rkt" "../private/check.rkt" "../private/lower.rkt"
+         "../wasm-ir.rkt" "../wat.rkt"
+         (only-in "../private/wasm-opt.rkt" current-wasm-opt?)
          "support.rkt")
 
 (define fixture
@@ -26,11 +27,14 @@
 
   (test-case "public default/singleton and private empty emit exact export records"
     (define bare (compile-datums-checked fixture))
+    (define restricted (compile-datums-checked (cons '(provide run) fixture)))
+    (check-equal? (checked-module-export-names bare) (set "helper" "run"))
+    (check-equal? (checked-module-export-names restricted) (set "run"))
     (for ([opt? '(#f #t)])
       (define implicit (compile-pre-racket-wasm (forms fixture) #:opt? opt?))
       (define explicit (compile-pre-racket-wasm (forms (cons '(provide run) fixture)) #:opt? opt?))
-      (define filtered-empty (lower-linked-wasm bare (set) #:opt? opt?))
-      (define filtered-stale (lower-linked-wasm bare (set "stale") #:opt? opt?))
+      (define filtered-empty (lower-to-wasm (checked-module-with-exports bare (set)) #:opt? opt?))
+      (define filtered-stale (lower-to-wasm (checked-module-with-exports bare (set "stale")) #:opt? opt?))
       (check-equal? (wasm-module-exports implicit)
                     (list (wasm-export "helper" 'func '$helper)
                           (wasm-export "run" 'func '$run)))
@@ -40,7 +44,19 @@
       (check-equal? (wasm-module-exports filtered-stale) '())
       (check-equal? (wasm-module->wat implicit)
                     (wasm-module->wat (lower-to-wasm bare #:opt? opt?)))
-      (define out (run-wat-with-wabt (wasm-module->wat explicit) #:suite-label "checked export policy"))
+      (define direct-wat
+        (parameterize ([current-wasm-opt? opt?]) (emit-wat restricted)))
+      (check-equal? direct-wat (wasm-module->wat explicit))
+      (define out (run-wat-with-wabt direct-wat #:suite-label "checked export policy"))
       (when out
         (check-true (output-has-exact-line? out "run() => i32:42"))
-        (check-false (output-has-exact-line? out "helper() => i32:42"))))))
+        (check-false (output-has-exact-line? out "helper() => i32:42")))))
+
+  (test-case "backend does not recover a discarded export policy or accept a raw AST"
+    (define c (compile-datums-checked (cons '(provide run) fixture)))
+    (define dropped
+      (checked-module (checked-module-definitions c) (checked-module-operations c)
+                      (checked-module-results c) (checked-module-dead c)
+                      (checked-module-resolved-matches c) (checked-module-vector-sizes c)))
+    (check-exn #rx"checked export policy" (lambda () (emit-wat dropped)))
+    (check-exn exn:fail:contract? (lambda () (emit-wat (program '() (hasheq)))))))

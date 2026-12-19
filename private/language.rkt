@@ -308,18 +308,16 @@
      (define lib-for-syntax-paths '())
      (define lowered
        (cond
-         [(and (null? phase0-reqs) (null? prov-ids))
-          (define expanded (expand-module (syntax->list #'(form ...)) #:tier tier-sym))
-          (define parsed (parse-module expanded #:tier tier-sym))
-          (define checked (check-module parsed #:tier tier-sym))
-          (lower-to-wasm checked)]
          [(null? phase0-reqs)
           (define expanded (expand-module (syntax->list #'(form ...)) #:tier tier-sym))
           (define parsed (parse-module expanded #:tier tier-sym))
           (define checked (check-module parsed #:tier tier-sym))
           (define allowed-exports
-            (validate-entry-exports (program-definitions parsed) prov-ids #:who 'pre-racket))
-          (lower-linked-wasm checked allowed-exports)]
+            (and (pair? prov-ids)
+                 (validate-entry-exports (program-definitions parsed) prov-ids #:who 'pre-racket)))
+          (lower-to-wasm (if allowed-exports
+                             (checked-module-with-exports checked allowed-exports)
+                             checked))]
          [else
           (define req-stx (car phase0-reqs))
           (define entry-path (source-path-from-syntax req-stx))
@@ -340,10 +338,10 @@
             (expand-module (syntax->list #'(form ...))
                            #:tier tier-sym
                            #:imported-names imported-names))
-          (define-values (merged-checked entry-export-name-set)
+          (define merged-checked
             (link-expanded-entry-with-libraries entry-expanded tier-sym prov-ids
                                               libraries imported-names #:who 'pre-racket))
-          (lower-linked-wasm merged-checked entry-export-name-set)]))
+          (lower-to-wasm merged-checked)]))
      (define wat-str (wasm-module->wat lowered))
      (for ([p (in-list lib-for-syntax-paths)])
        (register-external-file p))

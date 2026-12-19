@@ -23,11 +23,8 @@
          "ast.rkt"
          "check.rkt"
          (only-in "check/primitives.rkt" primitive-types)
-         "lower.rkt"
          "structs.rkt"
-         "types.rkt"
-         "wasm-ir.rkt"
-         "wasm-opt.rkt")
+         "types.rkt")
 
 (provide (struct-out imported-binding)
          source-path-from-syntax
@@ -42,8 +39,7 @@
          validate-entry-exports
          prepare-library-imports
          call-with-source-module-loads
-         link-expanded-entry-with-libraries
-         lower-linked-wasm)
+         link-expanded-entry-with-libraries)
 
 ;; An isolated expansion namespace cannot rely on the outer compilation
 ;; manager to validate a helper's bytecode against its transitive inputs.
@@ -449,15 +445,4 @@
   (define merged-prog
     (program (append renamed-lib-defs rewritten-entry-defs)
              (program-operations entry-prog)))
-  (define merged-checked (check-module merged-prog #:tier entry-tier))
-  (values merged-checked entry-export-name-set))
-
-(define (lower-linked-wasm checked allowed-exports #:opt? [opt? (current-wasm-opt?)])
-  (define raw-wasm (lower-to-wasm checked #:opt? #f))
-  (match-define (wasm-module memory globals functions exports) raw-wasm)
-  (define filtered-exports
-    (for/list ([e (in-list exports)]
-               #:when (set-member? allowed-exports (wasm-export-name e)))
-      e))
-  (define final-wasm (wasm-module memory globals functions filtered-exports))
-  (if opt? (optimize-wasm-module final-wasm) final-wasm))
+  (check-module merged-prog #:tier entry-tier #:export-names entry-export-name-set))

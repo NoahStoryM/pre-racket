@@ -80,8 +80,8 @@
 
 ;; Expand, parse, check, and (when a phase-0 relative import is present) link
 ;; PreRacket source forms in a single macro-expansion pass without invoking Wasm
-;; lowering or WAT serialization. Returns `(values checked allowed-exports-or-#f)`.
-(define (compile-pre-racket-checked+exports forms #:tier [tier 'main])
+;; lowering or WAT serialization. Every checked result carries its export policy.
+(define (compile-pre-racket-checked forms #:tier [tier 'main])
   (define load-dir (resolve-load-dir forms))
   (define-values (phase0-reqs entry-provided-ids entry-body-forms)
     (partition-module-forms forms tier 'entry #:who 'pre-racket))
@@ -93,7 +93,7 @@
        (if (null? entry-provided-ids)
            #f
            (validate-entry-exports (program-definitions parsed) entry-provided-ids #:who 'pre-racket)))
-     (values (check-module parsed #:tier tier) allowed-exports)]
+     (check-module parsed #:tier tier #:export-names allowed-exports)]
     [else
      (define req-stx (car phase0-reqs))
      (define entry-path (or (source-path-from-syntax req-stx) (source-path-from-syntax forms)))
@@ -117,16 +117,4 @@
 ;; helper is loaded fresh per expansion, so editing it cannot affect only one
 ;; flag when the caller compiles repeatedly in the same Racket process.
 (define (compile-pre-racket-wasm forms #:tier [tier 'main] #:opt? [opt? (current-wasm-opt?)])
-  (define-values (checked allowed-exports) (compile-pre-racket-checked+exports forms #:tier tier))
-  (if allowed-exports
-      (lower-linked-wasm checked allowed-exports #:opt? opt?)
-      (lower-to-wasm checked #:opt? opt?)))
-
-;; Expand, parse, and check a list of PreRacket source forms through the exact same
-;; #lang pre-racket front-end pipeline without invoking Wasm lowering or WAT serialization.
-(define (compile-pre-racket-checked forms #:tier [tier 'main])
-  (define-values (checked allowed-exports)
-    (compile-pre-racket-checked+exports forms #:tier tier))
-  (if allowed-exports
-      (checked-module-with-exports checked allowed-exports)
-      checked))
+  (lower-to-wasm (compile-pre-racket-checked forms #:tier tier) #:opt? opt?))

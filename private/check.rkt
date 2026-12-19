@@ -20,16 +20,29 @@
          checked-drop-bytes
          (struct-out checked-module)
          checked-module-with-exports
+         checked-module-export-names
+         checked-module-entry-boundary?
          checked-module-exported?)
 
 ;; Keep all definitions available for internal calls and named evaluation.
-;; Only entries with a validated export set need extra metadata; ordinary
-;; checked modules retain the six-field constructor and default visibility.
-(struct checked-entry checked-module (exports) #:transparent)
+;; Successful checking always records a concrete export policy. The base
+;; constructor remains available for private evaluator fixtures; lowering
+;; must not infer an export policy from a value made with that constructor.
+(struct checked-entry checked-module (exports entry-boundary?) #:transparent)
 
 (define (checked-module-with-exports checked exports)
   (match-define (checked-module defs ops results dead matches sizes) checked)
-  (checked-entry defs ops results dead matches sizes exports))
+  (checked-entry defs ops results dead matches sizes exports #t))
+
+(define (checked-module-export-names checked)
+  (unless (checked-entry? checked)
+    (error 'checked-ir "lowering requires a checked export policy"))
+  (checked-entry-exports checked))
+
+;; Preserve the existing lowering optimization boundary for explicit and
+;; linked entries, independently of how many names their set contains.
+(define (checked-module-entry-boundary? checked)
+  (checked-entry-entry-boundary? checked))
 
 (define (checked-module-exported? checked name)
   (or (not (checked-entry? checked))
@@ -56,7 +69,8 @@
 
 (define (check-module parsed
                       #:tier [tier (current-pre-racket-tier)]
-                      #:imported-schemes [imported-schemes (hasheq)])
+                      #:imported-schemes [imported-schemes (hasheq)]
+                      #:export-names [export-names #f])
   (parameterize ([current-pre-racket-tier tier])
     (match-define (program definitions operations) parsed)
     (define builtin-schemes
@@ -93,7 +107,12 @@
           (check-types def schemes operations results dead resolved-matches vector-sizes))
         (check-linearity def* param-types results resolved-matches loop-param-types version-owners)
         def*))
-    (checked-module checked-defs operations results dead resolved-matches vector-sizes)))
+    (checked-entry checked-defs operations results dead resolved-matches vector-sizes
+                   (or export-names
+                       (for/set ([def (in-list checked-defs)]
+                                 #:when (scalar-export-scheme? (definition-scheme def)))
+                         (symbol->string (definition-name def))))
+                   (and export-names #t))))
 
 (define (check-types def schemes operations results dead resolved-matches vector-sizes)
   (match-define (definition name fixed-params rest-param scheme body _) def)

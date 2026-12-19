@@ -215,6 +215,7 @@
 (define (lower-to-wasm checked #:opt? [opt? (current-wasm-opt?)])
   (unless (checked-module? checked)
     (raise-argument-error 'lower-to-wasm "checked-module?" checked))
+  (define export-names (checked-module-export-names checked))
   (define definitions (checked-module-definitions checked))
   (define used-func-ids (mutable-seteq))
   (define names
@@ -225,16 +226,18 @@
   (define (allocator-call name size)
     (hash-set! sizes size #t)
     `(call ,(sized-name name size)))
+  (define local-opt? (and opt? (not (checked-module-entry-boundary? checked))))
   (define functions
     (for/list ([def (in-list definitions)])
-      (lower-function def names checked allocator-call opt?)))
-  ;; Automatic Wasm host exports are restricted to monomorphic scalar (i32) signatures.
-  ;; Export names are stored as raw Racket strings; WAT serialization handles escaping.
+      (lower-function def names checked allocator-call local-opt?)))
+  ;; The checked policy has already determined ABI eligibility and visibility.
+  ;; Iterate in definition order, not the order of the set or provide form.
   (define exports
     (for/list ([def (in-list definitions)]
-               #:when (scalar-export-scheme? (definition-scheme def)))
-      (define name (definition-name def))
-      (wasm-export (symbol->string name) 'func (hash-ref names name))))
+               #:do [(define name (definition-name def))
+                     (define external-name (symbol->string name))]
+               #:when (set-member? export-names external-name))
+      (wasm-export external-name 'func (hash-ref names name))))
   (define-values (bucket-globals bucket-funcs)
     (for/fold ([globs '()] [funcs '()]) ([size (in-list (sort (hash-keys sizes) <))])
       (define-values (glob fns) (allocator-bucket size))
