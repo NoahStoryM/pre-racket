@@ -131,6 +131,10 @@
   (get-output-string out))
 
 (module+ test
+  ;; This integration suite launches many fresh compiler subprocesses.
+  (module config info
+    (define timeout 240))
+
   ;; Fail at the source file/line responsible, with no output Wasm on the CLI.
   (define (check-public-source-error files entry-name blamed-name line reason
                                      #:column [column #f]
