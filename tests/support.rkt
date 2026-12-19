@@ -41,7 +41,8 @@
               (string-join missing ", ")))
      (values #f #f #f)]
     [else
-     (eprintf "Skipping ~a: missing WABT tool(s) on PATH: ~a (set PRE_RACKET_REQUIRE_WABT=1 to fail instead of skipping).\n"
+     ;; Optional skips are informational; DrDr counts stderr as failure.
+     (printf "Skipping ~a: missing WABT tool(s) on PATH: ~a (set PRE_RACKET_REQUIRE_WABT=1 to fail instead of skipping).\n"
               suite-label
               (string-join missing ", "))
      (values #f #f #f)]))

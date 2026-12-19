@@ -29,6 +29,13 @@
 (define-runtime-path wasm-opt-path "../private/wasm-opt.rkt")
 (define test-base-ns (current-namespace))
 
+;; The Catalog invokes Racket by path without putting its bin directory on PATH.
+;; Resolve the current executable before switching to a fixture directory.
+(define racket-exe
+  (or (parameterize ([current-directory (find-system-path 'orig-dir)])
+        (find-executable-path (find-system-path 'exec-file)))
+      (error 'public-two-file-modules "cannot locate the current Racket executable")))
+
 (define (output-lines text)
   (filter (λ (s) (not (string=? s "")))
           (string-split (string-replace text "\r" "") "\n")))
@@ -66,9 +73,6 @@
 ;; Run actual `racket <abs-file-path>` directly (invoking `#lang`'s `(module+ main (display result))`)
 ;; from `cwd` using the already-linked `pre-racket` collection.
 (define (run-direct-racket-file/status cwd links-path abs-file-path)
-  (define racket-exe (find-executable-path "racket"))
-  (unless racket-exe
-    (fail-check "racket executable not found on PATH"))
   (define out (open-output-string))
   (define err (open-output-string))
   (define ok?
@@ -103,9 +107,10 @@
     (values wat wasm)))
 
 (define (run-with-pltcollects cwd collects-dir exe . args)
-  (define exe-path (find-executable-path exe))
-  (unless exe-path
-    (fail-check (format "~a executable not found on PATH" exe)))
+  (define argv
+    (if (equal? exe "raco")
+        (append '("-l" "raco/main" "-N" "raco" "--") args)
+        args))
   (define env (environment-variables-copy (current-environment-variables)))
   (define prev-collects (environment-variables-ref env #"PLTCOLLECTS"))
   (define new-collects
@@ -120,7 +125,7 @@
                    [current-environment-variables env]
                    [current-output-port out]
                    [current-error-port err])
-      (apply system* exe-path args)))
+      (apply system* racket-exe argv)))
   (unless ok?
     (fail-check (format "~a ~a failed: ~a" exe args (get-output-string err))))
   (get-output-string out))

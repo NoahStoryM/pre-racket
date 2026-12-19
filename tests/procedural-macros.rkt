@@ -80,6 +80,10 @@
       (delete-directory/files dir))))
 
 (module+ test
+  ;; DrDr runs each suite in a cold process; this suite opens many fresh
+  ;; namespaces to exercise the real reader and phase-1 expander.
+  (module config info
+    (define timeout 240))
   (test-case "Slice A centerpiece: procedural define-syntax with syntax-parse in #lang pre-racket/base and #lang pre-racket matches hand-written linear Box flow on both if branches"
     (define body-template
       #<<BODY

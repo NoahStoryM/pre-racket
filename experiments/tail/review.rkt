@@ -42,19 +42,22 @@
     (for/list ([i (in-range 16)]) (nested (add1 (modulo i 6))))))
 
 (module+ test
-  (for ([m (in-list (append (list (make-order-module values) partial shallow) generated))]
-        [answer (in-list (append '("run() => i32:9, i32:4, i32:12" "probe() => i32:3, i32:42"
-                                  "probe3() => i32:0") (make-list 16 "run() => i32:42")))])
-    (define original (run m))
-    (check-true (output-has-exact-line? original answer))
+  (define-values (wat2wasm _validate _interp)
+    (require-or-find-wabt "tail experiment"))
+  (when wat2wasm
+    (for ([m (in-list (append (list (make-order-module values) partial shallow) generated))]
+          [answer (in-list (append '("run() => i32:9, i32:4, i32:12" "probe() => i32:3, i32:42"
+                                    "probe3() => i32:0") (make-list 16 "run() => i32:42")))])
+      (define original (run m))
+      (check-true (output-has-exact-line? original answer))
+      (for ([pass (list old eliminate-self-tail)])
+        (define next (apply-pass m pass))
+        (unless (eq? m partial)
+          (check-not-equal? next m))
+        (check-equal? (run next) original)
+        (check-equal? (run (apply-pass next cleanup)) original)))
     (for ([pass (list old eliminate-self-tail)])
-      (define next (apply-pass m pass))
-      (unless (eq? m partial)
-        (check-not-equal? next m))
-      (check-equal? (run next) original)
-      (check-equal? (run (apply-pass next cleanup)) original)))
-  (for ([pass (list old eliminate-self-tail)])
-    (check-true (output-has-exact-line? (run (apply-pass reset pass)) "probe20000() => i32:0"))))
+      (check-true (output-has-exact-line? (run (apply-pass reset pass)) "probe20000() => i32:0")))))
 
 (module+ main
   (define modules (list* (make-order-module values) partial reset generated))
