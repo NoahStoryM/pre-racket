@@ -1819,7 +1819,9 @@ SOURCE
                    'point-y
                    (nominal-operation scheme action storage 0 field-index vname fslots)))
        (define mutated-checked (checked-module defs mutated-ops results dead resolved-matches vector-sizes))
-       (define mutated-mod (lower-to-wasm mutated-checked))
+       (define mutated-mod
+         (lower-to-wasm
+          (checked-module-with-exports mutated-checked (checked-module-export-names checked))))
        (define-values (agree? a-res c-res)
          (compare-a-vs-c mutated-checked mutated-mod wat2wasm wasm-validate wasm-interp))
        (check-false agree?)

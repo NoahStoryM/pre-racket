@@ -19,7 +19,7 @@
          "../private/check.rkt"
          "../private/wasm-ir.rkt"
          "../private/wasm-opt.rkt"
-         "../private/wat.rkt"
+         "../wat.rkt"
          (only-in "support.rkt"
                   wasm-has-import-section?
                   assemble-wat-with-wabt))
@@ -356,6 +356,7 @@ DECLARATION-LIB
          (for ([opt? '(#f #t)])
            (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
            (define wat (wasm-module->wat wasm))
+           (check-equal? (parameterize ([current-wasm-opt? opt?]) (emit-wat checked)) wat)
            (check-equal? (map wasm-export-name (wasm-module-exports wasm))
                          (if explicit? '("echo" "main") '("lib__0__secret" "echo" "main")))
            (when opt? (check-equal? cli-wat wat))
