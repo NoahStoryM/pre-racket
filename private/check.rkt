@@ -107,10 +107,28 @@
       (for/or ([def (in-list definitions)])
         (define-values (_ arrow) (scheme-parts (definition-scheme def)))
         (call-contract? arrow)))
+    (define (uses-word-contract? node)
+      (match node
+        [(expression (and form (list (or 'call 'inst-call) name _ ...)) _)
+         (or (let ([scheme (hash-ref schemes name #f)])
+               (and scheme (let-values ([(_ arrow) (scheme-parts scheme)])
+                             (call-contract? arrow))))
+             (uses-word-contract? form))]
+        [(expression form _) (uses-word-contract? form)]
+        [(variant-arm _ _ body _) (uses-word-contract? body)]
+        [(seq-range start end step _) (uses-word-contract? (list start end step))]
+        [(seq-in-vector vec start stop _) (uses-word-contract? (list vec start stop))]
+        [(seq-expr expr _) (uses-word-contract? expr)]
+        [(cons a d) (or (uses-word-contract? a) (uses-word-contract? d))]
+        [_ #f]))
     (define checked-defs
       (for/list ([def (in-list definitions)])
         (define-values (param-types def* loop-param-types version-owners)
-          (check-types def schemes operations results dead resolved-matches vector-sizes phase1?))
+          (check-types def schemes operations results dead resolved-matches vector-sizes
+                       (and phase1?
+                            (let-values ([(_ arrow) (scheme-parts (definition-scheme def))])
+                              (or (call-contract? arrow)
+                                  (uses-word-contract? (definition-body def)))))))
         (check-linearity def* param-types results resolved-matches loop-param-types version-owners)
         def*))
     (define exports
@@ -163,6 +181,8 @@
   ;; inference supply the observations; fresh unknowns describe unread results.
   (define tuple-vals (and phase1? (make-hasheq)))
   (define proof-contexts (and phase1? (make-hasheq)))
+  (define rest-observations (and phase1? (make-hasheq)))
+  (define entry-rest '())
   (define (i32-observation-type? t)
     (define normal (walk-norm ctx t))
     (or (eq? normal 'i32) (refine-type? normal)))
@@ -200,6 +220,7 @@
     (hash-remove! expr-vals expr)
     (hash-remove! bool-facts expr)
     (when tuple-vals (hash-remove! tuple-vals expr))
+    (when rest-observations (hash-remove! rest-observations expr))
     (define (infer-single-result arg context [want #f] [arg-reachable? reachable?] [arg-gamma gamma])
       (define res
         (parameterize ([current-tail-loop #f])
@@ -245,6 +266,9 @@
               (values binder (hash-ref env binder))]))
          (unless (eq? ver binder)
            (hash-set! rewritten expr (expression `(var ,ver) source)))
+         (when (and rest-observations (eq? binder rest-param) (eq? ver binder)
+                    (pair? entry-rest))
+           (hash-set! rest-observations expr entry-rest))
          (define rbt (walk-norm ctx bt))
          (when (or (eq? rbt 'i32) (refine-type? rbt))
            (hash-set! expr-vals expr (lin-var ver)))
@@ -599,7 +623,9 @@
                          (cond
                            [(eq? (refine-prove gamma in-range-goal) 'proved)
                             (hash-set! expr-vals expr math-e)]
-                           [(and phase1? (lin-constant? math-e))
+                           ;; Machine results are signed word observations even
+                           ;; when no dependent signature appears in the module.
+                           [(lin-constant? math-e)
                             (hash-set! expr-vals expr
                                        (lin-const (signed-word (lin-constant? math-e))))])))]
                    [(s32< s32<= s32> s32>= i32= i32!=)
@@ -704,6 +730,9 @@
                (instantiate-builtin-sequence-scheme
                 (hash-ref builtin-sequence-types 'list->values)
                 elems)))
+            (when (and rest-observations (not (result-dead? arg-res)))
+              (define known (hash-ref rest-observations arg #f))
+              (when known (remember-results! expr known)))
             (check-result (result-dead? arg-res) out-types)])]
         [`(list-cons ,x ,xs)
          (check-list-cons ctx infer expr x xs source env expected reachable? gamma)]
@@ -716,7 +745,16 @@
         [`(list-flatten ,x)
          (check-list-flatten ctx infer expr x source env expected reachable? gamma)]
         [`(list-cxr ,op ,x)
-         (check-list-cxr ctx infer expr op x source env expected reachable? gamma)]
+         (define out (check-list-cxr ctx infer expr op x source env expected reachable? gamma))
+         (when (and rest-observations reachable? (result-live? out))
+           (define base-list (hash-ref rest-observations x #f))
+           (when base-list
+             (define projected
+               (for/fold ([current base-list]) ([step (in-list (cxr-steps op))])
+                 (if (eq? step 'a) (car current) (cdr current))))
+             (cond [(list? projected) (hash-set! rest-observations expr projected)]
+                   [projected (hash-set! expr-vals expr projected)])))
+         out]
         [`(variant ,tag ,arg)
          (cond
            [(not expected)
@@ -1282,8 +1320,13 @@
   (define initial-facts (gamma-add-binders ctx nat-gamma params param-types))
   (define entry-values
     (and (call-contract? arrow)
-         (for/list ([b (in-list params)] [t (in-list param-types)])
-           (and (i32-observation-type? t) (lin-var b)))))
+         (for/list ([t (in-list inputs)] [index (in-naturals)])
+           (and (i32-observation-type? t)
+                (lin-var (if (< index (length fixed-params))
+                             (list-ref fixed-params index)
+                             (gensym 'rest-word)))))))
+  (when (and rest-param entry-values)
+    (set! entry-rest (drop entry-values (length fixed-params))))
   (define init-gamma
     (if (call-contract? arrow)
         (for/fold ([facts initial-facts]) ([p (in-list (call-contract-inputs arrow))])

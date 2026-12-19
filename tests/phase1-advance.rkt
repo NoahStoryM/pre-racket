@@ -253,6 +253,48 @@
                   (eval-ok '(1)))
     (reject #rx"f return.*unknown" (append snap (same-result 2))))
 
+  (test-case "dotted headers observe fixed input slots without changing codegen"
+    (define (sample sig body)
+      `((provide run)
+        (: last-arg ,sig)
+        (define (last-arg x . yz) ,body)
+        (: run (→ i32))
+        (define (run) (last-arg 11 22 33))))
+    (define sig '(Π ([x : i32] [y : i32] [z : i32])
+                    (Refine ([r : i32]) (i32= r z))))
+    (define program (sample sig '(cadr yz)))
+    (check-equal? (eval-pre-racket-export (checked program) 'run) (eval-ok '(33)))
+    (reject #rx"last-arg return: refinement failed" (sample sig 0))
+    (reject #rx"last-arg return: refinement failed"
+            (sample sig '(begin (set! yz (list 77 88)) (cadr yz))))
+    (for ([opt? '(#f #t)])
+      (check-equal? (wat program opt?)
+                    (wat (sample '(→ i32 i32 i32 i32) '(cadr yz)) opt?))))
+
+  (test-case "new scalar predicates never read Nat binders as words"
+    (reject #rx"Refine predicate: unbound variable"
+            '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (i32= r n)) i32)))
+              (define (f x) 0)))
+    (reject #rx"Refine predicate:"
+            '((define-type (At [n : Nat]) (Refine ([v : i32]) (i32= v n)))
+              (: f (→ (At 3) i32))
+              (define (f x) x)))
+    (checked '((: f (∀ ([n : Nat]) (→ (Refine [r : i32] (= r n)) i32)))
+               (define (f x) 0))))
+
+  (test-case "scalar alias and inline proof agree with or without unrelated Π"
+    (define result '(Refine ([r : i32]) (i32= r #x80000000)))
+    (for* ([ret (in-list (list result 'Smallest))]
+           [unused '(() ((: unused (Π ([x : i32]) (Refine ([y : i32]) #t)))
+                         (define (unused x) x)))])
+      (define ds
+        (append `((define-type Smallest ,result)
+                  (: wrapped (→ ,ret))
+                  (define (wrapped) (i32+ #x7fffffff 1)))
+                unused '((: run (→ i32)) (define (run) (wrapped)))))
+      (check-equal? (eval-pre-racket-export (checked ds) 'run)
+                    (eval-ok '(-2147483648)))))
+
   (test-case "#lang pre-racket/base exercises the same checked entry"
     (define source (make-temporary-file "phase1-~a.rkt"))
     (dynamic-wind

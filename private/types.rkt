@@ -901,7 +901,7 @@
     [`(View ,_ ...)
      (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
     [`(Refine (,binder-spec) ,pred-datum)
-     (normalize-refine-datum binder-spec (normalize-closed-word-predicate pred-datum source) nat-env source)]
+     (normalize-refine-datum binder-spec (normalize-closed-word-predicate pred-datum source) (hasheq) source)]
     [`(Refine ,binder-spec ,pred-datum)
      (normalize-refine-datum binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)
