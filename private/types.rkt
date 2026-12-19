@@ -1151,7 +1151,9 @@
        (define-values (channel result-predicates) (normalized-result result env))
        (values (reverse types) (reverse predicates) (map syntax-e (reverse ids))
                channel result-predicates)]
-      [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (Π ([id : Type] ...) Ret)" source)]))
+      [(cons head _) #:when (eq? (syntax-e head) 'Π)
+       (raise-syntax-error 'pre-racket "expected (Π ([id : Type] ...) Ret)" source)]
+      [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (-> Arg ... Ret)" source)]))
   (for ([arg-type (in-list inputs)])
     (when (zero-factor? arg-type)
       (raise-syntax-error 'pre-racket
