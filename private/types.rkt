@@ -1098,14 +1098,24 @@
     (cond
       [(phase1-result-refine? stx)
        (match-define (list _ specs pred) (syntax->list stx))
-       (define output-names (map scalar-binder (syntax->list specs)))
+       ;; A result may have both a component refinement and a channel
+       ;; clause. Keep the former in its component's ordinary result type;
+       ;; the existing result checker discharges it independently.
+       (define outputs
+         (for/list ([spec (in-list (syntax->list specs))])
+           (define-values (id type-stx) (named-slot spec))
+           (define type (norm-val type-stx))
+           (unless (or (eq? type 'i32) (refine-type? type))
+             (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" type-stx))
+           (cons id type)))
+       (define output-names (map car outputs))
        (check-distinct output-names)
        (for ([out (in-list output-names)])
          (when (assoc out env bound-identifier=?)
            (raise-syntax-error 'pre-racket "duplicate signature binder" out)))
        (define out-env (for/list ([name (in-list output-names)] [i (in-naturals)])
                          (cons name (position 'out i))))
-       (values (types->channel-type (map (lambda (_) 'i32) output-names))
+       (values (types->channel-type (map cdr outputs))
                (list (parse-phase1-clause pred (append out-env env))))]
       [else (values (norm-ch stx) '())]))
   (define-values (inputs in-clauses labels out out-clauses)

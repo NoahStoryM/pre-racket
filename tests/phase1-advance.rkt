@@ -191,6 +191,68 @@
     (reject #rx"monomorphic i32 signature" (cons '(provide advance) advance))
     (check-equal? (eval-pre-racket-exports (checked advance)) '()))
 
+  (test-case "joint results retain each scalar component's independent refinement"
+    (define sig
+      '((define-type NN (Refine ([k : i32]) (s32>= k 0)))
+        (: pair (→ (Refine ([a : NN] [b : i32]) (i32= a b))))))
+    (define echo '((: run (→ (Values i32 i32))) (define (run) (pair))))
+    (define prog (checked (append sig '((define (pair) (values 1 1))) echo)))
+    (check-equal? (eval-pre-racket-export prog 'run) (eval-ok '(1 1)))
+    (reject #rx"values component.*refinement failed"
+            (append sig '((define (pair) (values -1 -1)))))
+    (reject #rx"pair return.*refinement failed"
+            (append sig '((define (pair) (values 1 2)))))
+    ;; Inline scalar component and transparent alias are the same constraint.
+    (check-equal?
+     (eval-pre-racket-export
+      (checked
+       (append '((: pair (→ (Refine ([a : (Refine ([k : i32]) (s32>= k 0))]
+                                       [b : i32])
+                                    (i32= a b))))
+                 (define (pair) (values 1 1)))
+               echo))
+      'run)
+     (eval-ok '(1 1))))
+
+  (test-case "only proof facts common to normal if predecessors cross a logical result join"
+    (define sig '((: f (Π ([sign : i32])
+                          (Refine ([a : i32] [b : i32]) (i32= a b))))))
+    (define echo '((: run (→ (Values i32 i32))) (define (run) (f 2))))
+    (define (join-values otherwise)
+      `((define (f sign)
+          (let-values ([(x y) (if (s32>= sign 0) (values 1 1) ,otherwise)])
+            (values x y)))))
+    (check-equal? (eval-pre-racket-export
+                   (checked (append sig (join-values '(values 2 2)) echo)) 'run)
+                  (eval-ok '(1 1)))
+    (reject #rx"f return.*unknown" (append sig (join-values '(values 2 3))))
+    (define (nested second)
+      `((: diverge (→ 0))
+        (define (diverge) (diverge))
+        (define (f sign)
+          (let-values ([(x y)
+                        (if (s32>= sign 0)
+                            (if (i32= sign 0) (values 1 1) ,second)
+                            (absurd (diverge)))])
+            (values x y)))))
+    (check-equal? (eval-pre-racket-export
+                   (checked (append sig (nested '(values 2 2)) echo)) 'run)
+                  (eval-ok '(2 2)))
+    (reject #rx"f return.*unknown" (append sig (nested '(values 2 3))))
+    ;; The equality to 1 is present on each arm, but through two distinct
+    ;; call-result identities. No predecessor proof id is reused at the join.
+    (define (same-result fallback)
+      `((: f (Π ([sign : i32]) (Refine ([n : i32]) (i32= n 1))))
+        (define (f sign)
+          (let ([x (if (s32>= sign 0) (id-snap 1) (id-snap ,fallback))])
+            x))
+        (: run (→ i32))
+        (define (run) (f -1))))
+    (check-equal? (eval-pre-racket-export
+                   (checked (append snap (same-result 1))) 'run)
+                  (eval-ok '(1)))
+    (reject #rx"f return.*unknown" (append snap (same-result 2))))
+
   (test-case "#lang pre-racket/base exercises the same checked entry"
     (define source (make-temporary-file "phase1-~a.rkt"))
     (dynamic-wind

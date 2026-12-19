@@ -162,7 +162,7 @@
   ;; copies or output slots. The usual SSA variable identity and left-to-right
   ;; inference supply the observations; fresh unknowns describe unread results.
   (define tuple-vals (and phase1? (make-hasheq)))
-  (define proof-contexts (and phase1? (call-contract? arrow) (make-hasheq)))
+  (define proof-contexts (and phase1? (make-hasheq)))
   (define (i32-observation-type? t)
     (define normal (walk-norm ctx t))
     (or (eq? normal 'i32) (refine-type? normal)))
@@ -1078,6 +1078,25 @@
               (wrap-branch-moves! ctx bexpr moves))
             (wrap-with-locals! ctx expr join-decls)
             (define merged (merge-branch-types ctx yes-live no-live source "if branch result"))
+            (when (and proof-contexts branch-reachable? (list? merged)
+                       (ormap i32-observation-type? merged))
+              (define entry-ids
+                (for/hasheq ([bs (in-hash-values post-cond-state)]
+                             #:when (and (bstate-live? bs)
+                                         (i32-observation-type? (bstate-live-type bs))))
+                  (values (bstate-live-version bs) #t)))
+              (define exits
+                (for/list ([branch (in-list (list yes no))]
+                           [types (in-list (list yes-live no-live))]
+                           #:when (list? types))
+                  (word-exit (observe-results branch types)
+                             (hash-ref proof-contexts branch))))
+              (define observed
+                (for/list ([t (in-list merged)])
+                  (and (i32-observation-type? t) (lin-var (gensym 'join)))))
+              (define shared (common-word-result-facts observed exits entry-ids))
+              (remember-results! expr observed)
+              (set-box! extra-gamma-cell (append shared (unbox extra-gamma-cell))))
             (when (and (list? merged) (= (length merged) 1) (eq? (walk-norm ctx (car merged)) 'Boolean) has-test-fact?)
               (define py (hash-ref bool-facts yes 'none))
               (define pn (hash-ref bool-facts no 'none))
