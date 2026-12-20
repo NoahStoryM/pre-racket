@@ -103,19 +103,31 @@
     (define dead (make-hasheq))
     (define resolved-matches (make-hasheq))
     (define vector-sizes (make-hasheq))
-    (define (mentions-Boolean-value-refine? node)
+    ;; A Boolean observation may occur inside an i32 refinement too. The
+    ;; normalized truth wrapper identifies that requirement without enabling
+    ;; snapshot tracking for ordinary unrefined Boolean programs.
+    (define (predicate-uses-Boolean? p)
+      (match p
+        [`(truth ,_) #t]
+        [(cons a d) (or (predicate-uses-Boolean? a) (predicate-uses-Boolean? d))]
+        [_ #f]))
+    (define (mentions-Boolean-refine? node)
       (match node
         [`(Refine Boolean ,_ ,_) #t]
-        [(expression form _) (mentions-Boolean-value-refine? form)]
-        [(variant-arm _ _ body _) (mentions-Boolean-value-refine? body)]
-        [(? call-contract? c) (mentions-Boolean-value-refine? (call-contract-arrow c))]
-        [(cons a d) (or (mentions-Boolean-value-refine? a)
-                        (mentions-Boolean-value-refine? d))]
+        [`(Refine i32 ,_ ,pred) (predicate-uses-Boolean? pred)]
+        [(expression form _) (mentions-Boolean-refine? form)]
+        [(variant-arm _ _ body _) (mentions-Boolean-refine? body)]
+        [(seq-range start end step _) (mentions-Boolean-refine? (list start end step))]
+        [(seq-in-vector vec start stop _) (mentions-Boolean-refine? (list vec start stop))]
+        [(seq-expr expr _) (mentions-Boolean-refine? expr)]
+        [(? call-contract? c) (mentions-Boolean-refine? (call-contract-arrow c))]
+        [(cons a d) (or (mentions-Boolean-refine? a)
+                        (mentions-Boolean-refine? d))]
         [_ #f]))
     (define Boolean-values?
       (for/or ([def (in-list definitions)])
-        (or (mentions-Boolean-value-refine? (definition-scheme def))
-            (mentions-Boolean-value-refine? (definition-body def)))))
+        (or (mentions-Boolean-refine? (definition-scheme def))
+            (mentions-Boolean-refine? (definition-body def)))))
     (define phase1?
       (or Boolean-values?
           (for/or ([def (in-list definitions)])

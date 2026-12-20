@@ -77,6 +77,44 @@
                 (define n 0)
                 (ann 1 (Refine ([word : i32]) (i32= word (if n 1 2))))))))
 
+  (test-case "an ordinary i32 refinement alone activates Boolean snapshot evidence"
+    (define (program plain? wrong?)
+      `((: choose (→ Boolean i32))
+        (define (choose flag)
+          (if flag
+              ,(if plain? 1 '(ann 1 (Refine ([x : i32]) (i32= x (if flag 1 0)))))
+              ,(cond [plain? 0]
+                     [wrong? '(ann 1 (Refine ([x : i32]) (i32= x (if flag 1 0))))]
+                     [else '(ann 0 (Refine ([x : i32]) (i32= x (if flag 1 0))))])))
+        (: run (→ (Values i32 i32)))
+        (define (run) (values (choose #t) (choose #f)))
+        (provide run)))
+    (define fs (program #f #f))
+    (check-equal? (eval-pre-racket-export (checked fs) 'run) (eval-ok '(1 0)))
+    (for ([opt? (in-list '(#t #f))])
+      (check-equal? (wat fs opt?) (wat (program #t #f) opt?)))
+    (reject #rx"ann: refinement failed" (program #f #t))
+    (reject #rx"inconsistent sorts"
+            '((: pick (→ Boolean i32))
+              (define (pick flag)
+                (ann 0 (Refine ([x : i32])
+                         (if flag (i32= x 0) (i32= x flag))))))))
+
+  (test-case "conditional signed/unsigned views and an active unsupported arithmetic path"
+    (define (test-guard compare)
+      `((: sign (Π ([flag : Boolean])
+                    (Refine ([r : i32])
+                      (if flag (,compare r 0) (i32= r 0)))))
+        (define (sign flag) (if flag -1 0))
+        (: run (→ (Values i32 i32)))
+        (define (run) (values (sign #t) (sign #f)))))
+    (check-equal? (eval-pre-racket-export (checked (test-guard 'u32>)) 'run) (eval-ok '(-1 0)))
+    (reject #rx"sign return.*refinement failed" (test-guard 's32>))
+    (reject #rx"word return.*refinement failed"
+            '((: word (Π ([x : i32] [flag : Boolean])
+                        (Refine ([r : i32]) (i32= r (if flag (i32+ x 1) 0)))))
+              (define (word x flag) (if flag 0 0)))))
+
   (test-case "both branches and guard checked before simplification even when inaccessible"
     (define (src p)
       `((: f (→ (Refine ([x : i32]) ,p))) (define (f) 1)))
