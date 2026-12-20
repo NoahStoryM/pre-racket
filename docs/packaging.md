@@ -4,16 +4,18 @@ The repository root is not a Racket package or a collection.
 
 | Package | Collection / purpose | Dependencies |
 | --- | --- | --- |
-| `pre-racket` | Empty umbrella, no collection of its own | Library and manual; the library is implied for downstream consumers |
+| `pre-racket` | Empty umbrella, no collection of its own | Library and Markdown guide; the library is implied for downstream consumers |
 | `pre-racket-lib` | The only owner of the `pre-racket` collection | Racket `base` |
-| `pre-racket-doc` | `pre-racket-doc`, registered Scribble manual | `base`; Scribble, Racket documentation, and the library at build time |
+| `pre-racket-doc` | `pre-racket-doc`, installable Markdown implementation/review guide | Racket `base` only |
 | `pre-racket-test` | `pre-racket-test`, test suites, examples, WAT fixtures, and snapshot command | `base`, library, RackUnit; `compiler-lib` for `raco test` |
 
 The library owns all three language readers and public compiler APIs.
 Examples used by tests and the snapshot command live under the test package,
 with no second copy and no dependency on a checkout. Root architecture notes,
 experiments, and benchmarks are source-repository material, not installed
-collections. Install the test package before running experiments/benchmarks
+collections. The installed document entry point is located with
+`racket -e '(displayln (collection-file-path "README.markdown" "pre-racket-doc"))'`.
+There is no generated manual or Scribble dependency. Install the test package before running experiments/benchmarks
 that use its test support.
 
 ## Local installation and migration

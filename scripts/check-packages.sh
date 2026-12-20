@@ -72,7 +72,7 @@ test "$(grep -Ec '^raco test: .*[/]tests[/]' "$scratch/strict.log")" -ge 37
 grep -Eq '^[1-9][0-9]* tests passed$' "$scratch/strict.log"
 mv "$scratch/hidden-sources" "$scratch/sources"
 
-# Umbrella, library, and manual: test the dependency contract from a package
+# Umbrella, library, and Markdown: test the dependency contract from a package
 # that declares only the umbrella among PreRacket dependencies.
 export PLTUSERHOME=$scratch/docs-home
 mkdir "$scratch/downstream"
@@ -90,9 +90,23 @@ raco pkg install --scope user --auto --copy \
 mv "$scratch/sources" "$scratch/hidden-sources"
 raco setup --check-pkg-deps --pkgs pre-racket-lib pre-racket-doc pre-racket downstream
 racket -l downstream
-manual=$(find "$PLTUSERHOME" -path '*/doc/pre-racket/index.html' -print -quit)
-test -n "$manual"
-grep -F 'PreRacket' "$manual" >/dev/null
+for name in README.markdown compiler-map.markdown; do
+  guide=$(racket -e "(display (collection-file-path \"$name\" \"pre-racket-doc\"))")
+  case "$guide" in "$PLTUSERHOME"/*) ;; *) echo "Guide is not installed: $guide" >&2; exit 1;; esac
+  test -s "$guide"
+  git -C "$root" show "$rev:pkgs/pre-racket-doc/$name" | cmp - "$guide"
+  printf 'Installed Markdown guide: %s\n' "$name"
+done
+racket -e '(require setup/getinfo)
+           (define info (get-info/full (collection-path "pre-racket-doc")))
+           (unless (and (equal? (info (quote deps) (lambda () null)) (list "base"))
+                        (null? (info (quote build-deps) (lambda () null)))
+                        (null? (info (quote scribblings) (lambda () null))))
+             (error "doc package unexpectedly declares extra dependencies or a rendered manual"))'
+if find "$(racket -e '(display (collection-path "pre-racket-doc"))')" -name '*.scrbl' -print -quit | grep -q .; then
+  echo "Unexpected Scribble source in installed guide" >&2
+  exit 1
+fi
 smoke
 if racket -e '(collection-path "pre-racket-test")' >/dev/null 2>&1; then
   echo "Umbrella unexpectedly installed the test collection" >&2

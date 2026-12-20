@@ -25,8 +25,9 @@ raco pkg install --auto --link ./pkgs/pre-racket-lib ./pkgs/pre-racket-doc ./pkg
 ```
 
 For a language/compiler-only installation use `./pkgs/pre-racket-lib` alone.
-The umbrella `pre-racket` package brings the library and documentation, not
-the test package. See [package layout, checks, and migration](docs/packaging.md)
+The umbrella `pre-racket` package brings the library and a Markdown guide for implementation and review, not
+the test package. The [guide](pkgs/pre-racket-doc/README.markdown) is intentionally
+not a release manual. See [package layout, checks, and migration](docs/packaging.md)
 for copied installations, catalog source paths, and upgrading an old root link.
 
 Racket and RackUnit run the language suite; the Path C tests use WABT
