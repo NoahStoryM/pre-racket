@@ -915,15 +915,22 @@
      (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
     [`(Refine ((,(? symbol? name) : ,mother)) ,pred-datum)
      (define parent (norm mother))
-     (when (refine-type? parent)
-       (raise-syntax-error 'pre-racket "Refine: nested refinement mothers are not yet supported" source))
-     (unless (memq parent '(i32 Boolean))
+     (define base (refine-mother parent))
+     (unless (memq base '(i32 Boolean))
        (raise-syntax-error 'pre-racket "Refine: expected an i32 or Boolean mother type" source))
-     (normalize-refine-datum `(,name : ,parent)
-                             (if (eq? parent 'i32)
-                                 (normalize-closed-word-predicate pred-datum source)
-                                 pred-datum)
-                             (hasheq) source)]
+     (define local
+       (normalize-refine-datum `(,name : ,base)
+                               (if (eq? base 'i32)
+                                   (normalize-closed-word-predicate pred-datum source)
+                                   pred-datum)
+                               (hasheq) source))
+     (match* (parent local)
+       [(`(Refine ,_ ,_ ,inherited) `(Refine ,_ ,_ ,outer))
+        ;; Each local binder was already abstracted to the same refine-self.
+        ;; Joining their bodies identifies only the two selves: lexical
+        ;; free-variable binding keys and Nat observations stay untouched.
+        `(Refine ,base ,name (and ,inherited ,outer))]
+       [(_ _) local])]
     [`(Refine ,(and binder-spec `(,_ : i32)) ,pred-datum)
      (normalize-refine-datum binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)
@@ -1126,10 +1133,11 @@
                           "function parameter: exactly one value is required, not a result-channel Refine"
                           stx))
     (define-values (local mother) (named-slot (car slots)))
-    (define sort (norm-val mother))
-    (unless (memq sort '(i32 Boolean))
+    (define parent (norm-val mother))
+    (define sort (phase1-observation-sort parent))
+    (unless sort
       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 or Boolean observation" mother))
-    (values sort (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env))))
+    (values parent (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env))))
   ;; A pure local scalar clause uses the ordinary tagged value
   ;; representation. Relations that bind other signature positions or
   ;; use the direct clause's modular word dialect stay as scoped clauses.
@@ -1146,10 +1154,10 @@
         [_ #f])))
   (define (signature-input arg i env)
     (if (phase1-result-refine? arg)
-        (let-values ([(base c) (input-refinement arg i env)])
-          (if (local-value-clause? (clause-term c) (position 'in i base))
+        (let-values ([(parent c) (input-refinement arg i env)])
+          (if (local-value-clause? (clause-term c) (position 'in i (refine-mother parent)))
               (values (norm-val arg) #f)
-              (values base c)))
+              (values parent c)))
         (values (norm-val arg) #f)))
   (define (normalized-result stx env)
     (cond
@@ -1181,12 +1189,13 @@
            (cons (car output) (position 'out i sort))))
        (define c (parse-phase1-clause pred (append out-env env)))
        (cond
-         [(and (= (length outputs) 1) (memq (cdar outputs) '(i32 Boolean))
-               (local-value-clause? (clause-term c) (position 'out 0 (cdar outputs))))
+         [(and (= (length outputs) 1)
+               (local-value-clause? (clause-term c)
+                                    (position 'out 0 (refine-mother (cdar outputs)))))
           (values (norm-val stx) '())]
-         ;; A direct scoped result clause may constrain an already refined
-         ;; channel independently, preserving both obligations. It is
-         ;; distinct from constructing a nested ordinary value type.
+         ;; A positional result clause may constrain an already refined
+         ;; channel independently. Positional references cannot be absorbed
+         ;; into the ordinary component type.
          [else (values (types->channel-type (map cdr outputs)) (list c))])]
       [else (values (norm-ch stx) '())]))
   (define-values (inputs in-clauses labels out out-clauses)

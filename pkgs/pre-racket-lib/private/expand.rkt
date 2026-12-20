@@ -289,7 +289,7 @@
                   (define x-renamed (car (bind-group! (list x-in) refine-ctx call)))
                   (define bspec*
                     (datum->syntax bspec
-                                   (list x-renamed colon ty)
+                                   (list x-renamed colon (rewrite-refine-type ty ctx call))
                                    (or (syntax-property bspec source-key) call bspec)))
                   (datum->syntax type-stx
                                  (list kw

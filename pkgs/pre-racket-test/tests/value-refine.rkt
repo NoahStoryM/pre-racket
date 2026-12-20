@@ -107,11 +107,44 @@
               (define (f)
                 (let ([b #t]) (ann 0 (Refine ([x : i32]) (i32= x b))))))))
 
-  (test-case "Reject nested value mothers; preserve both obligations in direct scoped results"
-    (reject #rx"nested refinement mothers"
-            (append aliases '((define-type Impossible (Refine ([b : True]) (not b))))))
-    (reject #rx"nested refinement mothers"
-            (append aliases '((define-type Twice (Refine ([x : Nonnegative]) (i32= x 0))))))
+  (test-case "Nested ordinary mothers retain and correlate the two predicates"
+    (define nested
+      (append aliases
+              '((define-type NonzeroNonnegative
+                  (Refine ([n : Nonnegative]) (i32!= n 0)))
+                (define-type Positive
+                  (Refine ([n : NonzeroNonnegative]) (s32> n 0)))
+                (define-type Impossible (Refine ([b : True]) (not b))))))
+    ;; Each value satisfies just one of the two component predicates.
+    (for ([n (in-list '(-2 0))])
+      (reject #rx"refinement failed"
+              (append nested `((: bad (→ i32))
+                               (define (bad) (ann ,n NonzeroNonnegative))))))
+    (for ([b (in-list '(#t #f))])
+      (reject #rx"refinement failed"
+              (append nested `((: bad (→ Boolean))
+                               (define (bad) (ann ,b Impossible))))))
+    (define (program* plain?)
+      (append nested
+              `((: keep ,(if plain? '(→ i32 i32)
+                             '(Π ([unpack : (Refine ([n : Positive]) (i32!= n 1))])
+                                 Nonnegative)))
+                (define (keep unpack) unpack)
+                (: run (→ i32))
+                (define (run) (keep ,(if plain? 2 '(ann 2 Positive))))
+                (provide run))))
+    (check-equal? (eval-pre-racket-export (checked (program* #f)) 'run) (eval-ok '(2)))
+    (for ([opt? (in-list '(#f #t))])
+      (define refined (wat (program* #f) opt?))
+      (define bare (wat (program* #t) opt?))
+      (check-equal? refined bare)
+      (define-values (a out) (assemble-wat-with-wabt refined #:suite-label "nested mother"))
+      (define-values (b _) (assemble-wat-with-wabt bare #:run? #f #:suite-label "bare mother"))
+      (when a
+        (check-equal? a b)
+        (check-true (output-has-exact-line? out "run() => i32:2")))))
+
+  (test-case "Nested local result types conjoin; positional clauses preserve both layers"
     (reject #rx"i32 or Boolean mother"
             '((define-type Bad (Refine ([x : (Box i32)]) #t))))
     (define guarded
@@ -147,23 +180,51 @@
             (for/foldr ([s 0]) ([e v]) (i32+ s (if ,use-element 1 0))))
           (drop-empty-vector! eb)
           sum)))
-    (reject #rx"for/vector: inferred element type cannot reference iteration-local or loop-internal bindings"
-            (make '(list (ann b (Refine ([x : Boolean]) (or (not b) x))))
-                  '(match e [(list x) x])))
+    (define escape-terms
+      '((ann b (Refine ([x : Boolean]) (or (not b) x)))
+        (ann b (Refine ([x : (Refine ([y : Boolean]) (or (not b) y))]) #t))
+        (ann b (Refine ([x : (Refine ([y : Boolean]) #t)]) (or (not b) x)))))
+    (for ([escaping (in-list escape-terms)])
+      (reject #rx"for/vector: inferred element type cannot reference iteration-local or loop-internal bindings"
+              (make `(list ,escaping) '(match e [(list x) x])))
+      (check-equal? (eval-pre-racket-export (checked (make escaping 'e)) 'run)
+                    (eval-ok '(1))))
     ;; A scalar can forget the iteration-local predicate before it enters
     ;; the inferred vector element type; an aggregate with a stable outer
     ;; capture may keep the predicate without widening the invariant slot.
-    (check-equal?
-     (eval-pre-racket-export
-      (checked (make '(ann b (Refine ([x : Boolean]) (or (not b) x))) 'e))
-      'run)
-     (eval-ok '(1)))
     (check-equal?
      (eval-pre-racket-export
       (checked (make '(list (ann #t (Refine ([x : Boolean]) (and stable x))))
                      '(match e [(list x) x])))
       'run)
      (eval-ok '(2))))
+
+  (test-case "Installed #lang Base keeps inner and outer capture scopes distinct"
+    (define path (make-temporary-file "nested-refine-hygiene-~a.rkt"))
+    (dynamic-wind
+      void
+      (lambda ()
+        (call-with-output-file path
+          (lambda (out)
+            (display
+             (string-append
+              "#lang pre-racket/base\n"
+              "(: run (→ i32))\n"
+              "(define (run)\n"
+              "  (define captured #t)\n"
+              "  (define saved\n"
+              "    (ann #t (Refine ([captured : (Refine ([inner : Boolean]) (and captured inner))]) captured)))\n"
+              "  (set! captured #f)\n"
+              "  (if saved 1 0))\n"
+              "(provide run)\n") out))
+          #:exists 'truncate)
+        (define text (open-output-string))
+        (parameterize ([current-output-port text])
+          (check-true (system* (find-system-path 'exec-file) path)))
+        (define-values (_wasm out)
+          (assemble-wat-with-wabt (get-output-string text) #:suite-label "installed nested hygiene"))
+        (when out (check-true (output-has-exact-line? out "run() => i32:1"))))
+      (lambda () (delete-file path))))
 
   (test-case "Installed #lang Base accepts ordinary value refinements"
     (define path (make-temporary-file "value-refine-~a.rkt"))
