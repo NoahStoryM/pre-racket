@@ -275,7 +275,11 @@
 (define (check-copy! callee type source)
   (unless (kind-allows? 'Copy type)
     (raise-syntax-error 'pre-racket
-                        (format "~a: type parameter requires a Copy type, got ~s" callee (type-datum type))
+                        (format "~a: type parameter requires a Copy type, got ~s~a"
+                                callee (type-datum type)
+                                (cond [(contains-view? type) "; View cannot instantiate this parameter"]
+                                      [(not (word-type? type)) "; missing Reg qualification"]
+                                      [else "; missing Copy qualification"]))
                         source)))
 
 (define (check-vector-payload! ctx callee payload source)

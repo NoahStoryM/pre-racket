@@ -1209,6 +1209,25 @@
                       name name name))
           binder)]
         [(and binding `(,(? symbol?) : ,(? valid-kind?))) binding]
+        ;; Qualified direct schemes reuse the existing fixed-register
+        ;; protocol. Legacy Copy already combines that protocol with
+        ;; duplicability; this does not introduce layout-polymorphic Copy.
+        [`(,(? symbol? name) : Reg) #:when allow-nat?
+         `(,name : Word)]
+        [`(,(? symbol? name) : (∩ . ,_)) #:when allow-nat?
+         (define qualification (caddr (syntax->list binder)))
+         (define pieces (syntax->list qualification))
+         (unless (and pieces (>= (length pieces) 3))
+           (raise-syntax-error 'pre-racket "qualification intersection requires at least two operands"
+                               binder qualification))
+         (define atoms (cdr pieces))
+         (for ([atom (in-list atoms)])
+           (unless (memq (syntax-e atom) '(Reg Copy))
+             (raise-syntax-error 'pre-racket "expected Reg or Copy qualification in intersection"
+                                 binder atom)))
+         `(,name : ,(if (ormap (lambda (atom) (eq? (syntax-e atom) 'Copy)) atoms)
+                         'Copy
+                         'Word))]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
                                    "expected an explicit kind binding [a : Word], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"

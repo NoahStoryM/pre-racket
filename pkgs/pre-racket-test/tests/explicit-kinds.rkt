@@ -106,6 +106,74 @@
                                    (: main (→ i32))
                                    (define (main) 0)))))))
 
+  (define (qualified-dup quantifier name qualification [call 'dup])
+    `((: dup (,quantifier ([,name : ,qualification]) (→ ,name (Values ,name ,name))))
+      (define (dup x) (values x x))
+      (: main (→ (Values i32 i32)))
+      (define (main) (,call 8))))
+
+  (test-case "Reg and Copy qualifications normalize and erase to the existing register protocol"
+    (define baseline (qualified-dup '∀ 'A 'Copy))
+    (define candidates
+      (list (qualified-dup '∀ 'A '(∩ Reg Copy))
+            (qualified-dup 'All 'Other '(∩ Copy Reg))
+            ;; Copy-only conjunction is idempotent in existing direct schemes.
+            (qualified-dup 'All 'A '(∩ Copy Copy))
+            (qualified-dup '∀ 'Other '(∩ Reg Copy Reg Copy))
+            (qualified-dup '∀ 'A '(∩ Reg Copy) '(inst-at dup 0 i32))))
+    (for ([forms (in-list candidates)])
+      (check-equal? (eval-datums forms 'main) (eval-ok '(8 8))))
+    (for ([opt? (in-list '(#f #t))])
+      (define (compile forms)
+        (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms)
+                            #:tier 'base #:opt? opt?))
+      (define wat (compile baseline))
+      (define-values (baseline-wasm _output)
+        (assemble-wat-with-wabt wat #:suite-label "qualification baseline"))
+      (for ([forms (in-list candidates)])
+        (define actual-wat (compile forms))
+        (check-equal? actual-wat wat)
+        (define-values (wasm output)
+          (assemble-wat-with-wabt actual-wat #:run? #t #:suite-label "qualification"))
+        (when baseline-wasm
+          (check-equal? wasm baseline-wasm)
+          (check-true (output-has-exact-line? output "main() => i32:8, i32:8"))))))
+
+  (test-case "A register qualification alone does not grant duplication"
+    (for ([bound (in-list '(Reg (∩ Reg Reg)))])
+      (check-exn #rx"linear binding already consumed: x"
+                 (λ () (compile-tier 'base (qualified-dup '∀ 'A bound))))))
+
+  (test-case "Static qualification rejects values and other sorts at the operand"
+    (for ([invalid (in-list '(i32 Nat Prov Type Word (∩ Reg Copy)))])
+      (check-exn #rx"expected Reg or Copy qualification in intersection"
+                 (λ ()
+                   (compile-tier 'base (qualified-dup '∀ 'A `(∩ Reg ,invalid))))))
+    (check-exn #rx"qualification intersection requires at least two operands"
+               (λ () (compile-tier 'base (qualified-dup '∀ 'A '(∩ Reg))))))
+
+  (test-case "The same qualified helper distinguishes missing Copy and missing Reg"
+    (define dup (let ([forms (qualified-dup '∀ 'A '(∩ Reg Copy))])
+                  (list (car forms) (cadr forms))))
+    (for ([operator (in-list '(dup (inst-at dup 0 (Box i32))))])
+      (check-exn #rx"missing Copy qualification"
+                 (λ ()
+                   (compile-tier 'base
+                    (append dup `((: example (→ (Values (Box i32) (Box i32))))
+                                  (define (example) (,operator (put (ebox) 8)))))))))
+    (for ([operator (in-list '(dup (inst-at dup 0 TwoWords)))])
+      (check-exn #rx"missing Reg qualification"
+                 (λ ()
+                   (compile-tier 'base
+                    (append dup `((struct TwoWords ([lo : i32] [hi : i32]))
+                                  (: example (→ (Values TwoWords TwoWords)))
+                                  (define (example) (,operator (TwoWords 8 9)))))))))
+    (check-exn #rx"View"
+               (λ ()
+                 (compile-tier 'base
+                  (append dup '((: example (→ (View (Box i32)) i32))
+                                (define (example) ((inst-at dup 0 (View (Box i32))) 8) 0)))))))
+
   ;; ------------------------------------------------------------------
   ;; Positive tests: explicit Word, Type (compat alias), Copy, Nat, Prov
   ;; ------------------------------------------------------------------

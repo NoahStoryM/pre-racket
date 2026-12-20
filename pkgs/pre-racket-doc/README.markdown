@@ -21,6 +21,17 @@ Use sources from the same checkout or package revision when reviewing behavior.
    pre-split Phase 1a baseline for browsing. The Phase 1a regression file covers `advance`, `cancel-pair`,
    and rejection at the offending caller, including the emitted behavior.
 
+## Reading a direct polymorphic signature
+
+For the current fixed-register function scheme, `Reg` selects the same
+register protocol as legacy `Word`. `(∩ Reg Copy)` also requires the value
+to be duplicable and droppable. These bounds are static: they add no Wasm
+parameters or conversions. `∀` and `All` normalize identically. For example,
+`(: dup (∀ ([A : (∩ Reg Copy)]) (→ A (Values A A))))` permits the function
+body `(values x x)`, but excludes an owning box and a two-word by-value
+product for different reasons. The legacy `Copy` binder keeps its register
+restriction; this slice does not support generic layouts or widen exports.
+
 ## Find the installed files
 
 With `pre-racket-doc` or the `pre-racket` umbrella installed:
