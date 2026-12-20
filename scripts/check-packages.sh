@@ -66,7 +66,10 @@ fi
 cp -R "$fixture" scratch-examples
 raco pre-racket-examples --examples-dir scratch-examples
 diff -r "$fixture/wat" scratch-examples/wat
-PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 -p pre-racket-test
+PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 -p pre-racket-test | tee "$scratch/strict.log"
+# The split must not silently omit test modules from the installed package.
+test "$(grep -Ec '^raco test: .*[/]tests[/]' "$scratch/strict.log")" -ge 37
+grep -Eq '^[1-9][0-9]* tests passed$' "$scratch/strict.log"
 mv "$scratch/hidden-sources" "$scratch/sources"
 
 # Umbrella, library, and manual: test the dependency contract from a package
