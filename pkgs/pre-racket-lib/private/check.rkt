@@ -103,10 +103,24 @@
     (define dead (make-hasheq))
     (define resolved-matches (make-hasheq))
     (define vector-sizes (make-hasheq))
-    (define phase1?
+    (define (mentions-Boolean-value-refine? node)
+      (match node
+        [`(Refine Boolean ,_ ,_) #t]
+        [(expression form _) (mentions-Boolean-value-refine? form)]
+        [(variant-arm _ _ body _) (mentions-Boolean-value-refine? body)]
+        [(? call-contract? c) (mentions-Boolean-value-refine? (call-contract-arrow c))]
+        [(cons a d) (or (mentions-Boolean-value-refine? a)
+                        (mentions-Boolean-value-refine? d))]
+        [_ #f]))
+    (define Boolean-values?
       (for/or ([def (in-list definitions)])
-        (define-values (_ arrow) (scheme-parts (definition-scheme def)))
-        (call-contract? arrow)))
+        (or (mentions-Boolean-value-refine? (definition-scheme def))
+            (mentions-Boolean-value-refine? (definition-body def)))))
+    (define phase1?
+      (or Boolean-values?
+          (for/or ([def (in-list definitions)])
+            (define-values (_ arrow) (scheme-parts (definition-scheme def)))
+            (call-contract? arrow))))
     (define (uses-word-contract? node)
       (match node
         [(expression (and form (list (or 'call 'inst-call) name _ ...)) _)
@@ -127,7 +141,8 @@
           (check-types def schemes operations results dead resolved-matches vector-sizes
                        (and phase1?
                             (let-values ([(_ arrow) (scheme-parts (definition-scheme def))])
-                              (or (call-contract? arrow)
+                              (or Boolean-values?
+                                  (call-contract? arrow)
                                   (uses-word-contract? (definition-body def)))))))
         (check-linearity def* param-types results resolved-matches loop-param-types version-owners)
         def*))
@@ -193,7 +208,7 @@
       [(Boolean) (fresh-boolean-observation)]
       [else #f]))
   (define (opaque-Boolean-fact)
-    (boolean-observation-proposition (fresh-boolean-observation)))
+    (fresh-Boolean-proposition))
   (define (observe-Boolean expr)
     (boolean-observation (hash-ref! bool-facts expr opaque-Boolean-fact)))
   (define (observe-scalar expr t)
@@ -304,7 +319,7 @@
          (when (i32-observation-type? rbt)
            (hash-set! expr-vals expr (lin-var ver)))
          (define bf
-           (if (and phase1? (eq? rbt 'Boolean))
+           (if (and phase1? (eq? (refine-mother rbt) 'Boolean))
                (hash-ref! binder-bool-facts ver opaque-Boolean-fact)
                (hash-ref binder-bool-facts ver 'none)))
          (unless (eq? bf 'none)
@@ -622,16 +637,26 @@
                  (define available (current-gamma ctx gamma))
                  (for ([p (in-list (call-contract-inputs signature))])
                    (prove-observation-clause p actuals '() available
-                                      (contract-label (format "~a input" name)
-                                                      (call-contract-labels signature) actuals args)
-                                      #:site source
-                                      #:input-labels (call-contract-labels signature)))
+                                             (contract-label (format "~a input" name)
+                                                             (call-contract-labels signature) actuals args)
+                                             #:site source
+                                             #:input-labels (call-contract-labels signature))))
+               (when (and reachable? tuple-vals
+                          (or (call-contract? signature)
+                              (ormap (λ (t) (refine-type? (walk-norm ctx t))) outputs)))
                  (define returned (map fresh-observation outputs))
                  (remember-results! expr returned)
-                 (for ([q (in-list (call-contract-outputs signature))])
-                   (define fact (observation-clause-fact (clause-term q) actuals returned available))
-                   (when fact
-                     (set-box! extra-gamma-cell (cons (car fact) (unbox extra-gamma-cell))))))
+                 (for ([t (in-list outputs)] [v (in-list returned)]
+                       #:when (refine-type? (walk-norm ctx t)))
+                   (define self (if (boolean-observation? v) (boolean-observation-proposition v) v))
+                   (set-box! extra-gamma-cell
+                             (cons (value-refinement-fact ctx t self) (unbox extra-gamma-cell))))
+                 (when (call-contract? signature)
+                   (define available (current-gamma ctx gamma))
+                   (for ([q (in-list (call-contract-outputs signature))])
+                     (define fact (observation-clause-fact (clause-term q) (reverse snapshots) returned available))
+                     (when fact
+                       (set-box! extra-gamma-cell (cons (car fact) (unbox extra-gamma-cell)))))))
                ;; Record overflow-guarded arithmetic values and signed comparison facts.
                (when reachable?
                  (case name
@@ -689,7 +714,8 @@
                   (define got (car (check-result-types arg-res)))
                   (if (and want
                            (refine-type? (walk-norm ctx want))
-                           (or (refine-type? (walk-norm ctx got)) (eq? (walk-norm ctx got) 'i32)))
+                           (eq? (refine-mother (walk-norm ctx want))
+                                (refine-mother (walk-norm ctx got))))
                       (begin
                         (check-subtype! ctx want got arg gamma comp-live? (expression-source arg) "values component")
                         want)
@@ -719,7 +745,8 @@
                   (define got (car (check-result-types arg-res)))
                   (if (and want
                            (refine-type? (walk-norm ctx want))
-                           (or (refine-type? (walk-norm ctx got)) (eq? (walk-norm ctx got) 'i32)))
+                           (eq? (refine-mother (walk-norm ctx want))
+                                (refine-mother (walk-norm ctx got))))
                       (begin
                         (check-subtype! ctx want got arg gamma comp-live? (expression-source arg) "list element")
                         want)
@@ -877,10 +904,10 @@
          (define bf (hash-ref bool-facts body 'none))
          (unless (eq? bf 'none) (hash-set! bool-facts expr bf))
          (match (check-result-types got)
-           [(list (app (λ (t) (walk-norm ctx t)) `(Refine ,_ ,pred)))
+           [(list (app (λ (t) (walk-norm ctx t)) `(Refine ,base ,_ ,pred)))
             #:when (ormap (λ (b) (not (set-member? allowed b)))
                           (refine-pred-bindings pred))
-            (check-result (result-dead? got) '(i32))]
+            (check-result (result-dead? got) (list base))]
            [_ got])]
         [`(named-let ,lb ,nat-names ,param-binders ,raw-param-types ,inits ,raw-ret-type ,body)
          (define outer-rigid (current-rigid-types))
@@ -1105,7 +1132,8 @@
         [`(if ,test ,yes ,no)
          (define cond-res (infer-single-result test "if condition" 'Boolean reachable? gamma))
          (when (result-has-shape? cond-res)
-           (unify! ctx 'Boolean (car (check-result-types cond-res)) (expression-source test) "if condition"))
+           (check-subtype! ctx 'Boolean (car (check-result-types cond-res)) test gamma reachable?
+                           (expression-source test) "if condition"))
          (define branch-reachable? (and reachable? (result-live? cond-res)))
          (define test-observation
            (and phase1? branch-reachable? (observe-Boolean test)))
@@ -1312,27 +1340,27 @@
             (set-box! state-cell
                       (for/fold ([st (unbox state-cell)]) ([binder (in-list all-binders)] [type (in-list all-types)])
                         (hash-set st binder (bstate-live binder type))))
-             (define body-gamma0 (gamma-add-binders ctx (current-gamma ctx gamma) all-binders all-types))
              (define observations (and tuple-vals (hash-ref tuple-vals rhs #f)))
+             ;; Choose the initialized Boolean snapshot before reading the
+             ;; binder type into gamma, so its type predicate refers to
+             ;; this same value (even when that value is false).
+             (cond
+               [observations
+                (for ([b (in-list bindings)] [value (in-list observations)]
+                      #:when (boolean-observation? value))
+                  (hash-set! binder-bool-facts b (boolean-observation-proposition value)))]
+               [(and (not rest-binder) (= k 1))
+                (define bf (hash-ref bool-facts rhs 'none))
+                (unless (eq? bf 'none) (hash-set! binder-bool-facts (car bindings) bf))])
+             (define body-gamma0 (gamma-add-binders ctx (current-gamma ctx gamma) all-binders all-types))
              (define body-gamma
                (cond
                  [observations
                   (for/fold ([facts body-gamma0]) ([b (in-list bindings)] [value (in-list observations)])
-                    (cond [(lin-expr? value) (cons (pred-eq (lin-var b) value) facts)]
-                          [(boolean-observation? value)
-                           (hash-set! binder-bool-facts b (boolean-observation-proposition value))
-                           facts]
-                          [else facts]))]
+                    (if (lin-expr? value) (cons (pred-eq (lin-var b) value) facts) facts))]
                  [else
-                  (if (and (not rest-binder) (= k 1))
-                  (let ([b (car bindings)]
-                        [rv (hash-ref expr-vals rhs #f)]
-                        [bf (hash-ref bool-facts rhs 'none)])
-                    (unless (eq? bf 'none) (hash-set! binder-bool-facts b bf))
-                    (if rv
-                        (cons (pred-eq (lin-var b) rv) body-gamma0)
-                        body-gamma0))
-                  body-gamma0)]))
+                  (define rv (and (not rest-binder) (= k 1) (hash-ref expr-vals rhs #f)))
+                  (if rv (cons (pred-eq (lin-var (car bindings)) rv) body-gamma0) body-gamma0)]))
              (define body-res (infer body body-env expected reachable? body-gamma))
             (define post-let-gamma (current-gamma ctx body-gamma))
             (set-box! state-cell
@@ -1419,15 +1447,15 @@
     ;; A direct call establishes its postconditions before handing off its
     ;; whole channel. Check each legacy word refinement against that call's
     ;; own logical result position, never against a scalar/last result alias.
-    (define direct-word-results
+    (define direct-scalar-results
       (and proof-contexts (direct-result-call? body)
            (ormap (λ (t) (refine-type? (walk-norm ctx t))) outputs)
            (observe-results body body-types)))
     (define return-gamma
-      (if direct-word-results (hash-ref proof-contexts body) init-gamma))
+      (if direct-scalar-results (hash-ref proof-contexts body) init-gamma))
     (check-subtype-results! ctx outputs body-types body return-gamma #t
                             (expression-source body) (format "~a return" name)
-                            #:word-snapshots direct-word-results)
+                            #:scalar-snapshots direct-scalar-results)
     (when (and (call-contract? arrow) (pair? (call-contract-outputs arrow)))
       ;; Verify normal result leaves in their local proof context. Crossing a
       ;; let-values boundary never exports its local names to a caller.
@@ -1449,10 +1477,12 @@
              (define return-facts
                (if (direct-result-call? expr)
                    (for/fold ([facts local]) ([t (in-list actual)] [v (in-list returned)])
-                     (match (walk-norm ctx t)
-                       [`(Refine ,_ ,pred) #:when (lin-expr? v)
-                        (cons (ast-pred->solver-pred pred #f v (λ (e) (resolve-nat ctx e))) facts)]
-                       [_ facts]))
+                     (if (and v (refine-type? (walk-norm ctx t)))
+                         (cons (value-refinement-fact ctx t
+                                                     (if (boolean-observation? v)
+                                                         (boolean-observation-proposition v) v))
+                               facts)
+                         facts))
                    local))
              (for ([q (in-list (call-contract-outputs arrow))])
                (prove-observation-clause q entry-values returned return-facts (format "~a return" name)))])))))

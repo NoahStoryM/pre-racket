@@ -71,43 +71,46 @@ stays one logical result even if it uses several physical slots. A single
 non-scalar result is not a multi-result refinement. This slice does not
 change the ABI or add runtime validation.
 
-## Bounded Boolean observations in direct signatures
+## Value refinements and scoped result clauses
 
-Boolean and machine-word operands are different sorts. A stable named
-Boolean can appear in a direct contract predicate, including under
-`not`, `and`, and `or`. It is not a valid operand of `i32=` or word
-arithmetic. The predicate describes an already evaluated value; it cannot
-call arbitrary code or read or consume a resource.
+`(Refine ([x : A]) P)` describes the values of scalar mother `A` that
+satisfy `P`. A local refinement in a direct signature, a type alias of
+that refinement, and a value annotation use the same subtype rule. The
+mother is either `i32` or `Boolean` in this slice (plain aliases of those
+mothers are allowed).
 
 ```racket
-(: keep-true
-   (→ (Refine ([p : Boolean]) p)
-      (Refine ([out : Boolean]) out)))
-(define (keep-true p) p)
+(define-type Nonnegative (Refine ([x : i32]) (s32>= x 0)))
+(define-type True (Refine ([x : Boolean]) x))
+(define-type False (Refine ([x : Boolean]) (not x)))
 
-(: flag-and-code
-   (Π ([flag : Boolean])
-      (Refine ([out : Boolean] [code : i32])
-        (and (or (not flag) (and out (i32= code 1)))
-             (or flag (and (not out) (i32= code 9)))))))
-(define (flag-and-code flag)
-  (if flag (values (keep-true flag) 1) (values flag 9)))
+(: keep-true (→ True True))
+(define (keep-true b) b)
+
+(: flip (Π ([flag : True]) False))
+(define (flip flag) (not flag))
 ```
 
-Calling `flag-and-code` with false returns `#f` and 9; it does not return
-an unobservable result or make the proof unknown. A missing proof is
-rejected. An incoming Boolean snapshot is stable even if a later actual
-argument or the body mutates the original binding. Conditional returns
-account for every normal predecessor, and an owner still has to be
-transferred along all paths the existing linear checker considers live.
+`(ann #t True)` is valid; `(ann #f True)` does not prove the predicate, and
+`(ann 0 False)` is a mother-type mismatch, not a conversion. Forgetting a
+predicate preserves the mother exactly. Proof information is erased; it
+does not add runtime checks, storage, arguments, or an export convention.
 
-Plain aliases of `Boolean` can name a mother type in these direct
-signatures. An alias **of** a Boolean refinement, such as
-`(define-type Yes (Refine ([b : Boolean]) b))`, and the analogous value
-`ann` are not implemented by this slice. Until a typed value-refinement
-representation is designed, use an inline direct clause where applicable.
-Direct tail calls can forward same-position result facts; neither this
-nor the Boolean proof machinery adds a runtime check or changes the ABI.
+An ordinary value refinement cannot use a refined mother, even through an
+alias. For example, `(define-type Impossible (Refine ([x : True]) (not x)))`
+is rejected rather than treated as `False`. A **scoped result clause** in a
+direct signature can constrain an already declared result type; that keeps
+both its ordinary requirement and the separate clause. Multi-result clauses
+retain the declared order and ownership of every channel. The binder of an
+ordinary value refinement does not leak to a neighboring type or an output;
+use a `Π` parameter to name an entry observation.
+
+Word and Boolean observations remain separate. The bounded Boolean logic in
+scoped clauses is still pure and only describes already evaluated values:
+it cannot invoke user functions or read or consume resources. The existing
+legacy word spellings remain valid pending the dedicated migration. This
+does not add a Nat bridge, general dependent value types, or a new word
+arithmetic fragment.
 
 ## Find the installed files
 

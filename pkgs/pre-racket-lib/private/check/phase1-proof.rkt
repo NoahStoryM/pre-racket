@@ -19,7 +19,7 @@
 ;; Its integer embedding is never returned as a runtime word observation.
 (struct boolean-observation (proposition) #:transparent)
 (define (fresh-boolean-observation)
-  (boolean-observation (pred-cmp '> (lin-var (gensym 'truth)) (lin-const 0))))
+  (boolean-observation (fresh-Boolean-proposition)))
 
 (define (observation-clause-fact term inputs outputs gamma)
   (define (lookup ref)

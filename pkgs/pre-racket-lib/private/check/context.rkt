@@ -60,6 +60,7 @@
          gamma-add-slice-bounds
          gamma-add-binder
          gamma-add-binders
+         value-refinement-fact
          subst-refine-pred-bindings
          walk
          resolve
@@ -281,7 +282,7 @@
   (match (walk-norm ctx type)
     [(or `(Box ,_) `(EBox ,_) `(Slice ,_ ,_ ,_ ,_) (rigid _ 'Type) (rigid _ 'Word)) #t]
     [`(View ,_) #f]
-    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy) (? unknown?)) #f]
+    [(or 'i32 'Boolean (? refine-type?) (? exact-nonnegative-integer?) (rigid _ 'Copy) (? unknown?)) #f]
     [`(List ,parts ...) (ormap (λ (p) (definitely-linear-type? ctx p seen)) parts)]
     [`(⊕ ,arms ...) (ormap (λ (a) (definitely-linear-type? ctx a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -356,7 +357,7 @@
     [(? prov-expr?) (prov-contains-split-id? type kappa)]
     [`(Slice ,p ,a ,_ ,_)
      (or (prov-contains-split-id? p kappa) (type-contains-split-id? a kappa))]
-    [`(Refine ,_ ,_) #f]
+    [(? refine-type?) #f]
     [`(,_ ,elems ...) (ormap (λ (e) (type-contains-split-id? e kappa)) elems)]
     [_ #f]))
 
@@ -382,11 +383,24 @@
          (loop ft acc))]
       [_ g])))
 
+(define (value-refinement-fact ctx type self)
+  (match (walk-norm ctx type)
+    [`(Refine i32 ,_ ,pred)
+     (ast-pred->solver-pred pred #f self (λ (e) (resolve-nat ctx e)))]
+    [`(Refine Boolean ,_ ,pred)
+     (ast-pred->solver-pred pred #f #f #:truth self
+                           #:truth-var
+                           (λ (id) (hash-ref! (check-ctx-binder-bool-facts ctx)
+                                              id fresh-Boolean-proposition)))]))
+
 (define (gamma-add-binder ctx gamma binder type)
   (define g1 (gamma-add-slice-bounds ctx gamma type))
-  (match (walk-norm ctx type)
-    [`(Refine ,_ ,pred)
-     (cons (ast-pred->solver-pred pred #f (lin-var binder) (λ (e) (resolve-nat ctx e))) g1)]
+  (define normal (walk-norm ctx type))
+  (match normal
+    [`(Refine i32 ,_ ,_) (cons (value-refinement-fact ctx normal (lin-var binder)) g1)]
+    [`(Refine Boolean ,_ ,_)
+     (define truth (hash-ref! (check-ctx-binder-bool-facts ctx) binder fresh-Boolean-proposition))
+     (cons (value-refinement-fact ctx normal truth) g1)]
     [_ g1]))
 
 (define (gamma-add-binders ctx gamma binders types)
@@ -406,7 +420,7 @@
 
 (define (resolve ctx type)
   (match (walk ctx type)
-    [`(Refine ,x ,pred) `(Refine ,x ,(resolve-refine-pred ctx pred))]
+    [`(Refine ,base ,x ,pred) `(Refine ,base ,x ,(resolve-refine-pred ctx pred))]
     [`(Slice ,p ,a ,f ,e) `(Slice ,(resolve-prov ctx p) ,(resolve ctx a) ,(resolve-nat ctx f) ,(resolve-nat ctx e))]
     [`(View ,inner) (view-project (resolve ctx inner))]
     [`(,constructor ,elements ...) `(,constructor ,@(map (λ (el) (resolve ctx el)) elements))]
@@ -415,14 +429,14 @@
 ;; Chase unification links and normalize a leading View once its operand resolves.
 (define (walk-norm ctx type)
   (match (walk ctx type)
-    [`(Refine ,x ,pred) `(Refine ,x ,(resolve-refine-pred ctx pred))]
+    [`(Refine ,base ,x ,pred) `(Refine ,base ,x ,(resolve-refine-pred ctx pred))]
     [`(Slice ,p ,a ,f ,e) `(Slice ,(resolve-prov ctx p) ,a ,(resolve-nat ctx f) ,(resolve-nat ctx e))]
     [`(View ,inner) (view-project (resolve ctx inner))]
     [resolved resolved]))
 
 (define (unresolved? ctx type)
   (match type
-    [`(Refine ,_ ,pred) (refine-pred-unresolved? ctx pred)]
+    [`(Refine ,_ ,_ ,pred) (refine-pred-unresolved? ctx pred)]
     [`(Slice ,p ,a ,f ,e) (or (prov-unresolved? ctx p) (unresolved? ctx a) (nat-unresolved? ctx f) (nat-unresolved? ctx e))]
     [(? unknown?) #t]
     [(? nat-unknown?) #t]
@@ -434,7 +448,7 @@
 
 (define (occurs? ctx variable type)
   (match (walk ctx type)
-    [`(Refine ,_ ,_) #f]
+    [(? refine-type?) #f]
     [`(Slice ,_ ,a ,_ ,_) (occurs? ctx variable a)]
     [`(,_ ,elements ...) (ormap (λ (element) (occurs? ctx variable element)) elements)]
     [resolved (eq? variable resolved)]))

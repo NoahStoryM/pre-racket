@@ -78,11 +78,9 @@
     (reject #rx"unsupported Phase 1 machine predicate"
             '((: helper (→ Boolean Boolean)) (define (helper p) p)
               (: f (→ (Refine ([b : Boolean]) (or #t (helper b))))) (define (f) #t)))
-    (reject #rx"Boolean Refine is currently limited to direct signatures"
-            '((define-type Yes (Refine ([flag : Boolean]) flag))))
-    (reject #rx"Boolean Refine is currently limited to direct signatures"
-            '((: f (→ Boolean))
-              (define (f) (ann #t (Refine ([flag : Boolean]) flag))))))
+    ;; A standalone refinement now shares the same base-tagged rule.
+    (reject #rx"unbound Boolean variable other"
+            '((define-type Invalid (Refine ([flag : Boolean]) other)))))
 
   (test-case "Boolean argument and variable snapshots obey left-to-right SSA versions"
     (define (probe initial updated)
@@ -99,7 +97,7 @@
     (check-equal? (eval-pre-racket-export (checked good) 'run) (eval-ok '(1 0)))
     (define out (run-wat-with-wabt (wat good #t) #:suite-label "Boolean snapshots"))
     (when out (check-true (output-has-exact-line? out "run() => i32:1, i32:0")))
-    (reject #rx"first input.*#f.*refinement failed" (probe #f #t))
+    (reject #rx"first argument 1.*refinement failed" (probe #f #t))
     (reject #rx"bad return.*refinement failed"
             `((: bad (Π ([input : Boolean]) (Refine ([out : Boolean]) ,equivalent)))
               (define (bad x) (begin (set! x #f) x))))

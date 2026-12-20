@@ -14,7 +14,7 @@
          lin-expr lin-expr? lin-expr-const lin-expr-terms
          lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant?
          pred-true pred-false pred-le pred-and pred-or pred-not pred-cmp pred-eq
-         ast-pred->solver-pred
+         ast-pred->solver-pred fresh-Boolean-proposition
          refine-prove)
 
 (define S32-MIN (- (expt 2 31)))
@@ -105,9 +105,16 @@
     [(>=) (pred-le (lin-neg d))]
     [else (error 'pred-cmp "unknown comparison operator: ~a" op)]))
 
+;; A fresh ghost atom covers both Boolean truth values but is never a
+;; source-visible word. Its encoding is private to this prover.
+(define (fresh-Boolean-proposition)
+  (pred-cmp '> (lin-var (gensym 'truth)) (lin-const 0)))
+
 ;; Convert a normalized Refine predicate AST into a solver predicate,
 ;; substituting self-binder with self-lin (a lin-expr).
-(define (ast-pred->solver-pred ast self-binder self-lin [resolve-idx values])
+(define (ast-pred->solver-pred ast self-binder self-lin [resolve-idx values]
+                              #:truth [truth 'not-a-Boolean]
+                              #:truth-var [truth-var (λ (_) (error 'refine "unbound Boolean observation"))])
   (define (conv-term t)
     (match t
       [(? exact-integer? n) (lin-const n)]
@@ -133,6 +140,8 @@
     (match p
       [#t #t]
       [#f #f]
+      [`(truth ,(? refine-self?)) truth]
+      [`(truth ,(? refine-var? ref)) (truth-var (refine-var-key ref))]
       [`(not ,sub) (pred-not (conv-p sub))]
       [`(and ,subs ...) (apply pred-and (map conv-p subs))]
       [`(or ,subs ...) (apply pred-or (map conv-p subs))]

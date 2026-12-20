@@ -1,0 +1,151 @@
+#lang racket/base
+
+(require rackunit racket/file racket/port racket/system
+         pre-racket pre-racket/eval
+         (only-in pre-racket/private/types normalize-type refine-alpha-equal? refine-mother)
+         "support.rkt")
+
+(define (forms datums)
+  (map (lambda (d) (datum->syntax #f d)) datums))
+(define (checked datums)
+  (compile-pre-racket-checked (forms datums) #:tier 'base))
+(define (wat datums opt?)
+  (compile-pre-racket (forms datums) #:tier 'base #:opt? opt?))
+(define (reject rx datums)
+  (check-exn (lambda (e) (and (exn:fail:syntax? e) (regexp-match? rx (exn-message e))))
+             (lambda () (checked datums))))
+
+(define aliases
+  '((define-type Nonnegative (Refine ([x : i32]) (s32>= x 0)))
+    (define-type True (Refine ([x : Boolean]) x))
+    (define-type False (Refine ([x : Boolean]) (not x)))))
+
+(define (program [plain? #f])
+  (append aliases
+          `((: keep ,(if plain? '(→ Boolean Boolean) '(→ True True)))
+            (define (keep b) b)
+            (: flip ,(if plain? '(→ Boolean Boolean)
+                         '(Π ([b : (Refine ([arg : Boolean]) arg)]) False)))
+            (define (flip b) (not b))
+            (: plus ,(if plain? '(→ i32 i32) '(→ Nonnegative Nonnegative)))
+            (define (plus n) n)
+            (: inline ,(if plain? '(→ Boolean Boolean)
+                           '(→ (Refine ([x : Boolean]) x)
+                               (Refine ([y : Boolean]) y))))
+            (define (inline b) (keep b))
+            (: run (→ (Values i32 i32 i32)))
+            (define (run)
+              (values (if (inline ,(if plain? #t '(ann #t True))) 1 0)
+                      (if (flip #t) 1 0)
+                      (plus ,(if plain? 8 '(ann 8 Nonnegative)))))
+            (provide run))))
+
+(module+ test
+  (test-case "One base-tagged representation for alpha-equivalent Boolean and i32 types"
+    (define yes (normalize-type #'(Refine ([x : Boolean]) x)))
+    (define yes/alpha (normalize-type #'(Refine ([y : Boolean]) y)))
+    (define no (normalize-type #'(Refine ([x : Boolean]) (not x))))
+    (define word (normalize-type #'(Refine ([x : i32]) (s32>= x 0))))
+    (check-eq? (refine-mother yes) 'Boolean)
+    (check-eq? (refine-mother word) 'i32)
+    (check-true (refine-alpha-equal? yes yes/alpha))
+    (check-false (refine-alpha-equal? yes no))
+    (check-false (refine-alpha-equal? (normalize-type #'(Refine ([x : Boolean]) #t))
+                                     (normalize-type #'(Refine ([x : i32]) #t))))
+    (check-true (refine-alpha-equal? word (normalize-type #'(Refine [v : i32] (>= v 0))))))
+
+  (test-case "Standalone aliases, annotation and inline ordinary/Π signatures erase"
+    (define example (program))
+    (check-equal? (eval-pre-racket-export (checked example) 'run)
+                  (eval-ok '(1 0 8)))
+    (for ([opt? (in-list '(#f #t))])
+      (define actual (wat example opt?))
+      (define bare (wat (program #t) opt?))
+      (check-equal? actual bare)
+      (define-values (a out) (assemble-wat-with-wabt actual #:suite-label "base-tagged refinement"))
+      (define-values (b _out) (assemble-wat-with-wabt bare #:run? #f #:suite-label "bare scalar"))
+      (when a
+        (check-equal? a b)
+        (check-true (output-has-exact-line? out "run() => i32:1, i32:0, i32:8")))))
+
+  (test-case "Subtyping keeps the mother and proves the predicate; no runtime coercion"
+    (define (as expr)
+      (append aliases `((: f (→ Boolean)) (define (f) ,expr))))
+    (reject #rx"expected .*Boolean.*got i32" (as '(ann 0 False)))
+    (reject #rx"refinement failed" (as '(ann #f True)))
+    (reject #rx"refinement failed" (as '(ann #t False)))
+    (reject #rx"expected .*i32.*got Boolean"
+            (append aliases '((: bad (→ Nonnegative)) (define (bad) #t))))
+    (reject #rx"monomorphic i32 signature"
+            (append aliases '((: f (→ True True)) (define (f b) b) (provide f))))
+    (define implied
+      (append aliases
+              '((define-type Either (Refine ([p : Boolean]) (or p (not p))))
+                (: from-true (→ True Either))
+                (define (from-true p) p)
+                (: run (→ i32))
+                (define (run) (if (from-true (ann #t True)) 1 0)))))
+    (check-equal? (eval-pre-racket-export (checked implied) 'run) (eval-ok '(1))))
+
+  (test-case "A value annotation captures an earlier Boolean SSA version, not its name"
+    (define example
+      (append aliases
+              '((: run (→ (Values i32 i32)))
+                (define (run)
+                  (: earlier Boolean)
+                  (define earlier #t)
+                  (define saved (ann #t (Refine ([v : Boolean]) (and earlier v))))
+                  (set! earlier #f)
+                  (values (if (ann saved True) 1 0) (if earlier 1 0))))))
+    (check-equal? (eval-pre-racket-export (checked example) 'run) (eval-ok '(1 0)))
+    (reject #rx"must have type Boolean"
+            '((: f (→ Boolean))
+              (define (f)
+                (let ([n 0]) (ann #t (Refine ([b : Boolean]) (and n b)))))))
+    (reject #rx"must have type i32"
+            '((: f (→ i32))
+              (define (f)
+                (let ([b #t]) (ann 0 (Refine ([x : i32]) (i32= x b))))))))
+
+  (test-case "Reject nested value mothers; preserve both obligations in direct scoped results"
+    (reject #rx"nested refinement mothers"
+            (append aliases '((define-type Impossible (Refine ([b : True]) (not b))))))
+    (reject #rx"nested refinement mothers"
+            (append aliases '((define-type Twice (Refine ([x : Nonnegative]) (i32= x 0))))))
+    (reject #rx"i32 or Boolean mother"
+            '((define-type Bad (Refine ([x : (Box i32)]) #t))))
+    (define guarded
+      (append aliases
+              '((: validate (Π ([input : Boolean])
+                               (Refine ([result : True]) (and result (not input)))))
+                (define (validate input) (if input (validate #f) #t)))))
+    (reject #rx"validate return.*refinement failed" guarded)
+    (for ([r (in-list '(#t #f))])
+      (reject #rx"refinement failed"
+              (append aliases `((: too-strong (→ (Refine ([b : True]) (not b))))
+                                 (define (too-strong) ,r)))))
+    (define representable
+      (append aliases
+              '((: word (→ (Refine ([n : Nonnegative]) (i32= n 8))))
+                (define (word) 8)
+                (: yes (→ (Refine ([b : True]) b)))
+                (define (yes) #t)
+                (: run (→ i32))
+                (define (run) (if (yes) (word) 0)))))
+    (check-equal? (eval-pre-racket-export (checked representable) 'run) (eval-ok '(8))))
+
+  (test-case "Installed #lang Base accepts ordinary value refinements"
+    (define path (make-temporary-file "value-refine-~a.rkt"))
+    (dynamic-wind
+      void
+      (lambda ()
+        (call-with-output-file path
+          (lambda (out)
+            (displayln "#lang pre-racket/base" out)
+            (for ([d (in-list (program))]) (write d out) (newline out)))
+          #:exists 'truncate)
+        (define text (open-output-string))
+        (parameterize ([current-output-port text])
+          (check-true (system* (find-system-path 'exec-file) path)))
+        (check-equal? (get-output-string text) (wat (program) #t)))
+      (lambda () (delete-file path)))))

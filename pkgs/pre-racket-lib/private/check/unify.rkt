@@ -6,6 +6,7 @@
          racket/string
          "../ast.rkt"
          "../refine.rkt"
+         "phase1-proof.rkt"
          "../types.rkt"
          "context.rkt")
 
@@ -118,7 +119,7 @@
   (define version-owners (check-ctx-version-owners ctx))
   (let loop ([t type])
     (match t
-      [`(Refine ,v ,pred)
+      [`(Refine ,base ,v ,pred)
        (define subs
          (for/hasheq ([b (in-list (refine-pred-bindings pred))])
            (when (set-member? frozen b)
@@ -146,16 +147,16 @@
                                               (format "cannot access frozen binding inside view: ~a"
                                                       (binding-name owner))
                                               source))
-                        (values b 'i32))]
+                        (values b base))]
                   [else (values b (hash-ref env b))])]))
            (define bt (resolve ctx raw-bt))
-           (unless (or (eq? bt 'i32) (refine-type? bt))
+           (unless (eq? (refine-mother bt) base)
              (raise-syntax-error 'pre-racket
-                                 (format "Refine predicate variable ~a must have type i32 or Refine, got ~s"
-                                         (binding-name b) (type-datum bt))
+                                 (format "Refine predicate variable ~a must have type ~a or Refine, got ~s"
+                                         (binding-name b) base (type-datum bt))
                                  source))
            (values b ver)))
-       `(Refine ,v ,(subst-refine-pred-bindings pred subs))]
+       `(Refine ,base ,v ,(subst-refine-pred-bindings pred subs))]
       [`(,ctor ,elems ...) `(,ctor ,@(map loop elems))]
       [_ t])))
 
@@ -244,7 +245,7 @@
   (let unify ([left (walk-norm ctx expected)] [right (walk-norm ctx actual)])
     (match* (left right)
       [(_ _) #:when (or (eq? left right) (and (exact-integer? left) (equal? left right))) (void)]
-      [(`(Refine ,_ ,_) `(Refine ,_ ,_)) #:when (refine-alpha-equal? left right) (void)]
+      [((? refine-type?) (? refine-type?)) #:when (refine-alpha-equal? left right) (void)]
       [(`(Slice ,p1 ,a1 ,f1 ,e1) `(Slice ,p2 ,a2 ,f2 ,e2))
        (unify-prov! ctx p1 p2 source context reachable?)
        (unify (walk-norm ctx a1) (walk-norm ctx a2))
@@ -275,7 +276,7 @@
 
 (define (refine-has-unresolved-nat? ctx type [target-nats #f])
   (match (walk-norm ctx type)
-    [`(Refine ,_ ,pred)
+    [`(Refine i32 ,_ ,pred)
      (let loop ([p pred])
        (match p
          [(refine-idx idx-expr)
@@ -289,16 +290,26 @@
     [_ #f]))
 
 (define (prove-refine-subtype! ctx want g val gamma source context)
-  (match-define `(Refine ,_ ,pred) (walk-norm ctx want))
-  (define self-lin (or val (lin-var (gensym 'val))))
-  (define resolve-nat-fn (λ (e) (resolve-nat ctx e)))
+  (define base (refine-mother (walk-norm ctx want)))
+  (define self
+    (case base
+      [(i32) (or val (lin-var (gensym 'word)))]
+      [(Boolean) (if (boolean-observation? val)
+                     (boolean-observation-proposition val)
+                     (fresh-Boolean-proposition))]))
   (define gamma*
-    (match (walk-norm ctx g)
-      [`(Refine ,_ ,pred2)
-       (cons (ast-pred->solver-pred pred2 #f self-lin resolve-nat-fn) gamma)]
-      [_ gamma]))
-  (define goal (ast-pred->solver-pred pred #f self-lin resolve-nat-fn))
-  (case (refine-prove gamma* goal)
+    (if (refine-type? (walk-norm ctx g))
+        (cons (value-refinement-fact ctx g self) gamma)
+        gamma))
+  (define goal (value-refinement-fact ctx want self))
+  (define verdict (refine-prove gamma* goal))
+  ;; A model of an opaque Boolean observation is not necessarily a
+  ;; concrete runtime counterexample. Keep known false distinct from
+  ;; unproved, as in scoped Boolean clauses.
+  (case (if (and (eq? base 'Boolean) (eq? verdict 'refuted)
+                 (not (eq? goal #f)))
+            'unknown
+            verdict)
     [(proved) (void)]
     [(refuted)
      (raise-syntax-error 'pre-racket
@@ -317,24 +328,30 @@
     (when (or edge-live? (not (refine-has-unresolved-nat? ctx want)))
       (prove-refine-subtype! ctx want g val gamma source context))))
 
-(define (check-subtype! ctx want got expr gamma reachable? source context #:word-snapshot [snapshot #f])
+(define (check-subtype! ctx want got expr gamma reachable? source context #:scalar-snapshot [snapshot #f])
   (define w (walk-norm ctx want))
   (define g (walk-norm ctx got))
+  (define base (refine-mother w))
   (cond
-    [(and (eq? w 'i32) (refine-type? g))
+    [(and (not (refine-type? w)) (refine-type? g) (eq? base (refine-mother g)))
      (void)]
-    [(and (refine-type? w) (or (eq? g 'i32) (refine-type? g)))
+    [(and (refine-type? w) (eq? base (refine-mother g)))
      (when (and reachable? (not (and expr (dead-expr? ctx expr))))
-       (define val (or snapshot (and expr (hash-ref (check-ctx-expr-vals ctx) expr #f))))
+       (define value
+         (case base
+           [(i32) (or (and (lin-expr? snapshot) snapshot)
+                      (and expr (hash-ref (check-ctx-expr-vals ctx) expr #f)))]
+           [(Boolean) (or (and (boolean-observation? snapshot) snapshot)
+                          (and expr (hash-has-key? (check-ctx-bool-facts ctx) expr)
+                               (boolean-observation (hash-ref (check-ctx-bool-facts ctx) expr))))]))
        (define deferred ((check-ctx-current-deferred-refines ctx)))
        (if (and deferred (refine-has-unresolved-nat? ctx w (car deferred)))
-           (set-box! (cdr deferred) (cons (list want g val gamma source context) (unbox (cdr deferred))))
-           (prove-refine-subtype! ctx want g val gamma source context)))]
-    [else
-     (unify! ctx want got source context gamma reachable?)]))
+           (set-box! (cdr deferred) (cons (list want g value gamma source context) (unbox (cdr deferred))))
+           (prove-refine-subtype! ctx want g value gamma source context)))]
+    [else (unify! ctx want got source context gamma reachable?)]))
 
 (define (check-subtype-results! ctx expected actual expr gamma reachable? source context
-                                #:word-snapshots [snapshots #f])
+                                #:scalar-snapshots [snapshots #f])
   (unless (or (eq? expected 'dead) (eq? actual 'dead))
     (unless (= (length expected) (length actual))
       (raise-syntax-error 'pre-racket
@@ -345,14 +362,14 @@
     (for ([want (in-list expected)] [got (in-list actual)]
           [snapshot (in-list (or snapshots (make-list (length actual) #f)))])
       (check-subtype! ctx want got single-expr gamma reachable? source context
-                      #:word-snapshot (and (lin-expr? snapshot) snapshot)))))
+                      #:scalar-snapshot snapshot))))
 
 ;; Discharge Refine/i32 subtyping against an expected type inside the local gamma
 ;; (e.g. at branch or let-values exits) before leaving that gamma's scope.
 (define (type-has-vector? ctx type)
   (match (walk-norm ctx type)
     [`(Slice ,_ ,_ ,_ ,_) #t]
-    [`(Refine ,_ ,_) #f]
+    [(? refine-type?) #f]
     [`(,_ ,elems ...) (ormap (λ (el) (type-has-vector? ctx el)) elems)]
     [_ #f]))
 
@@ -364,7 +381,7 @@
           (define g (walk-norm ctx got))
           (cond
             [(and (refine-type? w)
-                  (or (refine-type? g) (eq? g 'i32)))
+                  (eq? (refine-mother w) (refine-mother g)))
              (check-subtype! ctx want got single-expr gamma reachable? source context)
              want]
             [(and (type-has-vector? ctx w) (type-has-vector? ctx g))
@@ -384,8 +401,8 @@
             [(_ (? unknown? var))
              (unless (or (unknown? left) (hash-has-key? hints var))
                (hash-set! hints var left))]
-            [(`(Refine ,_ ,_) _) (void)]
-            [(_ `(Refine ,_ ,_)) (void)]
+            [((? refine-type?) _) (void)]
+            [(_ (? refine-type?)) (void)]
             [(`(,c1 ,ls ...) `(,c2 ,rs ...))
              #:when (and (eq? c1 c2) (= (length ls) (length rs)))
              (loop-list ls rs)]
@@ -397,7 +414,7 @@
       type
       (let subst ([t (walk ctx type)])
         (match t
-          [`(Refine ,_ ,_) t]
+          [(? refine-type?) t]
           [`(Slice ,p ,a ,f ,e) `(Slice ,p ,(subst a) ,f ,e)]
           [(? unknown? var) (hash-ref hints var t)]
           [`(View ,inner) (view-project (subst inner))]
@@ -409,7 +426,7 @@
 ;; type requires it (while preserving sum/box/struct layout hints).
 (define (widen-sibling-hint ctx types)
   (if (list? types)
-      (map (λ (t) (if (refine-type? (walk-norm ctx t)) 'i32 t)) types)
+      (map (λ (t) (if (refine-type? (walk-norm ctx t)) (refine-mother (walk-norm ctx t)) t)) types)
       types))
 
 (define (combine-expected ctx primary fallback)
@@ -444,8 +461,8 @@
               (void)]
              [else
               (hash-set! candidates var 'conflict)]))]
-        [(`(Refine ,_ ,_) _) (void)]
-        [(_ `(Refine ,_ ,_)) (void)]
+        [((? refine-type?) _) (void)]
+        [(_ (? refine-type?)) (void)]
         [(`(Slice ,_ ,a1 ,_ ,_) `(Slice ,_ ,a2 ,_ ,_)) (loop (walk ctx a1) a2)]
         [(`(,c1 ,as ...) `(,c2 ,es ...))
          #:when (and (eq? c1 c2) (= (length as) (length es)))
@@ -467,10 +484,9 @@
        (define cw (walk-norm ctx c))
        (define aw (walk-norm ctx a))
        (cond
-         [(and (refine-type? cw) (refine-type? aw))
-          (if (refine-alpha-equal? cw aw) c 'i32)]
-         [(and (refine-type? cw) (eq? aw 'i32)) 'i32]
-         [(and (eq? cw 'i32) (refine-type? aw)) 'i32]
+         [(and (eq? (refine-mother cw) (refine-mother aw))
+               (or (refine-type? cw) (refine-type? aw)))
+          (if (refine-alpha-equal? cw aw) c (refine-mother cw))]
          [else
           (unify! ctx c a source context)
           c]))]))
@@ -478,9 +494,9 @@
 (define (join-scalar-types ctx a t cur-gamma)
   (define resolve-nat-fn (λ (e) (resolve-nat ctx e)))
   (cond
-    [(and (refine-type? a) (refine-type? t))
-     (match-define `(Refine ,v1 ,p1) a)
-     (match-define `(Refine ,_v2 ,p2) t)
+    [(and (word-refine-type? a) (word-refine-type? t))
+     (match-define `(Refine i32 ,v1 ,p1) a)
+     (match-define `(Refine i32 ,_v2 ,p2) t)
      (cond
        [(refine-alpha-equal? a t) a]
        [else
@@ -502,8 +518,8 @@
         (define common (remove-duplicates (append keep1 keep2)))
         (cond
           [(null? common) 'i32]
-          [(= (length common) 1) `(Refine ,v1 ,(car common))]
-          [else `(Refine ,v1 (and ,@common))])])]
+          [(= (length common) 1) `(Refine i32 ,v1 ,(car common))]
+          [else `(Refine i32 ,v1 (and ,@common))])])]
     [else 'i32]))
 
 ;; Join flow-sensitive post-states across control-flow branches.
@@ -578,9 +594,10 @@
                    (define a (walk-norm ctx acc))
                    (define t (walk-norm ctx ty))
                    (cond
-                     [(and (or (eq? a 'i32) (refine-type? a))
-                           (or (eq? t 'i32) (refine-type? t)))
+                     [(and (eq? (refine-mother a) 'i32) (eq? (refine-mother t) 'i32))
                       (join-scalar-types ctx a t cur-gamma)]
+                     [(and (eq? (refine-mother a) 'Boolean) (eq? (refine-mother t) 'Boolean))
+                      (if (refine-alpha-equal? a t) a 'Boolean)]
                      [else
                       (unify! ctx acc ty source
                               (format "~a: incompatible types for ~a across branches" context (binding-name b))
