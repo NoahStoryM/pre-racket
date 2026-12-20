@@ -1110,17 +1110,25 @@
        (define outputs
          (for/list ([spec (in-list (syntax->list specs))])
            (define-values (id type-stx) (named-slot spec))
-           (define type (norm-val type-stx))
-           (unless (or (eq? type 'i32) (refine-type? type))
-             (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" type-stx))
-           (cons id type)))
+           (cons id (norm-val type-stx))))
+       (define (observable? type)
+         (or (eq? type 'i32) (refine-type? type)))
+       (when (and (= (length outputs) 1) (not (observable? (cdar outputs))))
+         (raise-syntax-error 'pre-racket
+                             "single-result Refine requires an i32 observation; mixed Refine requires at least two results"
+                             stx))
        (define output-names (map car outputs))
        (check-distinct output-names)
        (for ([out (in-list output-names)])
          (when (assoc out env bound-identifier=?)
            (raise-syntax-error 'pre-racket "duplicate signature binder" out)))
-       (define out-env (for/list ([name (in-list output-names)] [i (in-naturals)])
-                         (cons name (position 'out i))))
+       ;; Layout and ownership are handled by the ordinary result channel.
+       ;; Bind proof names only for observable results; their indices still
+       ;; count every logical result (not just scalars, nor physical slots).
+       (define out-env
+         (for/list ([output (in-list outputs)] [i (in-naturals)]
+                    #:when (observable? (cdr output)))
+           (cons (car output) (position 'out i))))
        (values (types->channel-type (map cdr outputs))
                (list (parse-phase1-clause pred (append out-env env))))]
       [else (values (norm-ch stx) '())]))

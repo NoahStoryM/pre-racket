@@ -39,6 +39,38 @@ protocol even if copyable, and an owning Box satisfies that protocol but
 not Copy. No runtime Any, new generic layout, Wasm argument, conversion,
 or export is introduced. See [the qualification amendment][phase1b].
 
+## Mixed flat results in a direct contract
+
+A joint result refinement keeps all its declared results in order. Only
+`i32` results and refinements of `i32` can be named in the proof in this
+slice. An owning result is still a runtime value, with the same transfer
+and release obligations as in an ordinary `Values` signature.
+
+```racket
+(: try-replace
+   (Π ([b : (Box i32)] [next : i32])
+      (Refine ([owner : (Box i32)] [status : i32])
+        (and (or (s32>= next 0) (i32= status 1))
+             (or (s32< next 0) (i32= status 0))))))
+(define (try-replace b next)
+  (if (s32< next 0)
+      (values b 1)
+      (let-values ([(shell _old) (take b)])
+        (values (put shell next) 0))))
+```
+
+Status 1 keeps the old owner and its payload; status 0 puts the new payload
+into the original shell. Both paths return the owner. Neither the proof nor
+the status reads, copies, or releases it. A caller may take and release the
+returned box as usual. Returning just the status drops a logical result;
+using an already consumed owner is a separate error.
+
+A Boolean can be another runtime result, including `#f`, but this slice
+does not add Boolean observation to a predicate. A compound result also
+stays one logical result even if it uses several physical slots. A single
+non-scalar result is not a multi-result refinement. This slice does not
+change the ABI or add runtime validation.
+
 ## Find the installed files
 
 With `pre-racket-doc` or the `pre-racket` umbrella installed:
