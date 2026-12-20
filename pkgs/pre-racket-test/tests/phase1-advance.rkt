@@ -257,7 +257,10 @@
     (check-equal? (eval-pre-racket-export
                    (checked (append snap (same-result 1))) 'run)
                   (eval-ok '(1)))
-    (reject #rx"f return.*unknown" (append snap (same-result 2))))
+    ;; The local output bound is now an ordinary value refinement, so the
+    ;; failure is located where the body's result is narrowed. A branch
+    ;; must still not borrow the sibling's value fact.
+    (reject #rx"let-values body.*refinement failed" (append snap (same-result 2))))
 
   (test-case "flow-state joins use the split snapshot, not ambient arm facts"
     (define ctx (make-check-ctx (hasheq) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq) (hasheq)))
@@ -266,10 +269,10 @@
     (define left (binding 'left #f))
     (define right (binding 'right #f))
     (define zero (pred-eq (lin-var key) (lin-const 0)))
-    (define zero-type `(Refine v (= ,(refine-self) 0)))
+    (define zero-type `(Refine i32 v (= ,(refine-self) 0)))
     (define states
       (list (list 'left #f (hasheq value
-                                  (bstate-live left `(Refine v (= ,(refine-self)
+                                  (bstate-live left `(Refine i32 v (= ,(refine-self)
                                                                   ,(refine-var 'key key))))))
             (list 'right #f (hasheq value (bstate-live right zero-type)))))
     (define (joined-type predecessors pre-extra ambient)
@@ -281,7 +284,7 @@
     (for ([predecessors (in-list (list states (reverse states)))])
       (check-equal? (joined-type predecessors '() (list zero)) 'i32)
       (match (joined-type predecessors (list zero) '())
-        [`(Refine ,_ ,predicate)
+        [`(Refine i32 ,_ ,predicate)
          (define result (lin-var (gensym 'result)))
          (check-equal? (refine-prove (list (ast-pred->solver-pred predicate #f result))
                                      (pred-eq result (lin-const 0)))

@@ -254,7 +254,7 @@
                   (raise-syntax-error 'pre-racket
                                       "expected boolean literal (#t or #f), _, or variable in Boolean match"
                                       pat-src)]
-                 [(? (λ (x) (or (eq? x 'i32) (refine-type? x))))
+                 [(? (λ (x) (or (eq? x 'i32) (word-refine-type? x))))
                   (raise-syntax-error 'pre-racket
                                       "expected integer literal, _, or variable in i32 match"
                                       pat-src)]
@@ -288,7 +288,7 @@
                                    pat-src))
              (rpat-lit v pat-src)]
             [(exact-integer? v)
-             (unless (or (eq? T 'i32) (refine-type? T))
+             (unless (or (eq? T 'i32) (word-refine-type? T))
                (raise-syntax-error 'pre-racket
                                    (format "integer literal pattern does not match type ~s" (type-datum T))
                                    pat-src))

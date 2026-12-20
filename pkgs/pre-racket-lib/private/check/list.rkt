@@ -91,8 +91,8 @@
      (define x-raw-ty (car (check-result-types x-res)))
      (define x-ty
        (if (and want-head
-                (refine-type? (walk-norm ctx want-head))
-                (or (refine-type? (walk-norm ctx x-raw-ty)) (eq? (walk-norm ctx x-raw-ty) 'i32)))
+                (word-refine-type? (walk-norm ctx want-head))
+                (or (word-refine-type? (walk-norm ctx x-raw-ty)) (eq? (walk-norm ctx x-raw-ty) 'i32)))
            (begin
              (check-subtype! ctx want-head x-raw-ty x-expr gamma reachable?
                              (expression-source x-expr) "cons argument 1")

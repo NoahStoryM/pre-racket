@@ -394,7 +394,7 @@
               (and (nat-only-lin? substituted) substituted))))
      (or from-val
          (match (walk-norm ctx m-type)
-           [`(Refine ,_ ,pred)
+           [`(Refine i32 ,_ ,pred)
             (define self-sym (gensym 'split-m))
             (define sp (ast-pred->solver-pred pred #f (lin-var self-sym) resolve-nat-fn))
             (define patoms (collect-le-atoms sp '()))
@@ -606,8 +606,8 @@
        (check-vector-payload! ctx name resolved-elem source))
      (define idx-want
        (if (eq? name 'vector-push)
-           `(Refine k (= ,(refine-self) ,(refine-idx f-actual)))
-           `(Refine i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual))))))
+           `(Refine i32 k (= ,(refine-self) ,(refine-idx f-actual)))
+           `(Refine i32 i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual))))))
      (define idx-live? (and reachable? (not handle-dead?)))
      (define idx-type (infer-single idx-arg (format "~a argument 2" name) idx-want idx-live?))
      (unless (eq? idx-type 'dead)
@@ -632,8 +632,8 @@
           (define gw (walk-norm ctx val-got))
           (define selected
             (if (and (eq? name 'vector-push) (not handle-dead?) hw
-                     (or (refine-type? hw) (eq? hw 'i32))
-                     (or (refine-type? gw) (eq? gw 'i32)))
+                     (or (word-refine-type? hw) (eq? hw 'i32))
+                     (or (word-refine-type? gw) (eq? gw 'i32)))
                 (begin
                   (check-subtype! ctx valid-expected-elem val-got val-arg gamma val-live?
                                   (expression-source val-arg) val-context)
@@ -690,7 +690,7 @@
      (define resolved-elem (resolve ctx elem-var))
      (when (and (not handle-dead?) (not (unknown? resolved-elem)))
        (check-vector-payload! ctx 'vector-pop resolved-elem source))
-     (define idx-want `(Refine k (= ,(refine-self) ,(refine-idx f-actual))))
+     (define idx-want `(Refine i32 k (= ,(refine-self) ,(refine-idx f-actual))))
      (define idx-live? (and reachable? (not handle-dead?)))
      (define idx-type (infer-single idx-arg "vector-pop argument 2" idx-want idx-live?))
      (unless (eq? idx-type 'dead)
@@ -732,7 +732,7 @@
      (define resolved-elem (resolve ctx elem-var))
      (when (and (not handle-dead?) (not (unknown? resolved-elem)))
        (check-vector-payload! ctx 'vector-ref resolved-elem source))
-     (define idx-want `(Refine i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual)))))
+     (define idx-want `(Refine i32 i (and (>= ,(refine-self) 0) (< ,(refine-self) ,(refine-idx f-actual)))))
      (define idx-live? (and reachable? (not handle-dead?)))
      (define idx-type (infer-single idx-arg "vector-ref argument 2" idx-want idx-live?))
      (unless (eq? idx-type 'dead)
@@ -782,7 +782,7 @@
        (check-vector-payload! ctx 'vector-split-at resolved-elem source))
      (define idx-live? (and reachable? (not handle-dead?)))
      (define explicit-m (hash-ref explicit-subs 'm #f))
-     (define idx-hint (and explicit-m `(Refine k (= ,(refine-self) ,(refine-idx explicit-m)))))
+     (define idx-hint (and explicit-m `(Refine i32 k (= ,(refine-self) ,(refine-idx explicit-m)))))
      (define idx-type (infer-single idx-arg "vector-split-at argument 2" idx-hint idx-live?))
      (define any-dead? (or handle-dead? (dead-expr? ctx idx-arg)))
      (record-vec-elem!)
@@ -799,7 +799,7 @@
                   (raise-syntax-error 'pre-racket
                                       "vector-split-at argument 2: cannot determine static Nat split index; use a non-negative literal, a Refine witness (= m M), or inst-at"
                                       (expression-source idx-arg)))))
-        (define idx-want `(Refine k (= ,(refine-self) ,(refine-idx m-nat))))
+        (define idx-want `(Refine i32 k (= ,(refine-self) ,(refine-idx m-nat))))
         (check-subtype! ctx idx-want idx-type idx-arg gamma idx-live? (expression-source idx-arg) "vector-split-at argument 2")
         (define p* (resolve-prov ctx p-actual))
         (define f* (resolve-nat ctx f-actual))
@@ -974,8 +974,8 @@
           (define gw (walk-norm ctx val-got))
           (define selected
             (if (and (eq? name 'put) (not handle-dead?) hw
-                     (or (refine-type? hw) (eq? hw 'i32))
-                     (or (refine-type? gw) (eq? gw 'i32)))
+                     (or (word-refine-type? hw) (eq? hw 'i32))
+                     (or (word-refine-type? gw) (eq? gw 'i32)))
                 (begin
                   (check-subtype! ctx valid-expected-elem val-got val-arg gamma val-live?
                                   (expression-source val-arg) val-context)

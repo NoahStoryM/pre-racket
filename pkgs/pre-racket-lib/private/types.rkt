@@ -25,7 +25,7 @@
          current-pre-racket-tier current-refine-var-scope unbound-nat-key unbound-prov-key reserved-forms reserved-name?
          list-cxr-names list-op-names cxr-steps
          (struct-out refine-self) (struct-out refine-var) (struct-out refine-nat) (struct-out refine-idx)
-         refine-type? refine-alpha-equal? refine-pred-bindings
+         refine-type? word-refine-type? refine-mother refine-alpha-equal? refine-pred-bindings
          vector-type? slice-type?
          kind? binder-kind?
          word-type? value-type? channel-type? stack-type? zero-factor? uninhabited-type? single-inhabited-sum-arm copyable-type? unrestricted-type? contains-view? view-project scalar-type? scalar-export-scheme? kind-allows?
@@ -206,9 +206,14 @@
 (struct refine-idx (expr) #:transparent)
 
 (define (refine-type? type)
-  (match type
-    [`(Refine ,_ ,_) #t]
-    [_ #f]))
+  (match type [`(Refine ,(or 'i32 'Boolean) ,_ ,_) #t] [_ #f]))
+
+(define (word-refine-type? type)
+  (match type [`(Refine i32 ,_ ,_) #t] [_ #f]))
+
+;; Forgetting a scalar refinement retains exactly its runtime mother.
+(define (refine-mother type)
+  (match type [`(Refine ,mother ,_ ,_) mother] [_ type]))
 
 (define (slice-type? type)
   (match type
@@ -229,8 +234,8 @@
 ;; during normalization, keeping operator symbols intact for alpha-equivalence.
 (define (refine-alpha-equal? t1 t2)
   (match* (t1 t2)
-    [(`(Refine ,_ ,p1) `(Refine ,_ ,p2))
-     (equal? p1 p2)]
+    [(`(Refine ,base1 ,_ ,p1) `(Refine ,base2 ,_ ,p2))
+     (and (eq? base1 base2) (equal? p1 p2))]
     [(_ _) #f]))
 
 (define list-cxr-names
@@ -284,7 +289,7 @@
 ;; Additive zero 0, finite sums, multi-branch sums (⊕ ...), Vector, and Void are not Word types.
 (define (word-type? type [names '()] [seen '()])
   (match type
-    [(or 'i32 'Boolean `(Refine ,_ ,_) `(Box ,_) `(EBox ,_) `(Slice ,_ ,_ ,_ ,_) (? unknown?) (rigid _ (? kind?))) #t]
+    [(or 'i32 'Boolean (? refine-type?) `(Box ,_) `(EBox ,_) `(Slice ,_ ,_ ,_ ,_) (? unknown?) (rigid _ (? kind?))) #t]
     [(? symbol? name) (and (memq name names) #t)]
     [`(,(? nominal-struct-head? head) ,args ...)
      (and (not (member type seen))
@@ -390,7 +395,7 @@
 ;; A Vector or nominal struct is copyable iff all of its elements/fields are copyable.
 (define (copyable-type? type [seen '()])
   (match type
-    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [(or 'i32 'Boolean (? refine-type?) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(List ,parts ...) (andmap (λ (p) (copyable-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (copyable-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -404,7 +409,7 @@
 (define (unrestricted-type? type [seen '()])
   (match type
     [`(View ,_) #t]
-    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
+    [(or 'i32 'Boolean (? refine-type?) (? exact-nonnegative-integer?) (rigid _ 'Copy)) #t]
     [`(List ,parts ...) (andmap (λ (p) (unrestricted-type? p seen)) parts)]
     [`(⊕ ,arms ...) (andmap (λ (a) (unrestricted-type? a seen)) arms)]
     [`(,(? nominal-struct-head? head) ,args ...)
@@ -424,7 +429,7 @@
 (define (view-project type [kind-env '()])
   (match type
     [`(View ,_) type]
-    [(or 'i32 'Boolean `(Refine ,_ ,_) (? exact-nonnegative-integer?) (rigid _ 'Copy)) type]
+    [(or 'i32 'Boolean (? refine-type?) (? exact-nonnegative-integer?) (rigid _ 'Copy)) type]
     [(? symbol? name)
      (define entry (assq name kind-env))
      (if (and entry (eq? (caddr entry) 'Copy)) name `(View ,name))]
@@ -452,7 +457,7 @@
                     (values name (rigid name kind)))])
         (let loop ([t type])
           (match t
-            [`(Refine ,_ ,_) t]
+            [(? refine-type?) t]
             [(? lin-expr?) t]
             [(? prov-expr?) t]
             [`(Slice ,p ,a ,f ,e) `(Slice ,p ,(loop a) ,f ,e)]
@@ -486,12 +491,13 @@
     [(refine-var name _) name]
     [(refine-nat name) name]
     [(refine-idx expr) (lin-expr->datum expr)]
+    [`(truth ,sub) (refine-pred->datum sub binder)]
     [(cons a d) (cons (refine-pred->datum a binder) (refine-pred->datum d binder))]
     [_ pred]))
 
 (define (type-datum type)
   (match type
-    [`(Refine ,x ,pred) `(Refine [,x : i32] ,(refine-pred->datum pred x))]
+    [`(Refine ,base ,x ,pred) `(Refine [,x : ,base] ,(refine-pred->datum pred x))]
     [`(Slice ,(prov-root) ,a ,f ,e) `(Vectorof ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
     [`(Slice ,p ,a ,f ,e) `(Slice ,(prov->datum p) ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
     [`(→ ,inputs ,out) `(→ ,@(map type-datum inputs) ,(type-datum out))]
@@ -791,12 +797,12 @@
                          source)]))
 
 (define (normalize-refine-datum binder-spec pred-datum nat-env source)
-  (define x
+  (define-values (x base)
     (match binder-spec
-      [`(,(? symbol? name) : i32)
+      [`(,(? symbol? name) : ,(and base (or 'i32 'Boolean)))
        (when (reserved-name? name)
          (raise-syntax-error 'pre-racket (format "Refine: reserved binder name: ~a" name) source))
-       name]
+       (values name base)]
       [_ (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]))
   (define var-scope (current-refine-var-scope))
   (define (norm-term t)
@@ -831,15 +837,22 @@
     (match p
       [#t #t]
       [#f #f]
+      [(? symbol? name) #:when (eq? base 'Boolean)
+       (cond [(eq? name x) `(truth ,(refine-self))]
+             [(and var-scope (hash-has-key? var-scope name))
+              `(truth ,(refine-var name (hash-ref var-scope name)))]
+             [else (raise-syntax-error 'pre-racket
+                                       (format "Refine predicate: unbound Boolean variable ~a" name)
+                                       source)])]
       [`(not ,sub) `(not ,(norm-pred sub))]
       [`(and ,subs ...) `(and ,@(map norm-pred subs))]
       [`(or ,subs ...) `(or ,@(map norm-pred subs))]
-      [`(,op ,e1 ,e2) #:when (memq op '(= != < <= > >=))
+      [`(,op ,e1 ,e2) #:when (and (eq? base 'i32) (memq op '(= != < <= > >=)))
        `(,op ,(norm-term e1) ,(norm-term e2))]
       [_ (raise-syntax-error 'pre-racket
                              (format "Refine predicate: invalid predicate ~s" p)
                              source)]))
-  `(Refine ,x ,(norm-pred pred-datum)))
+  `(Refine ,base ,x ,(norm-pred pred-datum)))
 
 ;; Normalize a single-Value type (rejecting Values channels and return-channel sums).
 (define (normalize-value-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
@@ -901,22 +914,20 @@
     [`(View ,_ ...)
      (raise-syntax-error 'pre-racket "View expects exactly 1 type argument" source)]
     [`(Refine ((,(? symbol? name) : ,mother)) ,pred-datum)
-     ;; Normalize the mother in the surrounding type scope, before the
-     ;; predicate introduces its own word observation.
      (define parent (norm mother))
-     (when (eq? parent 'Boolean)
-       (raise-syntax-error 'pre-racket
-                           "Boolean Refine is currently limited to direct signatures, not standalone aliases or value annotations"
-                           source))
-     (unless (eq? parent 'i32)
-       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" source))
-     (normalize-refine-datum `(,name : i32)
-                             (normalize-closed-word-predicate pred-datum source)
+     (when (refine-type? parent)
+       (raise-syntax-error 'pre-racket "Refine: nested refinement mothers are not yet supported" source))
+     (unless (memq parent '(i32 Boolean))
+       (raise-syntax-error 'pre-racket "Refine: expected an i32 or Boolean mother type" source))
+     (normalize-refine-datum `(,name : ,parent)
+                             (if (eq? parent 'i32)
+                                 (normalize-closed-word-predicate pred-datum source)
+                                 pred-datum)
                              (hasheq) source)]
-    [`(Refine ,binder-spec ,pred-datum)
+    [`(Refine ,(and binder-spec `(,_ : i32)) ,pred-datum)
      (normalize-refine-datum binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)
-     (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]
+     (raise-syntax-error 'pre-racket "expected (Refine ([x : Scalar]) P) or legacy (Refine [x : i32] P)" source)]
     [`(Empty-Vectorof ,element ,cap)
      `(Slice ,(prov-root)
              ,(normalize-object-datum element type-env nat-env prov-env kind-env nominals aliases source active
@@ -1081,14 +1092,12 @@
 ;; Function signature normalization:
 ;;   - Inputs normalize directly to a flat list of single Value types [V1 ... Vn].
 ;;   - Output normalizes to a Channel type (single Value, flat Values, value-level ⊕, or ⊕-ch).
-;; The legacy three-element Refine representation is explicitly word-only.
-;; Boolean contracts are clauses over bare Boolean channels, never values of
-;; this legacy representation.
+;; The same sorted observation applies to a scalar and a subset of it.
 (define (phase1-observation-sort type)
-  (match type
-    ['Boolean 'Boolean]
-    [(or 'i32 `(Refine ,(? symbol?) ,_)) 'i32]
-    [_ #f]))
+  (case (refine-mother type)
+    [(Boolean) 'Boolean]
+    [(i32) 'i32]
+    [else #f]))
 
 (define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (define type-env (bindings->type-env bindings))
@@ -1121,13 +1130,27 @@
     (unless (memq sort '(i32 Boolean))
       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 or Boolean observation" mother))
     (values sort (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env))))
-  (define (inline-Boolean-input? stx)
-    (and (phase1-result-refine? stx)
-         (match (syntax->list (cadr (syntax->list stx)))
-           [(list spec)
-            (define-values (_name mother) (named-slot spec))
-            (eq? (norm-val mother) 'Boolean)]
-           [_ #f])))
+  ;; A pure local scalar clause uses the ordinary tagged value
+  ;; representation. Relations that bind other signature positions or
+  ;; use the direct clause's modular word dialect stay as scoped clauses.
+  (define (local-value-clause? term self)
+    (define (plain-word? x) (or (exact-integer? x) (equal? x self)))
+    (let loop ([p term])
+      (match p
+        [(? boolean?) #t]
+        [(? position?) (and (eq? (position-sort self) 'Boolean) (equal? p self))]
+        [`(not ,q) (loop q)]
+        [`(,(or 'and 'or) ,qs ...) (andmap loop qs)]
+        [`(,(or 'i32= 'i32!= 's32< 's32<= 's32> 's32>=) ,x ,y)
+         (and (eq? (position-sort self) 'i32) (plain-word? x) (plain-word? y))]
+        [_ #f])))
+  (define (signature-input arg i env)
+    (if (phase1-result-refine? arg)
+        (let-values ([(base c) (input-refinement arg i env)])
+          (if (local-value-clause? (clause-term c) (position 'in i base))
+              (values (norm-val arg) #f)
+              (values base c)))
+        (values (norm-val arg) #f)))
   (define (normalized-result stx env)
     (cond
       [(phase1-result-refine? stx)
@@ -1156,8 +1179,15 @@
                     #:do [(define sort (phase1-observation-sort (cdr output)))]
                     #:when sort)
            (cons (car output) (position 'out i sort))))
-       (values (types->channel-type (map cdr outputs))
-               (list (parse-phase1-clause pred (append out-env env))))]
+       (define c (parse-phase1-clause pred (append out-env env)))
+       (cond
+         [(and (= (length outputs) 1) (memq (cdar outputs) '(i32 Boolean))
+               (local-value-clause? (clause-term c) (position 'out 0 (cdar outputs))))
+          (values (norm-val stx) '())]
+         ;; A direct scoped result clause may constrain an already refined
+         ;; channel independently, preserving both obligations. It is
+         ;; distinct from constructing a nested ordinary value type.
+         [else (values (types->channel-type (map cdr outputs)) (list c))])]
       [else (values (norm-ch stx) '())]))
   (define-values (inputs in-clauses labels out out-clauses)
     (match (syntax->list source)
@@ -1171,9 +1201,9 @@
              (values (norm-ch result) '())))
        (define-values (types in-predicates)
          (for/lists (types contracts) ([arg (in-list args)] [i (in-naturals)])
-           (if (inline-Boolean-input? arg)
-               (input-refinement arg i '())
-               (values (norm-val arg) #f))))
+           ;; Do not widen ordinary-arrow input syntax to the dependent
+           ;; word dialect: it historically accepts local value types only.
+           (values (norm-val arg) #f)))
        (values types (filter values in-predicates) (build-list (length args) add1) channel predicates)]
       [(list head inputs-stx result) #:when (eq? (syntax-e head) 'Π)
        (when (eq? (current-pre-racket-tier) 'kernel)
@@ -1185,10 +1215,7 @@
          (for/fold ([types '()] [predicates '()] [ids '()] [env '()])
                    ([row (in-list rows)] [i (in-naturals)])
            (define-values (id ty) (named-slot row))
-           (define-values (type predicate)
-             (if (phase1-result-refine? ty)
-                 (input-refinement ty i env)
-                 (values (norm-val ty) #f)))
+           (define-values (type predicate) (signature-input ty i env))
            (define sort (phase1-observation-sort type))
            (values (cons type types)
                    (if predicate (cons predicate predicates) predicates)
@@ -1367,7 +1394,7 @@
       [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? nat-unknown?) (? prov-unknown?) (? rigid?)) type]
       [(? lin-expr? le) (substitute-nat-expr le substitutions)]
       [(? prov-expr? p) (substitute-prov p substitutions)]
-      [`(Refine ,x ,pred) `(Refine ,x ,(substitute-refine-pred pred substitutions))]
+      [`(Refine ,base ,x ,pred) `(Refine ,base ,x ,(substitute-refine-pred pred substitutions))]
       [`(Slice ,p ,a ,f ,e)
        `(Slice ,(substitute-prov p substitutions)
                ,(substitute a)

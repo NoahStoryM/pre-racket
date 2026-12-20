@@ -57,7 +57,7 @@
 
   (define (i32-like? t)
     (define r (walk-norm ctx t))
-    (or (eq? r 'i32) (refine-type? r)))
+    (or (eq? r 'i32) (word-refine-type? r)))
 
   ;; Check each setup expression once, in the same order as the generated lets.
   ;; In particular, both the loop's types and the lowered setup now use the
@@ -502,9 +502,9 @@
             (cond
               [(and (eq? dir 'fold) (> step-k 0))
                (define hi-term (if (= step-k 1) end-term `(+ ,end-term ,(sub1 step-k))))
-               (define ity `(Refine k (and (>= ,(refine-self) ,start-term)
+               (define ity `(Refine i32 k (and (>= ,(refine-self) ,start-term)
                                            (or (<= ,(refine-self) ,hi-term) (= ,(refine-self) ,start-term)))))
-               (define ety `(Refine k (and (>= ,(refine-self) ,start-term) (< ,(refine-self) ,end-term))))
+               (define ety `(Refine i32 k (and (>= ,(refine-self) ,start-term) (< ,(refine-self) ,end-term))))
                (values start-expr
                        ity
                        (call-e 's32< (list (var-e idx-b ssrc) end-expr) ssrc)
@@ -512,18 +512,18 @@
                        (call-e 'i32+ (list (var-e idx-b ssrc) (const-e step-k ssrc)) ssrc))]
               [(and (eq? dir 'fold) (< step-k 0))
                (define lo-term (if (= step-k -1) end-term `(+ ,end-term ,(add1 step-k))))
-               (define ity `(Refine k (and (<= ,(refine-self) ,start-term)
+               (define ity `(Refine i32 k (and (<= ,(refine-self) ,start-term)
                                            (or (>= ,(refine-self) ,lo-term) (= ,(refine-self) ,start-term)))))
-               (define ety `(Refine k (and (> ,(refine-self) ,end-term) (<= ,(refine-self) ,start-term))))
+               (define ety `(Refine i32 k (and (> ,(refine-self) ,end-term) (<= ,(refine-self) ,start-term))))
                (values start-expr
                        ity
                        (call-e 's32> (list (var-e idx-b ssrc) end-expr) ssrc)
                        (ann-e (var-e idx-b ssrc) ety ssrc)
                        (call-e 'i32+ (list (var-e idx-b ssrc) (const-e step-k ssrc)) ssrc))]
               [(and (eq? dir 'foldr) (= step-k 1))
-               (define ity `(Refine k (and (<= ,(refine-self) ,end-term)
+               (define ity `(Refine i32 k (and (<= ,(refine-self) ,end-term)
                                            (or (>= ,(refine-self) ,start-term) (= ,(refine-self) ,end-term)))))
-               (define ety `(Refine k (and (>= ,(refine-self) ,start-term) (< ,(refine-self) ,end-term))))
+               (define ety `(Refine i32 k (and (>= ,(refine-self) ,start-term) (< ,(refine-self) ,end-term))))
                (define dec-b (binding 'for-dec ssrc))
                (values end-expr
                        ity
@@ -531,9 +531,9 @@
                        (cons dec-b (list (call-e 'i32- (list (var-e idx-b ssrc) (const-e 1 ssrc)) ssrc) ety))
                        (var-e dec-b ssrc))]
               [else ;; foldr with step-k = -1
-               (define ity `(Refine k (and (>= ,(refine-self) ,end-term)
+               (define ity `(Refine i32 k (and (>= ,(refine-self) ,end-term)
                                            (or (<= ,(refine-self) ,start-term) (= ,(refine-self) ,end-term)))))
-               (define ety `(Refine k (and (> ,(refine-self) ,end-term) (<= ,(refine-self) ,start-term))))
+               (define ety `(Refine i32 k (and (> ,(refine-self) ,end-term) (<= ,(refine-self) ,start-term))))
                (define inc-b (binding 'for-inc ssrc))
                (values end-expr
                        ity
@@ -661,22 +661,22 @@
               [(list 'range _ sb eb step-k _ _ _ _ _ sterm eterm ssrc)
                (cond
                  [(and (not sb) (= step-k 1))
-                  (ann-e idx-e `(Refine k (and (>= ,(refine-self) 0) (< ,(refine-self) ,eterm))) ssrc)]
+                  (ann-e idx-e `(Refine i32 k (and (>= ,(refine-self) 0) (< ,(refine-self) ,eterm))) ssrc)]
                  [(= step-k 1)
                   (ann-e (call-e 'i32+ (list (var-e sb ssrc) idx-e) ssrc)
-                         `(Refine k (and (>= ,(refine-self) ,sterm) (< ,(refine-self) ,eterm)))
+                         `(Refine i32 k (and (>= ,(refine-self) ,sterm) (< ,(refine-self) ,eterm)))
                          ssrc)]
                  [(= step-k -1)
                   (ann-e (call-e 'i32- (list (var-e sb ssrc) idx-e) ssrc)
-                         `(Refine k (and (> ,(refine-self) ,eterm) (<= ,(refine-self) ,sterm)))
+                         `(Refine i32 k (and (> ,(refine-self) ,eterm) (<= ,(refine-self) ,sterm)))
                          ssrc)]
                  [(> step-k 1)
                   (ann-e (call-e 'i32+ (list (var-e sb ssrc) (call-e 'i32* (list (const-e step-k ssrc) idx-e) ssrc)) ssrc)
-                         `(Refine k (and (>= ,(refine-self) ,sterm) (< ,(refine-self) ,eterm)))
+                         `(Refine i32 k (and (>= ,(refine-self) ,sterm) (< ,(refine-self) ,eterm)))
                          ssrc)]
                  [else ;; step-k < -1
                   (ann-e (call-e 'i32+ (list (var-e sb ssrc) (call-e 'i32* (list (const-e step-k ssrc) idx-e) ssrc)) ssrc)
-                         `(Refine k (and (> ,(refine-self) ,eterm) (<= ,(refine-self) ,sterm)))
+                         `(Refine i32 k (and (> ,(refine-self) ,eterm) (<= ,(refine-self) ,sterm)))
                          ssrc)])]
               [(list 'view-whole _ vb _ _ _ _ ssrc)
                (call-e 'vector-ref (list (var-e vb ssrc) idx-e) ssrc)]
@@ -696,7 +696,7 @@
              (define e-sym (gensym 'e))
              (define k-b (binding 'for-k source))
              (define vec-b (binding 'for-out-vec source))
-             (define k-ty `(Refine k (and (= ,(refine-self) ,(refine-nat f-sym))
+             (define k-ty `(Refine i32 k (and (= ,(refine-self) ,(refine-nat f-sym))
                                           (= (+ ,(refine-self) ,(refine-nat e-sym)) ,cap-n))))
              (define vec-ty (checked-loop-type `(Slice ,(prov-root) ,elem-ty ,(lin-var f-sym) ,(lin-var e-sym))))
              (define ret-ty
@@ -752,9 +752,9 @@
              (define rem-b (binding 'for-rem source))
              (define rem-ty
                (if has-owned?
-                   `(Refine r (and (= ,(refine-self) ,(refine-nat f-sym))
+                   `(Refine i32 r (and (= ,(refine-self) ,(refine-nat f-sym))
                                    (<= ,(refine-self) ,(rvar loop-len-b))))
-                   `(Refine r (and (>= ,(refine-self) 0)
+                   `(Refine i32 r (and (>= ,(refine-self) 0)
                                    (<= ,(refine-self) ,(rvar loop-len-b))))))
              (define owned-params
                (for/list ([i (in-naturals 1)] [_ (in-list owned-infos)])
@@ -830,7 +830,7 @@
              ;; Kind A: for/fold (forward, unified counter 0 .. len-1)
              (define lb (loop-binding 'for-loop source))
              (define k-b (binding 'for-k source))
-             (define k-ty `(Refine k (and (>= ,(refine-self) 0) (<= ,(refine-self) ,(rvar loop-len-b)))))
+             (define k-ty `(Refine i32 k (and (>= ,(refine-self) 0) (<= ,(refine-self) ,(rvar loop-len-b)))))
              (define acc-params
                (for/list ([_ (in-list acc-infos)] [i (in-naturals 1)])
                  (binding (string->symbol (format "for-acc-~a" i)) source)))
@@ -861,7 +861,7 @@
      (define (has-escaping-refine? ty)
        (let loop ([t (resolve ctx ty)])
          (match t
-           [`(Refine ,_ ,pred)
+           [`(Refine ,_ ,_ ,pred)
             (ormap (λ (b) (not (set-member? allowed-outer-vers b)))
                    (refine-pred-bindings pred))]
            [`(Slice ,_ ,a ,_ ,_) (loop a)]
