@@ -134,6 +134,37 @@
                 (define (run) (if (yes) (word) 0)))))
     (check-equal? (eval-pre-racket-export (checked representable) 'run) (eval-ok '(8))))
 
+  (test-case "Loop-local Boolean refinements cannot escape in inferred aggregate elements"
+    (define (make element use-element)
+      `((: run (→ i32))
+        (define (run)
+          (define stable #t)
+          (define v
+            (for/vector ([i (in-range 2)])
+              (define b (i32= i 1))
+              ,element))
+          (define-values (eb sum)
+            (for/foldr ([s 0]) ([e v]) (i32+ s (if ,use-element 1 0))))
+          (drop-empty-vector! eb)
+          sum)))
+    (reject #rx"for/vector: inferred element type cannot reference iteration-local or loop-internal bindings"
+            (make '(list (ann b (Refine ([x : Boolean]) (or (not b) x))))
+                  '(match e [(list x) x])))
+    ;; A scalar can forget the iteration-local predicate before it enters
+    ;; the inferred vector element type; an aggregate with a stable outer
+    ;; capture may keep the predicate without widening the invariant slot.
+    (check-equal?
+     (eval-pre-racket-export
+      (checked (make '(ann b (Refine ([x : Boolean]) (or (not b) x))) 'e))
+      'run)
+     (eval-ok '(1)))
+    (check-equal?
+     (eval-pre-racket-export
+      (checked (make '(list (ann #t (Refine ([x : Boolean]) (and stable x))))
+                     '(match e [(list x) x])))
+      'run)
+     (eval-ok '(2))))
+
   (test-case "Installed #lang Base accepts ordinary value refinements"
     (define path (make-temporary-file "value-refine-~a.rkt"))
     (dynamic-wind

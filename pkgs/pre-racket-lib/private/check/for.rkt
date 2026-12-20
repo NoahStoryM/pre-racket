@@ -861,7 +861,7 @@
      (define (has-escaping-refine? ty)
        (let loop ([t (resolve ctx ty)])
          (match t
-           [`(Refine i32 ,_ ,pred)
+           [`(Refine ,_ ,_ ,pred)
             (ormap (λ (b) (not (set-member? allowed-outer-vers b)))
                    (refine-pred-bindings pred))]
            [`(Slice ,_ ,a ,_ ,_) (loop a)]
