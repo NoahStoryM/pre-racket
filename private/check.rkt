@@ -1337,9 +1337,27 @@
           ;; check the original word predicate at each call site.
           (if fact (cons (car fact) facts) facts))
         initial-facts))
+  (define (direct-scalar-call? expr types)
+    (and (= (length types) 1)
+         (i32-observation-type? (car types))
+         (match (expression-form expr)
+           [`(call ,_ ,_) #t]
+           [_ #f])))
   (define body-res (infer body env outputs #t init-gamma))
   (unless (result-dead? body-res)
-    (check-subtype-results! ctx outputs (check-result-types body-res) body init-gamma #t (expression-source body) (format "~a return" name))
+    (define body-types (check-result-types body-res))
+    ;; An inline scalar call contract establishes its output fact after the
+    ;; call, not at function entry. Use that local context when the enclosing
+    ;; ordinary scalar return type checks the very same result.
+    (define return-gamma
+      (if (and proof-contexts
+               (= (length outputs) 1)
+               (refine-type? (walk-norm ctx (car outputs)))
+               (direct-scalar-call? body body-types))
+          (hash-ref proof-contexts body)
+          init-gamma))
+    (check-subtype-results! ctx outputs body-types body return-gamma #t
+                            (expression-source body) (format "~a return" name))
     (when (and (call-contract? arrow) (pair? (call-contract-outputs arrow)))
       ;; Verify normal result leaves in their local proof context. Crossing a
       ;; let-values boundary never exports its local names to a caller.
@@ -1353,9 +1371,22 @@
             [`(let-values ,_ ,_ ,_ ,tail) (verify-return tail)]
             [`(ann ,tail ,_) (verify-return tail)]
             [_
-             (define returned (observe-results expr (hash-ref results expr)))
+             (define actual (hash-ref results expr))
+             (define returned (observe-results expr actual))
+             ;; Conversely, a transparent alias can carry the scalar
+             ;; guarantee in the ordinary result type. Project it onto this
+             ;; call's returned snapshot before checking the enclosing clause.
+             (define return-facts
+               (if (direct-scalar-call? expr actual)
+                   (match (walk-norm ctx (car actual))
+                     [`(Refine ,_ ,pred)
+                      (cons (ast-pred->solver-pred pred #f (car returned)
+                                                  (λ (e) (resolve-nat ctx e)))
+                            local)]
+                     [_ local])
+                   local))
              (for ([q (in-list (call-contract-outputs arrow))])
-               (prove-word-clause q entry-values returned local (format "~a return" name)))])))))
+               (prove-word-clause q entry-values returned return-facts (format "~a return" name)))])))))
   ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints,
   ;; leaving any hole with conflicting dead-path hints unresolved so an explicit annotation is required.
   (define fallback-candidates (make-hasheq))

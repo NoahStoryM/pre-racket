@@ -354,6 +354,44 @@
       (check-equal? (eval-pre-racket-export (checked ds) 'run)
                     (eval-ok '(-2147483648)))))
 
+  (test-case "direct scalar returns forward both inline and aliased guarantees"
+    (define exact-one '(Refine ([producer : i32]) (i32= producer 1)))
+    (define (program produced required)
+      `((define-type One (Refine ([a : i32]) (i32= a 1)))
+        (define-type Two (Refine ([b : i32]) (i32= b 2)))
+        (: one (→ ,produced))
+        (define (one) 1)
+        (: forward (→ ,required))
+        (define (forward) (one))
+        (provide run)
+        (: run (→ i32))
+        (define (run) (forward))))
+    (define erased (program 'i32 'i32))
+    (for* ([produced (in-list (list 'One exact-one))]
+           [required (in-list '(One (Refine ([r : i32]) (i32= r 1))))])
+      (define ds (program produced required))
+      (check-equal? (eval-pre-racket-export (checked ds) 'run) (eval-ok '(1)))
+      (for ([opt? '(#f #t)])
+        (check-equal? (wat ds opt?) (wat erased opt?))))
+    (for* ([produced (in-list (list 'One exact-one))]
+           [required (in-list '(Two (Refine ([r : i32]) (i32= r 2))))])
+      (reject #rx"forward return: refinement failed" (program produced required))))
+
+  (test-case "non-word call results do not cross the scalar forwarding boundary"
+    (define declarations
+      '((define-type One (Refine ([v : i32]) (i32= v 1)))
+        (: truth (Π ([x : (Refine ([i : i32]) (i32= i 1))]) Boolean))
+        (define (truth x) #t)))
+    (define good
+      (append declarations '((: yes (→ Boolean))
+                             (define (yes) (truth 1))
+                             (: run (→ i32))
+                             (define (run) (if (yes) 1 0)))))
+    (check-equal? (eval-pre-racket-export (checked good) 'run) (eval-ok '(1)))
+    (reject #rx"bad return: expected .*got Boolean"
+            (append declarations '((: bad (→ One))
+                                   (define (bad) (truth 1))))))
+
   (test-case "#lang pre-racket/base exercises the same checked entry"
     (define source (make-temporary-file "phase1-~a.rkt"))
     (dynamic-wind
