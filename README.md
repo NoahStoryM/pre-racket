@@ -17,41 +17,49 @@ This repository is the concrete implementation sandbox for the design discussion
 
 ## Run the prototype
 
-Run these commands from the repository root. The core and macro suites need only
-Racket and RackUnit. The Path C Wasm checks run when WABT's `wat2wasm`,
-`wasm-validate`, and `wasm-interp` are on `PATH` (set `PRE_RACKET_REQUIRE_WABT=1`
-to fail instead of skipping if any WABT tool is missing).
+From a checkout, install the four sibling packages by their local paths. The
+Racket package manager will resolve external dependencies through your catalog.
 
 ```sh
-raco test tests/
-PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 tests/
+raco pkg install --auto --link ./pkgs/pre-racket-lib ./pkgs/pre-racket-doc ./pkgs/pre-racket ./pkgs/pre-racket-test
 ```
 
-Link the package to use `#lang pre-racket`, then run the example to emit its WAT.
+For a language/compiler-only installation use `./pkgs/pre-racket-lib` alone.
+The umbrella `pre-racket` package brings the library and the [Markdown guide
+for implementation and review](pkgs/pre-racket-doc/README.markdown), not the
+test package. See [package layout, checks, and migration](docs/packaging.md)
+for copied installations, catalog source paths, and upgrading an old root link.
+
+Racket and RackUnit run the language suite; the Path C tests use WABT
+(`wat2wasm`, `wasm-validate`, and `wasm-interp`). Set
+`PRE_RACKET_REQUIRE_WABT=1` to fail instead of skipping if any tool is missing.
 
 ```sh
-raco pkg install --auto --link "$(pwd)"
-racket examples/demo.rkt > /tmp/pre-racket-demo.wat
+raco test -p pre-racket-test
+PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 -p pre-racket-test
+racket pkgs/pre-racket-test/examples/demo.rkt > /tmp/pre-racket-demo.wat
 wat2wasm /tmp/pre-racket-demo.wat -o /tmp/pre-racket-demo.wasm
 wasm-interp /tmp/pre-racket-demo.wasm --run-all-exports
 ```
 
-Optimized (`#:opt? #t`) WAT snapshots for every example live in `examples/wat/*.wat` and are kept in sync by the `raco pre-racket-examples` subcommand (also verified by `raco test tests/`):
+The installed test package owns the canonical [examples and snapshots](pkgs/pre-racket-test/examples/).
+The default check is read-only and works outside the checkout. Regeneration
+requires an explicit writable examples tree.
 
 ```sh
-raco pre-racket-examples         # regenerate examples/wat/*.wat (and prune stale snapshots)
-raco pre-racket-examples --check # verify examples/wat/*.wat are up to date without writing
+raco pre-racket-examples --check
+raco pre-racket-examples --examples-dir pkgs/pre-racket-test/examples
 ```
 
 Requiring a `#lang pre-racket`, `#lang pre-racket/base`, or `#lang pre-racket/kernel` module from
 Racket provides `wat` as a string. All three tiers share a single compiler
-pipeline in `private/`: hygienic expansion (`private/expand.rkt`), core AST
+pipeline in `pkgs/pre-racket-lib/private/`: hygienic expansion (`private/expand.rkt`), core AST
 parsing (`private/ast.rkt`), type/kind/linearity checking (`private/check.rkt`),
 a single lowering pass (`private/lower.rkt`) producing a shared structured
 `wasm-module` IR (`private/wasm-ir.rkt`), and pure WAT serialization
 (`private/wat.rkt`). Programmatic callers can use `compile-pre-racket` for WAT text,
 `compile-pre-racket-wasm` for the lowered `wasm-module`, or `compile-pre-racket-checked` for
-the `checked-module` from `main.rkt` (each accepting an optional `#:tier` of
+the `checked-module` through the `pre-racket` module (each accepting an optional `#:tier` of
 `'kernel`, `'base`, or `'main`), alongside public forwarding modules `pre-racket/wasm-ir`,
 `pre-racket/eval`, and `pre-racket/wat`. An independent source-level evaluator
 (`private/eval.rkt`, Path A)
@@ -59,32 +67,32 @@ interprets `checked-module` directly over an abstract linear heap with dynamic
 ownership and zero-leak checks, using an explicit outcome algebra
 (`eval-ok`, `eval-trap`, `eval-limit`). Because Path A shares front-end
 expansion and type checking with lowering but avoids Wasm slot/layout lowering,
-`tests/diff.rkt` uses it both as a dynamic linearity oracle (unconditionally)
+`pkgs/pre-racket-test/tests/diff.rkt` uses it both as a dynamic linearity oracle (unconditionally)
 and for A ↔ C differential testing against WABT (excluding fixed-page OOM
 exhaustion fixtures, which test bounded linear memory). The generated Wasm exports monomorphic functions whose inputs
 and outputs are all `i32` scalars, including functions with zero inputs or
 multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 `nested-demo`.
 
-Each file below can replace `examples/demo.rkt` in the commands above.
+Each file below can replace `pkgs/pre-racket-test/examples/demo.rkt` in the commands above.
 
 | Example | What it demonstrates |
 | :--- | :--- |
-| [Boxes and ownership](examples/demo.rkt) | The box lifecycle, polymorphic helpers, and nested ownership |
-| [Struct fields](examples/struct-fields.rkt) | Reading and overwriting a copyable field, swapping an owned box, and freeing both boxes |
-| [Finite types](examples/finite-types.rkt) | A three-way tag-only sum and matching with explicit tags or in tag order |
-| [Kernel core](examples/kernel-core.rkt) | Explicit core forms, positional instantiation, and signed and unsigned comparisons |
-| [Views and borrowing](examples/views-and-borrowing.rkt) | Read-only traversal, returned subviews, and nested borrowing |
-| [In-place reuse](examples/in-place-reuse-and-macros.rkt) | Allocation-free list reversal, writeback elision, and a hygienic macro |
-| [Niche layouts and zero-size values](examples/niche-and-zst.rkt) | Tag elision, zero-size boxes, and logical arity |
-| [TLV decoder](examples/tlv-decoder.rkt) | Consuming and read-only decoders for valid and truncated input |
-| [Scalar refinements](examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
-| [Vectors and TLV](examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
-| [Vector slices](examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
-| [Linear pipeline](examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
-| [Patterns and defines](examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
-| [Slices and ranges](examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
-| [List operations](examples/list-ops.rkt) | Static heterogeneous `List` `cons`, `split-at`, `append`/`append*`, parametric `flatten`, and `c[ad]{1,4}r` on owned and `View` lists |
+| [Boxes and ownership](pkgs/pre-racket-test/examples/demo.rkt) | The box lifecycle, polymorphic helpers, and nested ownership |
+| [Struct fields](pkgs/pre-racket-test/examples/struct-fields.rkt) | Reading and overwriting a copyable field, swapping an owned box, and freeing both boxes |
+| [Finite types](pkgs/pre-racket-test/examples/finite-types.rkt) | A three-way tag-only sum and matching with explicit tags or in tag order |
+| [Kernel core](pkgs/pre-racket-test/examples/kernel-core.rkt) | Explicit core forms, positional instantiation, and signed and unsigned comparisons |
+| [Views and borrowing](pkgs/pre-racket-test/examples/views-and-borrowing.rkt) | Read-only traversal, returned subviews, and nested borrowing |
+| [In-place reuse](pkgs/pre-racket-test/examples/in-place-reuse-and-macros.rkt) | Allocation-free list reversal, writeback elision, and a hygienic macro |
+| [Niche layouts and zero-size values](pkgs/pre-racket-test/examples/niche-and-zst.rkt) | Tag elision, zero-size boxes, and logical arity |
+| [TLV decoder](pkgs/pre-racket-test/examples/tlv-decoder.rkt) | Consuming and read-only decoders for valid and truncated input |
+| [Scalar refinements](pkgs/pre-racket-test/examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
+| [Vectors and TLV](pkgs/pre-racket-test/examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
+| [Vector slices](pkgs/pre-racket-test/examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
+| [Linear pipeline](pkgs/pre-racket-test/examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
+| [Patterns and defines](pkgs/pre-racket-test/examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
+| [Slices and ranges](pkgs/pre-racket-test/examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
+| [List operations](pkgs/pre-racket-test/examples/list-ops.rkt) | Static heterogeneous `List` `cons`, `split-at`, `append`/`append*`, parametric `flatten`, and `c[ad]{1,4}r` on owned and `View` lists |
 
 ## Read and run the examples
 
@@ -105,20 +113,20 @@ run_wasm() {
 ### 1. See what runs at compile time
 
 ```sh
-run_wasm examples/module-quickstart/app.rkt
+run_wasm pkgs/pre-racket-test/examples/module-quickstart/app.rkt
 # main() => i32:42
 ```
 
-Read [`app.rkt`](examples/module-quickstart/app.rkt) first. Its `for-syntax`
-import lets the macro use a [Racket helper](examples/module-quickstart/helper.rkt)
+Read [`app.rkt`](pkgs/pre-racket-test/examples/module-quickstart/app.rkt) first. Its `for-syntax`
+import lets the macro use a [Racket helper](pkgs/pre-racket-test/examples/module-quickstart/helper.rkt)
 to turn `"10101"` into `21`. Its ordinary `require` brings in the PreRacket
-[library's `twice`](examples/module-quickstart/lib.rkt), which runs in Wasm.
+[library's `twice`](pkgs/pre-racket-test/examples/module-quickstart/lib.rkt), which runs in Wasm.
 There is one Wasm module, exporting only `main` and with no Wasm imports.
 Inspect `"$out/app.wat"` to see the constant and the internal function call.
 
 ### 2. Follow a box across the same boundary
 
-In [`tests/box101-two-file.rkt`](tests/box101-two-file.rkt), read
+In [`box101-two-file.rkt`](pkgs/pre-racket-test/tests/box101-two-file.rkt), read
 `box-lib-source` and `box-app-source` before the test harness. The library
 takes `41` out of the box and puts `42` back into the same storage. The
 entry receives the box back, takes its value, and frees the empty box.
@@ -127,21 +135,21 @@ original box to the library twice. PreRacket rejects the second use and
 points to the box argument at the macro call.
 
 ```sh
-PRE_RACKET_REQUIRE_WABT=1 raco test tests/box101-two-file.rkt
+PRE_RACKET_REQUIRE_WABT=1 raco test pkgs/pre-racket-test/tests/box101-two-file.rkt
 # 3 tests passed
 ```
 
 For an optional look at the same operations without surface macros,
-open [`kernel-core.rkt`](examples/kernel-core.rkt) and trace `put`, `view`,
+open [`kernel-core.rkt`](pkgs/pre-racket-test/examples/kernel-core.rkt) and trace `put`, `view`,
 `take`, and `debox` in `kernel-demo`.
 
 ### 3. Compare consuming and read-only code
 
 ```sh
-run_wasm examples/module-tlv/app.rkt
+run_wasm pkgs/pre-racket-test/examples/module-tlv/app.rkt
 ```
 
-Read [`module-tlv/app.rkt`](examples/module-tlv/app.rkt)'s `decode-records`
+Read [`module-tlv/app.rkt`](pkgs/pre-racket-test/examples/module-tlv/app.rkt)'s `decode-records`
 and `decode-records-view` side by side. One consumes and frees each list
 node; the other borrows the list and leaves freeing to the owner. Both
 call the same two scalar libraries. The five exported checks each return
@@ -156,7 +164,7 @@ call the same two scalar libraries. The five exported checks each return
 | Read-only pass over the two complete records | `(0, 2, 357)` |
 
 Status `1` means truncated input. The partial record contributes neither
-a record nor any bytes to the sum. See the [example README](examples/module-tlv/README.md)
+a record nor any bytes to the sum. See the [example README](pkgs/pre-racket-test/examples/module-tlv/README.md)
 for the roles of the two libraries.
 
 ## Core Model (v0.1.0)
@@ -391,7 +399,7 @@ as hygienic `syntax-rules` prelude macros.
   explicitly splices its single trailing `xs : (List ...)` onto the declared
   input channel with zero runtime overhead. `define` in `base` also supports
   irrefutable parameter destructuring (such as `(define (f (point x y) (list a b) . rest) ...)`).
-- **Static heterogeneous `List` operations** (`base`/`main` only; type-directed front-end elaboration onto kernel `let-values` / `list->values` / `list` with zero runtime overhead; see `examples/list-ops.rkt`):
+- **Static heterogeneous `List` operations** (`base`/`main` only; type-directed front-end elaboration onto kernel `let-values` / `list->values` / `list` with zero runtime overhead; see `pkgs/pre-racket-test/examples/list-ops.rkt`):
   - `(cons x xs)`: prepends `x : A` onto `xs : (List T1 ... Tn)` → `(List A T1 ... Tn)` (left-to-right, purely linear).
   - `(split-at xs k)`: splits `xs : (List T1 ... Tn)` or `(View (List T1 ... Tn))` at compile-time integer constant `0 <= k <= n` into `(Values (List T1 ... Tk) (List Tk+1 ... Tn))` (or the corresponding `(View ...)` pair).
   - `(append xs ...)` and `(append* xs ... xss)`: concatenate 0+ owned `List`s left-to-right (`append*` requires at least 1 argument and flattens one level of its trailing `List` of `List`s).
@@ -486,7 +494,7 @@ PreRacket provides erased compile-time non-negative integer indices (`Nat`), era
   - `vector-ref` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (View (Slice p A f e)) (Refine [i : i32] (and (>= i 0) (< i f))) (View A)))`
   - `vector-split-at` : splits a `(Slice P A f e)` at refined index `m` (`0 <= M <= f` prefix split or `f <= M <= f + e` suffix split) into disjoint `(Slice (Left κ P) ...)` and `(Slice (Right κ P) ...)` handles
   - `vector-append` : rejoins matching `(Slice (Left κ P) A fL eL)` and `(Slice (Right κ P) A fR eR)` back into `(Slice P A (+ fL fR) (+ eL eR))` when `Γ ⊢ (or (= eL 0) (= fR 0))`
-- **Zero-header, zero-copy Wasm layout**: lowers to a contiguous `cap * stride(A)`-byte allocation with zero header words, zero runtime bounds checks, constant-folded offsets for literal indices, zero `i32.store` instructions on `vector-ref`, zero loads/stores/allocations for `vector-split-at` (`left = v`, `right = v + m * stride`) and `vector-append` (drops `right`, returns `left`), and zero allocator calls/memory traffic for ZST or `cap = 0` vectors. See `examples/vectors-and-tlv.rkt` and `examples/vector-slices.rkt`.
+- **Zero-header, zero-copy Wasm layout**: lowers to a contiguous `cap * stride(A)`-byte allocation with zero header words, zero runtime bounds checks, constant-folded offsets for literal indices, zero `i32.store` instructions on `vector-ref`, zero loads/stores/allocations for `vector-split-at` (`left = v`, `right = v + m * stride`) and `vector-append` (drops `right`, returns `left`), and zero allocator calls/memory traffic for ZST or `cap = 0` vectors. See `pkgs/pre-racket-test/examples/vectors-and-tlv.rkt` and `pkgs/pre-racket-test/examples/vector-slices.rkt`.
 
 ### Read-Only Borrowing (`View`, `view`, `box-ref`)
 
@@ -638,14 +646,14 @@ macro definitions):
 
 Top-level `syntax-parse` transformers in `#lang pre-racket/base` and `#lang pre-racket`
 can import ordinary Racket helper modules at phase 1 with `(require (for-syntax ...))`.
-See the standalone two-file example in [`examples/for-syntax-helper/`](examples/for-syntax-helper/)
-(kept outside `examples/*.rkt` so it does not affect the auto-generated `examples/wat/*.wat`
+See the standalone two-file example in [`pkgs/pre-racket-test/examples/for-syntax-helper/`](pkgs/pre-racket-test/examples/for-syntax-helper/)
+(kept outside `pkgs/pre-racket-test/examples/*.rkt` so it does not affect the auto-generated `pkgs/pre-racket-test/examples/wat/*.wat`
 snapshots):
 
-- [`examples/for-syntax-helper/helper.rkt`](examples/for-syntax-helper/helper.rkt) (`#lang racket/base`)
+- [`pkgs/pre-racket-test/examples/for-syntax-helper/helper.rkt`](pkgs/pre-racket-test/examples/for-syntax-helper/helper.rkt) (`#lang racket/base`)
   exports `pack-flags`, a host Racket function that folds bit indices into an integer mask at
   compile time (phase 1).
-- [`examples/for-syntax-helper/program.rkt`](examples/for-syntax-helper/program.rkt) (`#lang pre-racket/base`)
+- [`pkgs/pre-racket-test/examples/for-syntax-helper/program.rkt`](pkgs/pre-racket-test/examples/for-syntax-helper/program.rkt) (`#lang pre-racket/base`)
   imports it with `(require (for-syntax "helper.rkt"))`, calls `pack-flags` inside a
   `syntax-parse` macro (`add-flags`), and splices the resulting integer literal into
   PreRacket `(i32+ x 37)` code.
@@ -657,11 +665,11 @@ imported `for-syntax` helpers execute trusted host Racket code during compilatio
 while the compiled Wasm module remains completely independent of Racket.
 
 With the repository linked (see [Run the prototype](#run-the-prototype)), `cd`
-into `examples/for-syntax-helper` from the repository root (or skip `cd` if you
+into `pkgs/pre-racket-test/examples/for-syntax-helper` from the repository root (or skip `cd` if you
 copied `helper.rkt` and `program.rkt` into a fresh directory) and run:
 
 ```sh
-cd examples/for-syntax-helper   # skip if already in a fresh directory containing both files
+cd pkgs/pre-racket-test/examples/for-syntax-helper   # skip if already in a fresh directory containing both files
 racket program.rkt > /tmp/for-syntax-helper.wat
 wat2wasm /tmp/for-syntax-helper.wat -o /tmp/for-syntax-helper.wasm
 wasm-validate /tmp/for-syntax-helper.wasm
@@ -673,7 +681,7 @@ wasm-objdump -h /tmp/for-syntax-helper.wasm
 
 #### One PreRacket library and one Racket helper
 
-The [three-file quickstart](examples/module-quickstart/) shows one entry
+The [three-file quickstart](pkgs/pre-racket-test/examples/module-quickstart/) shows one entry
 file and one directly required PreRacket library, compiled into one Wasm
 module. An entry can directly require several relative PreRacket libraries,
 either in one `require` or in separate `require` forms. Each library keeps its
@@ -682,13 +690,13 @@ the later import reports a conflict. Repeating a normalized library path
 also reports an error. Libraries cannot in turn require other PreRacket
 libraries at runtime; compile-time Racket helpers are still supported.
 
-In [`app.rkt`](examples/module-quickstart/app.rkt), the two imports do different jobs:
+In [`app.rkt`](pkgs/pre-racket-test/examples/module-quickstart/app.rkt), the two imports do different jobs:
 
 - **Compile time:** `(require (for-syntax "helper.rkt"))` lets the macro use
-  [ordinary Racket](examples/module-quickstart/helper.rkt) to parse `"10101"`
+  [ordinary Racket](pkgs/pre-racket-test/examples/module-quickstart/helper.rkt) to parse `"10101"`
   as binary. The macro expands `(double-bits "10101")` to `(twice 21)`.
 - **Runtime:** `(require "lib.rkt")` makes the PreRacket function
-  [`twice`](examples/module-quickstart/lib.rkt) available through the library’s
+  [`twice`](pkgs/pre-racket-test/examples/module-quickstart/lib.rkt) available through the library’s
   `(provide twice)`. Wasm calls it internally. Only the entry file’s `main`
   is exported. No Racket runtime is needed.
 
@@ -701,7 +709,7 @@ WABT on `PATH`, run from the repository root:
 
 ```sh
 out=$(mktemp -d)
-racket examples/module-quickstart/app.rkt > "$out/app.wat"
+racket pkgs/pre-racket-test/examples/module-quickstart/app.rkt > "$out/app.wat"
 wat2wasm "$out/app.wat" -o "$out/app.wasm"
 wasm-validate "$out/app.wasm"
 wasm-interp "$out/app.wasm" --run-all-exports
@@ -710,7 +718,7 @@ wasm-objdump -x "$out/app.wasm"
 # Expected: Export[1] with only "main", no Import section
 ```
 
-The [TLV decoder](examples/module-tlv/) uses two direct libraries: one tracks
+The [TLV decoder](pkgs/pre-racket-test/examples/module-tlv/) uses two direct libraries: one tracks
 each payload byte, and the other adds completed payloads to the total. The
 entry keeps the recursive structs and owns the byte list. All five checks
 run in one Wasm module.

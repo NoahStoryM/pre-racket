@@ -2,7 +2,7 @@
 
 (require racket/list
          racket/match
-         "../../private/wasm-ir.rkt")
+         pre-racket/private/wasm-ir)
 
 (provide eliminate-self-tail)
 

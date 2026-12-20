@@ -1,5 +1,5 @@
 #lang racket/base
-(require racket/list rackunit "../../tests/support.rkt" "../../private/eval.rkt" "../../private/wat.rkt")
+(require racket/list rackunit "../../pkgs/pre-racket-test/tests/support.rkt" pre-racket/private/eval pre-racket/private/wat)
 
 ;; Oracle: materialize initialized slots, with no knowledge of compiler types.
 (define (slots cap f) (append (make-list f #t) (make-list (- cap f) #f)))

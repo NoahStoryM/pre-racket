@@ -5,7 +5,7 @@
 The implementer saw the §6 task card, the Wasm structure declarations and
 a handwritten countdown example. The reviewer had access to both passes.
 A later compatibility edit chose $tail as the first fresh label because
-tests/wasm-opt.rkt checks that spelling. We kept that check.
+`pkgs/pre-racket-test/tests/wasm-opt.rkt` checks that spelling. We kept that check.
 
 ## Reproduce from the repository root
 
@@ -47,7 +47,7 @@ In private/wasm-opt.rkt temporarily require
 `"../experiments/tail/candidate.rkt"` and in optimize-wasm-func replace only
 the call to optimize-self-tail-recursion with eliminate-self-tail. Leave
 optimize-locals and the production pass definition alone. Run the strict
-tests/wasm-opt.rkt and tests/examples.rkt suites without refreshing snapshots.
+the test package’s `tests/wasm-opt.rkt` and `tests/examples.rkt` suites without refreshing snapshots.
 
 All seven optimizer tests and 14 example execution cases passed. The
 remaining snapshot test failed on three of 15 examples. The following

@@ -1,5 +1,5 @@
 #lang racket/base
-(require rackunit racket/match "candidate.rkt" "../../private/wasm-ir.rkt")
+(require rackunit racket/match "candidate.rkt" pre-racket/private/wasm-ir)
 (provide make-order-module)
 
 ;; Calling "run" once must return 9, 4, 12. The global records the
