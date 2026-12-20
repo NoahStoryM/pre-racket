@@ -108,6 +108,28 @@ keeps the component's ordinary requirements and the separate relation.
 Multi-result clauses retain declared order and ownership; use a `Π`
 parameter to name an entry observation.
 
+A static predicate can use `(boolean=? P Q)` for two Boolean expressions.
+`(if P A B)` requires a Boolean condition and two branches of the same
+observation sort, either both Boolean or both `i32`. All three expressions
+are checked, even if the guard is known. In addition to Boolean logic and
+plain word observations in ordinary value refinements, scoped signatures
+retain their checked machine arithmetic dialect. Example:
+
+```racket
+(: flag-and-code
+   (Π ([flag : Boolean])
+      (Refine ([out : Boolean] [code : i32])
+        (and (boolean=? out flag)
+             (i32= code (if flag 1 9))))))
+(define (flag-and-code flag)
+  (if flag (values flag 1) (values flag 9)))
+```
+
+Conditionals use branch-local facts. Solver resource limits can yield an
+unproved obligation; predicate syntax never executes user code or introduces
+checks at runtime. Base also provides the executable signature
+`(→ Boolean Boolean Boolean)` for `boolean=?`; it is not polymorphic equality.
+
 Word and Boolean observations remain separate. The bounded Boolean logic in
 scoped clauses is still pure and only describes already evaluated values:
 it cannot invoke user functions or read or consume resources. The existing

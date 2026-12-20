@@ -694,6 +694,11 @@
                           [(s32<) '<] [(s32<=) '<=] [(s32>) '>] [(s32>=) '>=]
                           [(i32=) '=] [(i32!=) '!=]))
                       (hash-set! bool-facts expr (pred-cmp cmp-op va vb)))]
+                   [(boolean=?)
+                    (define a (hash-ref bool-facts (car args) 'none))
+                    (define b (hash-ref bool-facts (cadr args) 'none))
+                    (unless (or (eq? a 'none) (eq? b 'none))
+                      (hash-set! bool-facts expr (pred-boolean=? a b)))]
                    [(not)
                     (define sub-f (hash-ref bool-facts (car args) 'none))
                     (unless (eq? sub-f 'none)

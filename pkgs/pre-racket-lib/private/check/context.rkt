@@ -384,14 +384,12 @@
       [_ g])))
 
 (define (value-refinement-fact ctx type self)
-  (match (walk-norm ctx type)
-    [`(Refine i32 ,_ ,pred)
-     (ast-pred->solver-pred pred #f self (λ (e) (resolve-nat ctx e)))]
-    [`(Refine Boolean ,_ ,pred)
-     (ast-pred->solver-pred pred #f #f #:truth self
-                           #:truth-var
-                           (λ (id) (hash-ref! (check-ctx-binder-bool-facts ctx)
-                                              id fresh-Boolean-proposition)))]))
+  (match-define `(Refine ,base ,_ ,pred) (walk-norm ctx type))
+  (ast-pred->solver-pred pred #f (and (eq? base 'i32) self) (λ (e) (resolve-nat ctx e))
+                        #:truth (and (eq? base 'Boolean) self)
+                        #:truth-var
+                        (λ (id) (hash-ref! (check-ctx-binder-bool-facts ctx)
+                                           id fresh-Boolean-proposition))))
 
 (define (gamma-add-binder ctx gamma binder type)
   (define g1 (gamma-add-slice-bounds ctx gamma type))
