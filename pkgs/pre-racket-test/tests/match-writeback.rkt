@@ -8,11 +8,11 @@
          racket/string
          racket/system
          rackunit
-         "../eval.rkt"
-         "../main.rkt"
-         "../private/lower.rkt"
-         "../private/wasm-ir.rkt"
-         "../private/wat.rkt"
+         pre-racket/eval
+         pre-racket
+         pre-racket/private/lower
+         pre-racket/private/wasm-ir
+         pre-racket/private/wat
          "support.rkt")
 
 (define (collect-mem-offsets instrs op)
@@ -387,7 +387,7 @@
                         (cdr entry)
                         (format "opt?=~a Path A ↔ Path C mismatch for ~a" opt? (car entry))))))))
 
-(define-runtime-path mw-repo-root "..")
+(define mw-repo-root (collection-path "pre-racket"))
 
 (define (eval-lang-source src)
   (define in (open-input-string src))

@@ -2,14 +2,14 @@
 
 (require racket/match
          racket/port
-         "../private/wasm-ir.rkt"
+         pre-racket/private/wasm-ir
          racket/runtime-path
          racket/string
          rackunit
-         "../main.rkt"
+         pre-racket
          "support.rkt")
 
-(define-runtime-path language-path "../private/language.rkt")
+(define language-path (collection-file-path "language.rkt" "pre-racket" "private"))
 
 ;; Expand and compile a #lang pre-racket source string with reader source locations.
 (define (compile-pre-racket-source source [source-name 'macro-example])

@@ -7,11 +7,11 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../eval.rkt"
+         pre-racket
+         pre-racket/eval
          (only-in "support.rkt" require-or-find-wabt))
 
-(define-runtime-path repo-root "..")
+(define repo-root (collection-path "pre-racket"))
 
 (define-values (wat2wasm wasm-validate wasm-interp)
   (require-or-find-wabt "set-bang Path C checks"))

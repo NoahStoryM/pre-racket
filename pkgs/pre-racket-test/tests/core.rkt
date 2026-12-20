@@ -2,10 +2,10 @@
 
 (require racket/match
          rackunit
-         "../private/ast.rkt"
-         "../private/types.rkt"
-         "../private/structs.rkt"
-         "../private/wasm-ir.rkt"
+         pre-racket/private/ast
+         pre-racket/private/types
+         pre-racket/private/structs
+         pre-racket/private/wasm-ir
          "support.rkt")
 
 (module+ test

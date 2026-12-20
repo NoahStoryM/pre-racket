@@ -1,12 +1,12 @@
 #lang racket/base
 
 (require rackunit
-         "../main.rkt"
-         "../eval.rkt"
-         "../private/refine.rkt"
-         "../private/types.rkt"
-         "../private/structs.rkt"
-         "../private/wasm-ir.rkt"
+         pre-racket
+         pre-racket/eval
+         pre-racket/private/refine
+         pre-racket/private/types
+         pre-racket/private/structs
+         pre-racket/private/wasm-ir
          "support.rkt")
 
 (define (check-rejected forms pattern #:tier [tier 'main])

@@ -13,20 +13,21 @@
          racket/system
          rackunit
          (only-in setup/dirs find-config-dir)
-         "../main.rkt"
-         "../eval.rkt"
-         "../private/ast.rkt"
-         "../private/check.rkt"
-         "../private/wasm-ir.rkt"
-         "../private/wasm-opt.rkt"
-         "../wat.rkt"
+         pre-racket
+         pre-racket/eval
+         pre-racket/private/ast
+         pre-racket/private/check
+         pre-racket/private/wasm-ir
+         pre-racket/private/wasm-opt
+         pre-racket/wat
          (only-in "support.rkt"
                   wasm-has-import-section?
                   assemble-wat-with-wabt))
 
-(define-runtime-path repo-root "..")
-(define-runtime-path wasm-ir-path "../private/wasm-ir.rkt")
-(define-runtime-path wasm-opt-path "../private/wasm-opt.rkt")
+(define repo-root (collection-path "pre-racket"))
+(define wasm-ir-path (collection-file-path "wasm-ir.rkt" "pre-racket" "private"))
+(define wasm-opt-path (collection-file-path "wasm-opt.rkt" "pre-racket" "private"))
+(define-runtime-path fixtures-root "..")
 (define test-base-ns (current-namespace))
 
 ;; The Catalog invokes Racket by path without putting its bin directory on PATH.
@@ -375,7 +376,7 @@ DECLARATION-LIB
 
   (test-case "README three-file Quickstart runs through the CLI and Path A"
     (define example "examples/module-quickstart/app.rkt")
-    (define-values (tier forms) (read-file-forms (build-path repo-root example)))
+    (define-values (tier forms) (read-file-forms (build-path fixtures-root example)))
     (define expected (list (cons "main" (eval-ok '(42)))))
     (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked forms #:tier tier))
                   expected)
@@ -385,8 +386,8 @@ DECLARATION-LIB
      '()
      (lambda (dir _links)
        (make-file-or-directory-link (simplify-path repo-root) (build-path dir "pre-racket"))
-       ;; Run the repository file from the root exactly as shown in the README.
-       (define wat (run-with-pltcollects repo-root dir "racket" example))
+       ;; Run the packaged quickstart from its fixture root.
+       (define wat (run-with-pltcollects fixtures-root dir "racket" example))
        (check-equal? wat (wasm-module->wat wasm))
        (define-values (bytes result)
          (assemble-wat-with-wabt wat #:suite-label "module-quickstart"))
@@ -395,7 +396,7 @@ DECLARATION-LIB
          (check-equal? (output-lines result) '("main() => i32:42"))))))
 
   (test-case "TLV example links two direct libraries for consuming and View decoders"
-    (define example-dir (build-path repo-root "examples" "module-tlv"))
+    (define example-dir (build-path fixtures-root "examples" "module-tlv"))
     (define exports '("check-ok" "check-truncated" "check-empty" "check-tag-only" "check-ok-view"))
     (with-temp-tree
      (for/list ([name (in-list '("app.rkt" "payload.rkt" "accounting.rkt"))])

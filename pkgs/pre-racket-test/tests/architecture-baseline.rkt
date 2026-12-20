@@ -1,7 +1,7 @@
 #lang racket/base
 
 (require rackunit file/sha1
-         "../main.rkt" "../private/eval.rkt" "support.rkt")
+         pre-racket pre-racket/private/eval "support.rkt")
 
 ;; Record code generation separately from the semantic assertions. A change to
 ;; optimization policy should not require preserving a historical WAT digest.

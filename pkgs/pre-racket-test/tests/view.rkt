@@ -6,13 +6,13 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../eval.rkt"
-         "../private/ast.rkt"
-         "../private/types.rkt"
-         "../private/check.rkt"
-         "../private/lower.rkt"
-         "../private/wasm-ir.rkt"
+         pre-racket
+         pre-racket/eval
+         pre-racket/private/ast
+         pre-racket/private/types
+         pre-racket/private/check
+         pre-racket/private/lower
+         pre-racket/private/wasm-ir
          "support.rkt")
 
 (define (compile-kernel forms)

@@ -6,11 +6,11 @@
          racket/string
          racket/system
          rackunit
-         "../private/wasm-ir.rkt"
-         "../private/wat.rkt"
+         pre-racket/private/wasm-ir
+         pre-racket/private/wat
          "support.rkt")
 
-(define-runtime-path repo-root "..")
+(define repo-root (collection-path "pre-racket"))
 
 (define (run tool . args)
   (define out (open-output-string))

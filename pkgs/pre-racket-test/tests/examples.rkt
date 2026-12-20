@@ -7,8 +7,8 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../eval.rkt"
+         pre-racket
+         pre-racket/eval
          "../private/examples-wat.rkt"
          "support.rkt")
 

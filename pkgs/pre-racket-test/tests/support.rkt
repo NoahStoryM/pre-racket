@@ -7,7 +7,7 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt")
+         pre-racket)
 
 (provide compile-datums compile-datums-wasm compile-datums-checked demo-wat demo-wasm demo-checked polymorphic-program climb-program
          copy-operations copy-kind-program structure-program struct-match-program

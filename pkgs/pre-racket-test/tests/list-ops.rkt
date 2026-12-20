@@ -6,8 +6,8 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../eval.rkt"
+         pre-racket
+         pre-racket/eval
          "support.rkt")
 
 (define (compile-datums forms #:tier [tier 'main] #:opt? [opt? #t])

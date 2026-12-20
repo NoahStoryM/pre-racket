@@ -13,9 +13,9 @@
          racket/string
          racket/system
          rackunit
-         "../../../main.rkt"
+         pre-racket
          "../../../eval.rkt"
-         "../../../tests/support.rkt")
+         "../../../pkgs/pre-racket-test/tests/support.rkt")
 
 (define-runtime-path pre-racket-src "../pre-racket.rkt")
 (define-runtime-path fixtures-path "../fixtures.json")

@@ -1,10 +1,10 @@
 #lang racket/base
 
 (require rackunit racket/set
-         "../main.rkt" "../private/eval.rkt"
-         "../private/ast.rkt" "../private/check.rkt" "../private/lower.rkt"
-         "../wasm-ir.rkt" "../wat.rkt"
-         (only-in "../private/wasm-opt.rkt" current-wasm-opt?)
+         pre-racket pre-racket/private/eval
+         pre-racket/private/ast pre-racket/private/check pre-racket/private/lower
+         pre-racket/wasm-ir pre-racket/wat
+         (only-in pre-racket/private/wasm-opt current-wasm-opt?)
          "support.rkt")
 
 (define fixture

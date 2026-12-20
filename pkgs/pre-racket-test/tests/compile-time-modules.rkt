@@ -7,15 +7,15 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../eval.rkt"
+         pre-racket
+         pre-racket/eval
          (only-in "support.rkt"
                   wasm-has-import-section?
                   output-has-exact-line?
                   [assemble-wat-with-wabt support:assemble-wat-with-wabt]
                   [run-wat-with-wabt support:run-wat-with-wabt]))
 
-(define-runtime-path repo-root "..")
+(define repo-root (collection-path "pre-racket"))
 
 (define (assemble-wat-with-wabt wat #:run? [run? #t])
   (support:assemble-wat-with-wabt wat #:run? run? #:suite-label "tests/compile-time-modules.rkt"))

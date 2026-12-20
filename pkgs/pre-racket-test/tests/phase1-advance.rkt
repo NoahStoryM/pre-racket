@@ -2,14 +2,14 @@
 
 (require racket/file racket/match racket/port racket/string racket/system
          rackunit
-         "../main.rkt" "../eval.rkt"
-         (only-in "../private/ast.rkt" binding parse-module)
-         (only-in "../private/check/context.rkt"
+         pre-racket pre-racket/eval
+         (only-in pre-racket/private/ast binding parse-module)
+         (only-in pre-racket/private/check/context
                   make-check-ctx check-ctx-extra-gamma-cell bstate-live bstate-live-type)
-         (only-in "../private/check/unify.rkt" join-branch-states!)
-         (only-in "../private/refine.rkt" lin-var lin-const pred-eq
+         (only-in pre-racket/private/check/unify join-branch-states!)
+         (only-in pre-racket/private/refine lin-var lin-const pred-eq
                   ast-pred->solver-pred refine-prove)
-         (only-in "../private/types.rkt" refine-self refine-var)
+         (only-in pre-racket/private/types refine-self refine-var)
          "support.rkt")
 
 (define advance

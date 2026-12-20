@@ -6,14 +6,14 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../eval.rkt"
-         "../private/types.rkt"
-         "../private/wasm-ir.rkt"
-         "../wat.rkt"
+         pre-racket
+         pre-racket/eval
+         pre-racket/private/types
+         pre-racket/private/wasm-ir
+         pre-racket/wat
          "support.rkt")
 
-(define-runtime-path repo-root "..")
+(define repo-root (collection-path "pre-racket"))
 
 (define-values (wat2wasm wasm-validate wasm-interp)
   (require-or-find-wabt "slice1b Path C checks"))

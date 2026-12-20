@@ -1,5 +1,5 @@
 #lang racket/base
-(require rackunit "support.rkt" "../private/eval.rkt")
+(require rackunit "support.rkt" pre-racket/private/eval)
 
 (define (program body)
   `((: run (→ i32)) (define (run) ,@body)))

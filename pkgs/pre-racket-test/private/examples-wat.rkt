@@ -6,7 +6,7 @@
          racket/port
          racket/runtime-path
          racket/string
-         "../main.rkt")
+         pre-racket)
 
 (provide examples-dir
          examples-wat-dir
@@ -31,11 +31,14 @@
        string<?)
       '()))
 
-(define (list-example-basenames)
-  (list-basenames-with-ext examples-dir ".rkt"))
+(define shipped-basenames
+  '("demo" "finite-types" "in-place-reuse-and-macros" "kernel-core" "linear-pipeline" "list-ops" "niche-and-zst" "pattern-and-defines" "refine-scalar" "slices-and-ranges" "struct-fields" "tlv-decoder" "vector-slices" "vectors-and-tlv" "views-and-borrowing"))
 
-(define (list-wat-basenames)
-  (list-basenames-with-ext examples-wat-dir ".wat"))
+(define (list-example-basenames [source examples-dir])
+  (list-basenames-with-ext source ".rkt"))
+
+(define (list-wat-basenames [source examples-dir])
+  (list-basenames-with-ext (build-path source "wat") ".wat"))
 
 (define (parse-lang-tier line path)
   (define trimmed (string-trim (if (eof-object? line) "" line)))
@@ -62,8 +65,8 @@
       (define forms (port->list (λ (p) (read-syntax path p)) in))
       (values tier forms))))
 
-(define (render-example-wat basename)
-  (define rkt-path (build-path examples-dir (format "~a.rkt" basename)))
+(define (render-example-wat basename [source examples-dir])
+  (define rkt-path (build-path source (format "~a.rkt" basename)))
   (define-values (tier forms) (read-example-tier-and-forms rkt-path))
   (define wat (compile-pre-racket forms #:tier tier #:opt? #t))
   (define header
@@ -86,10 +89,17 @@
        (format "line ~a differs:\n  expected: ~s\n  actual:   ~s" i (car es) (car as))]
       [else (loop (add1 i) (cdr es) (cdr as))])))
 
-(define (check-examples-wat)
-  (define expected-names (list-example-basenames))
-  (define existing-wat-names (list-wat-basenames))
-  (define issues '())
+(define (check-examples-wat [source examples-dir])
+  (define expected-names (list-example-basenames source))
+  (define existing-wat-names (list-wat-basenames source))
+  (define issues
+    (append
+     (if (null? expected-names) (list (format "no example sources found in ~a" source)) '())
+     (if (and (equal? source examples-dir)
+              (not (equal? expected-names shipped-basenames)))
+         (list (format "unexpected installed example inventory: expected ~s, got ~s"
+                       shipped-basenames expected-names))
+         '())))
   (for ([stale (in-list existing-wat-names)]
         #:unless (member stale expected-names))
     (set! issues
@@ -97,8 +107,8 @@
                         stale stale)
                 issues)))
   (for ([name (in-list expected-names)])
-    (define wat-path (build-path examples-wat-dir (format "~a.wat" name)))
-    (define expected (render-example-wat name))
+    (define wat-path (build-path source "wat" (format "~a.wat" name)))
+    (define expected (render-example-wat name source))
     (cond
       [(not (file-exists? wat-path))
        (set! issues
@@ -114,21 +124,25 @@
   (define ordered (reverse issues))
   (values (null? ordered) ordered))
 
-(define (sync-examples-wat! #:check? [check? #f])
+(define (sync-examples-wat! #:check? [check? #f] #:examples-dir [source #f])
   (cond
-    [check? (check-examples-wat)]
+    [check? (check-examples-wat (or source examples-dir))]
     [else
-     (make-directory* examples-wat-dir)
-     (define expected-names (list-example-basenames))
-     (define existing-wat-names (list-wat-basenames))
+     (unless source
+       (error 'pre-racket-examples "regeneration needs an explicit --examples-dir"))
+     (define expected-names (list-example-basenames source))
+     (when (null? expected-names)
+       (error 'pre-racket-examples "no example sources found in ~a" source))
+     (define existing-wat-names (list-wat-basenames source))
+     (make-directory* (build-path source "wat"))
      (define removed '())
      (for ([stale (in-list existing-wat-names)]
            #:unless (member stale expected-names))
-       (delete-file (build-path examples-wat-dir (format "~a.wat" stale)))
+       (delete-file (build-path source "wat" (format "~a.wat" stale)))
        (set! removed (cons stale removed)))
      (for ([name (in-list expected-names)])
-       (define wat-path (build-path examples-wat-dir (format "~a.wat" name)))
-       (define content (render-example-wat name))
+       (define wat-path (build-path source "wat" (format "~a.wat" name)))
+       (define content (render-example-wat name source))
        (call-with-output-file wat-path #:exists 'truncate
          (λ (out) (display content out))))
      (values #t (list (length expected-names) (reverse removed)))]))
@@ -136,28 +150,32 @@
 (module+ raco-command
   (require racket/cmdline)
   (define check? #f)
+  (define source #f)
   (command-line
    #:program "raco pre-racket-examples"
    #:once-each
    [("--check")
     "Verify examples/wat/*.wat match examples/*.rkt without writing files"
     (set! check? #t)]
+   [("--examples-dir") dir
+    "Use this directory instead of the installed example sources (required to regenerate)"
+    (set! source (path->complete-path dir))]
    #:args ()
    (void))
   (cond
     [check?
-     (define-values (ok? issues) (sync-examples-wat! #:check? #t))
+     (define-values (ok? issues) (sync-examples-wat! #:check? #t #:examples-dir source))
      (cond
        [ok?
         (printf "All ~a examples/wat/*.wat snapshots are up to date.\n"
-                (length (list-example-basenames)))]
+                (length (list-example-basenames (or source examples-dir))))]
        [else
         (for ([msg (in-list issues)])
           (eprintf "ERROR: ~a\n" msg))
-        (eprintf "Run `raco pre-racket-examples` to regenerate examples/wat/*.wat.\n")
+        (eprintf "Use `raco pre-racket-examples --examples-dir DIR` to regenerate from a writable example tree.\n")
         (exit 1)])]
     [else
-     (define-values (_ok info) (sync-examples-wat! #:check? #f))
+     (define-values (_ok info) (sync-examples-wat! #:check? #f #:examples-dir source))
      (define count (car info))
      (define removed (cadr info))
      (for ([stale (in-list removed)])

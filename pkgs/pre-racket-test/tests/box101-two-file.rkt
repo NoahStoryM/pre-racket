@@ -22,16 +22,16 @@
          racket/runtime-path
          racket/string
          rackunit
-         "../main.rkt"
-         "../private/eval.rkt"
-         "../private/wasm-ir.rkt"
-         "../private/wat.rkt"
+         pre-racket
+         pre-racket/private/eval
+         pre-racket/private/wasm-ir
+         pre-racket/private/wat
          (only-in "support.rkt"
                   wasm-has-import-section?
                   assemble-wat-with-wabt))
 
-(define-runtime-path repo-root "..")
-(define-runtime-path wasm-ir-path "../private/wasm-ir.rkt")
+(define repo-root (collection-path "pre-racket"))
+(define wasm-ir-path (collection-file-path "wasm-ir.rkt" "pre-racket" "private"))
 (define test-base-ns (current-namespace))
 
 (define (output-lines text)

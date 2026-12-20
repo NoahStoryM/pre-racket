@@ -6,12 +6,12 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../private/ast.rkt"
-         "../private/check.rkt"
-         "../private/eval.rkt"
-         "../private/structs.rkt"
-         "../private/types.rkt"
+         pre-racket
+         pre-racket/private/ast
+         pre-racket/private/check
+         pre-racket/private/eval
+         pre-racket/private/structs
+         pre-racket/private/types
          "support.rkt")
 
 (define (compile-datums-opt forms #:opt? opt?)

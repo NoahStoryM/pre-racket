@@ -7,13 +7,13 @@
          racket/string
          racket/system
          rackunit
-         "../main.rkt"
-         "../wasm-ir.rkt"
-         "../eval.rkt"
-         "../wat.rkt"
+         pre-racket
+         pre-racket/wasm-ir
+         pre-racket/eval
+         pre-racket/wat
          (only-in "support.rkt" require-or-find-wabt))
 
-(define-runtime-path repo-root "..")
+(define repo-root (collection-path "pre-racket"))
 
 (define (run-tool tool . args)
   (define out (open-output-string))

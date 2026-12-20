@@ -22,14 +22,14 @@
          racket/string
          racket/system
          rackunit
-         "../private/ast.rkt"
-         "../private/check.rkt"
-         "../private/eval.rkt"
-         "../private/lower.rkt"
-         "../main.rkt"
-         "../private/structs.rkt"
-         "../private/wasm-ir.rkt"
-         "../private/wat.rkt"
+         pre-racket/private/ast
+         pre-racket/private/check
+         pre-racket/private/eval
+         pre-racket/private/lower
+         pre-racket
+         pre-racket/private/structs
+         pre-racket/private/wasm-ir
+         pre-racket/private/wat
          "support.rkt")
 
 (define (normalize-outcome outcome)

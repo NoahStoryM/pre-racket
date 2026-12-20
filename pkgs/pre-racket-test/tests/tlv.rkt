@@ -396,10 +396,10 @@
            racket/string
            racket/system
            rackunit
-           "../private/eval.rkt"
-           "../private/lower.rkt"
-           "../private/wasm-ir.rkt"
-           "../private/wat.rkt"
+           pre-racket/private/eval
+           pre-racket/private/lower
+           pre-racket/private/wasm-ir
+           pre-racket/private/wat
            "support.rkt")
 
   (define (normalize-outcome outcome)

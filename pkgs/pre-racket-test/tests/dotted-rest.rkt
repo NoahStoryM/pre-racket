@@ -6,12 +6,12 @@
          racket/port
          racket/string
          racket/system
-         "../main.rkt"
-         "../private/ast.rkt"
-         "../private/check.rkt"
-         "../private/eval.rkt"
-         "../private/lower.rkt"
-         "../private/wat.rkt")
+         pre-racket
+         pre-racket/private/ast
+         pre-racket/private/check
+         pre-racket/private/eval
+         pre-racket/private/lower
+         pre-racket/private/wat)
 
 (define (compile-datums datums #:tier [tier 'main] #:opt? [opt? #t])
   (compile-pre-racket (map (λ (d) (datum->syntax #f d)) datums) #:tier tier #:opt? opt?))

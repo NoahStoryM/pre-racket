@@ -2,13 +2,13 @@
 
 (require rackunit
          racket/port
-         "../main.rkt"
-         "../private/ast.rkt"
-         "../private/check.rkt"
-         "../private/eval.rkt"
-         "../private/lower.rkt"
-         "../private/refine.rkt"
-         "../private/types.rkt"
+         pre-racket
+         pre-racket/private/ast
+         pre-racket/private/check
+         pre-racket/private/eval
+         pre-racket/private/lower
+         pre-racket/private/refine
+         pre-racket/private/types
          "support.rkt")
 
 (define (check-rejects forms rx)

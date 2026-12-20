@@ -56,7 +56,7 @@ PRE_RACKET_REQUIRE_WABT=1 raco test "$WORKLOAD_DIR/tests/linked-list-reverse.rkt
 
 echo ""
 echo "=== 3. PreRacket Wasm32 Build (opt-off & opt-on) + Shared Harness ==="
-racket -e "(require (file \"$ROOT_DIR/main.rkt\") racket/port)
+racket -e "(require pre-racket racket/port)
   (define p \"$WORKLOAD_DIR/pre-racket.rkt\")
   (define forms (call-with-input-file p (lambda (in) (port-count-lines! in) (read-line in) (port->list (lambda (q) (read-syntax p q)) in))))
   (call-with-output-file \"$BUILD_DIR/pre-racket-opt-off.wat\" (lambda (o) (display (compile-pre-racket forms #:opt? #f) o)) #:exists 'truncate)

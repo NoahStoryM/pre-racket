@@ -6,11 +6,11 @@
            racket/string
            racket/system
            rackunit
-           "../main.rkt"
-           "../eval.rkt"
-           "../private/check/primitives.rkt"
-           "../private/structs.rkt"
-           "../private/types.rkt"
+           pre-racket
+           pre-racket/eval
+           pre-racket/private/check/primitives
+           pre-racket/private/structs
+           pre-racket/private/types
            "support.rkt")
 
   (define (compile-tier tier forms)

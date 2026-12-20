@@ -1,12 +1,12 @@
 #lang racket/base
 (require rackunit racket/list racket/runtime-path
          "candidate.rkt" "standalone.rkt"
-         "../../private/wasm-ir.rkt" "../../private/wat.rkt"
-         "../../tests/support.rkt")
+         pre-racket/private/wasm-ir pre-racket/private/wat
+         "../../pkgs/pre-racket-test/tests/support.rkt")
 
 ;; Reviewer only. Keep private access out of the candidate and production API.
-(define-runtime-path opt "../../private/wasm-opt.rkt")
-(define-runtime-path fixtures "../../tests/wasm-opt.rkt")
+(define opt (collection-file-path "wasm-opt.rkt" "pre-racket" "private"))
+(define-runtime-path fixtures "../../pkgs/pre-racket-test/tests/wasm-opt.rkt")
 (define (lookup path name)
   (dynamic-require path #f)
   (parameterize ([current-namespace (module->namespace path)]) (eval name)))
