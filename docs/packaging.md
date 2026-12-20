@@ -18,6 +18,22 @@ collections. The installed document entry point is located with
 There is no generated manual or Scribble dependency. Install the test package before running experiments/benchmarks
 that use its test support.
 
+## Preview: opt in locally
+
+This checkout does not change the official Catalog's `pre-racket` entry.
+Existing users should keep using the current Catalog package unless they
+explicitly want this preview. For a preview alongside an installed stable
+version, use a separate Racket user scope, not the same collection link table:
+
+```sh
+export PLTUSERHOME="$(mktemp -d)"
+```
+
+Use that variable only in the preview shell, and follow the local installation
+commands below. If the stable package was installed installation-wide, use a
+separate Racket installation instead: a new user scope alone does not hide
+installation-wide collections.
+
 ## Local installation and migration
 
 Run the commands from a checkout root. Substitute `--copy` for `--link` if
@@ -38,6 +54,17 @@ Upgrade dependent packages together rather than forcing conflicting collections.
 Reinstall all desired sibling packages at the new revision. To roll back, remove
 the split packages in dependency order (test and umbrella before doc and lib)
 and reinstall the old root package from the previous revision.
+
+A temporary Catalog rehearsal on Racket CS 9.3 successfully updated a copied
+legacy package to the split umbrella while retaining an installed downstream
+package that declared only `pre-racket`. The Catalog had all three required
+split entries available together; the update switched collection ownership
+to the library and installed the Markdown guide. This does not authorize
+an official update or guarantee that old handwritten links or mixed-scope
+installations will migrate. If the package manager reports a conflict, keep
+the stable installation and use the separate preview scope, or remove and
+reinstall the affected dependencies in the appropriate order. Do not force
+the two providers of the same collection to coexist.
 
 The full copied-install smoke matrix is available as
 `bash scripts/check-packages.sh HEAD` (Racket and WABT must be on `PATH`). It
