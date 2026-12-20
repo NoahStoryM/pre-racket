@@ -39,6 +39,9 @@ benchmarks/
 
 ## Quick Start
 
+Run from a repository checkout with the `pre-racket-lib` and `pre-racket-test`
+packages installed (linked or copied). See [package installation](../docs/packaging.md).
+
 ```bash
 # Correctness & WABT verification (PreRacket Path A + Path C opt-off/opt-on)
 PRE_RACKET_REQUIRE_WABT=1 raco test benchmarks/linked-list-reverse/tests/linked-list-reverse.rkt

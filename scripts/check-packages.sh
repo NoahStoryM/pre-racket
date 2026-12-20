@@ -9,6 +9,7 @@ trap 'rm -rf "$scratch"' EXIT
 unset PLTCOLLECTS
 mkdir -p "$scratch"/{sources,run}
 git -C "$root" archive "$rev" pkgs | tar -x -C "$scratch/sources"
+git -C "$root" archive "$rev" benchmarks | tar -x -C "$scratch/run"
 stage=$scratch/sources/pkgs
 cd "$scratch/run"
 printf 'Testing %s\n' "$rev"
@@ -70,6 +71,12 @@ PRE_RACKET_REQUIRE_WABT=1 raco test -j 5 -p pre-racket-test | tee "$scratch/stri
 # The split must not silently omit test modules from the installed package.
 test "$(grep -Ec '^raco test: .*[/]tests[/]' "$scratch/strict.log")" -ge 37
 grep -Eq '^[1-9][0-9]* tests passed$' "$scratch/strict.log"
+
+# The repository-only benchmark exercises libraries installed above, not
+# relative imports into a checkout. Keep its checks separate from the package suite.
+benchmark=benchmarks/linked-list-reverse/tests
+python3 "$benchmark/gen_fixtures.py" --check
+PRE_RACKET_REQUIRE_WABT=1 raco test "$benchmark/linked-list-reverse.rkt"
 mv "$scratch/hidden-sources" "$scratch/sources"
 
 # Umbrella, library, and Markdown: test the dependency contract from a package

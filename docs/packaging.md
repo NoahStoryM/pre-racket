@@ -75,6 +75,9 @@ the two providers of the same collection to coexist.
 The full copied-install smoke matrix is available as
 `bash scripts/check-packages.sh HEAD` (Racket and WABT must be on `PATH`). It
 runs from an isolated temporary directory against a committed revision.
+It also checks the linked-list benchmark fixtures (Python 3) and runs the
+benchmark's PreRacket correctness suite against the installed packages,
+separately from the package test count.
 
 ## Snapshot checks and regeneration
 

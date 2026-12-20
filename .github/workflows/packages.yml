@@ -4,6 +4,7 @@ on:
     branches: [v0.5-dev]
     paths:
       - 'pkgs/**'
+      - 'benchmarks/**'
       - 'scripts/check-packages.sh'
       - '.github/workflows/packages.yml'
   workflow_dispatch:
