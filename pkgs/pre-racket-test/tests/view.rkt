@@ -377,25 +377,25 @@
   (test-case "Rejects hiding a View via ∀ (Type/Word/Copy) or owned nominal struct constructor"
     ;; ∀ (Type)
     (check-rejected
-     '((: poly-id (∀ ([t : Word]) (→ t t)))
+     '((: poly-id (∀ ([t : Type]) (→ t t)))
        (define (poly-id x) x)
        (: bad (→ (View (Box i32)) i32))
        (define (bad v) (let ([_ (poly-id v)]) 0)))
-     #rx"requires a Word")
+     #rx"View cannot instantiate a direct function type parameter")
     ;; ∀ ([t : Word]) via inst-at
     (check-rejected
      '((: word-id (∀ ([t : Word]) (→ t t)))
        (define (word-id x) x)
        (: bad (→ (View (Box i32)) i32))
        (define (bad v) (let ([_ ((inst-at word-id 0 (View (Box i32))) v)]) 0)))
-     #rx"requires a Word")
+     #rx"View cannot instantiate a direct function type parameter")
     ;; ∀ ([t : Copy])
     (check-rejected
      '((: copy-id (∀ ([t : Copy]) (→ t t)))
        (define (copy-id x) x)
        (: bad (→ (View (Box i32)) i32))
        (define (bad v) (let ([_ (copy-id v)]) 0)))
-     #rx"requires a Copy")
+     #rx"View cannot instantiate a direct function type parameter")
     ;; Owned nominal struct constructor
     (check-rejected
      '((struct ([a : Word]) wrap ([x : a]) #:type-name Wrap)

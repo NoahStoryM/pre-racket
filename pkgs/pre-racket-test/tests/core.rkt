@@ -392,7 +392,7 @@
   (reject "A user definition cannot replace a generated operation" #rx"function name conflicts with a nominal operation"
           '((: p-take (→ i32)) (define (p-take) 1) (struct p ([x : i32]))))
   (reject "A multi-field copyable structure still cannot occupy a Copy Word parameter"
-          #rx"keep: type parameter requires a Copy type"
+          #rx"keep: type parameter requires a Word.*missing Reg transport"
           '((struct point ([x : i32] [y : i32]) #:type-name Point)
             (: keep (∀ ([t : Copy]) (→ t t)))
             (define (keep x) x)
@@ -600,12 +600,12 @@
 
   (for ([bad-sum (in-list '((⊕ (List) (List)) (⊕ i32 i32)))])
     (reject (format "Multi-slot copyable type ~s cannot instantiate ∀[t : Copy]" bad-sum)
-            #rx"dup: type parameter requires a Copy type"
+            #rx"dup: type parameter requires a Word.*missing Reg transport"
             (append copy-operations
                     `((: bad (→ ,bad-sum (Values ,bad-sum ,bad-sum)))
                       (define (bad x) (dup x))))))
   (reject "Zero copyable type 0 cannot instantiate ∀[t : Copy]"
-          #rx"dup: type parameter requires a Copy type"
+          #rx"dup: type parameter requires a Word.*missing Reg transport"
           (append copy-operations
                   '((: diverge (→ Nothing))
                     (define (diverge) (diverge))
@@ -1405,7 +1405,7 @@
             (define (bad s) (id-word s))))
 
   (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Copy])"
-          #rx"id-copy: type parameter requires a Copy type"
+          #rx"id-copy: type parameter requires a Word.*missing Reg transport"
           '((: id-copy (∀ ([t : Copy]) (→ t t)))
             (define (id-copy x) x)
             (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))

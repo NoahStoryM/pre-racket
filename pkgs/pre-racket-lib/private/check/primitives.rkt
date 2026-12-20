@@ -19,7 +19,7 @@
          check-stack-payload!
          check-box-ref-payload!
          check-peek-payload!
-         check-copy!
+         check-register-instantiation!
          check-vector-payload!
          check-vector-cap!
          extract-nat-witness
@@ -211,13 +211,7 @@
                                     (format "~a: expected an object with a static layout, got ~s"
                                             name (type-datum inst-type))
                                     inst-source))]
-             [(eq? kind 'Copy) (check-copy! name inst-type inst-source)]
-             [else
-              (unless (word-type? inst-type)
-                (raise-syntax-error 'pre-racket
-                                    (format "~a: type parameter requires a Word, got ~s"
-                                            name (type-datum inst-type))
-                                    inst-source))])
+             [else (check-register-instantiation! ctx name kind inst-type inst-source)])
            inst-type]))
       (values (append (take rem idx) (drop rem (add1 idx)))
               (hash-set subs param-name inst-val))))
@@ -281,6 +275,32 @@
                                       [(not (word-type? type)) "; missing Reg qualification"]
                                       [else "; missing Copy qualification"]))
                         source)))
+
+(define (check-register-instantiation! ctx callee kind type source)
+  (define (require-word! [suffix ""])
+    (unless (word-type? type)
+      (raise-syntax-error 'pre-racket
+                          (format "~a: type parameter requires a Word, got ~s~a"
+                                  callee (type-datum type) suffix)
+                          source)))
+  (cond
+    ;; Builtins and generated nominal operations have their own
+    ;; representation/ownership policy; don't relabel those diagnostics here.
+    [(or (hash-has-key? primitive-types callee)
+         (hash-has-key? (check-ctx-operations ctx) callee))
+     (if (eq? kind 'Copy) (check-copy! callee type source) (require-word!))]
+    [else
+     (when (contains-view? type)
+       (raise-syntax-error 'pre-racket
+                           (format "~a: View cannot instantiate a direct function type parameter, got ~s"
+                                   callee (type-datum type))
+                           source))
+     (require-word! "; missing Reg transport for the direct calling protocol")
+     (when (and (eq? kind 'Copy) (not (copyable-type? type)))
+       (raise-syntax-error 'pre-racket
+                           (format "~a: type parameter requires a Copy type, got ~s; missing Copy qualification"
+                                   callee (type-datum type))
+                           source))]))
 
 (define (check-vector-payload! ctx callee payload source)
   (define type (resolve ctx payload))

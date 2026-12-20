@@ -1184,6 +1184,34 @@
        (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic" source))
      (call-contract arrow in-clauses out-clauses labels)]))
 
+(define (normalize-direct-qualification source)
+  ;; Fold all well-sorted operands before choosing the existing calling
+  ;; convention. Bit 0 records Reg; bit 1 records Copy; Type is the unit.
+  (define (normalize stx)
+    (case (syntax-e stx)
+      [(Type) 0]
+      [(Reg) 1]
+      [(Copy) 2]
+      [else
+       (define head (syntax-e stx))
+       (cond
+         [(and (pair? head) (eq? (syntax-e (car head)) '∩))
+          (define form (syntax->list stx))
+          (unless form
+            (raise-syntax-error 'pre-racket "qualification intersection requires a proper operand list"
+                                source stx))
+          (for/fold ([bits 0]) ([part (in-list (cdr form))])
+            (bitwise-ior bits (normalize part)))]
+         [else
+          (raise-syntax-error 'pre-racket "expected Type, Reg, Copy, or ∩ qualification"
+                              source stx)])]))
+  (case (normalize source)
+    [(0) 'Type]
+    [(1) 'Word]
+    ;; Copy and Reg ∩ Copy remain distinct logically, but the existing
+    ;; direct-call register transport is independently required for both.
+    [(2 3) 'Copy]))
+
 (define (normalize-binders parameters #:allow-nat? [allow-nat? #f])
   (define binders (syntax->list parameters))
   (unless binders (raise-syntax-error 'pre-racket "expected a list of type parameters" parameters))
@@ -1209,25 +1237,8 @@
                       name name name))
           binder)]
         [(and binding `(,(? symbol?) : ,(? valid-kind?))) binding]
-        ;; Qualified direct schemes reuse the existing fixed-register
-        ;; protocol. Legacy Copy already combines that protocol with
-        ;; duplicability; this does not introduce layout-polymorphic Copy.
-        [`(,(? symbol? name) : Reg) #:when allow-nat?
-         `(,name : Word)]
-        [`(,(? symbol? name) : (∩ . ,_)) #:when allow-nat?
-         (define qualification (caddr (syntax->list binder)))
-         (define pieces (syntax->list qualification))
-         (unless (and pieces (>= (length pieces) 3))
-           (raise-syntax-error 'pre-racket "qualification intersection requires at least two operands"
-                               binder qualification))
-         (define atoms (cdr pieces))
-         (for ([atom (in-list atoms)])
-           (unless (memq (syntax-e atom) '(Reg Copy))
-             (raise-syntax-error 'pre-racket "expected Reg or Copy qualification in intersection"
-                                 binder atom)))
-         `(,name : ,(if (ormap (lambda (atom) (eq? (syntax-e atom) 'Copy)) atoms)
-                         'Copy
-                         'Word))]
+        [`(,(? symbol? name) : ,(or 'Reg (cons '∩ _))) #:when allow-nat?
+         `(,name : ,(normalize-direct-qualification (caddr (syntax->list binder))))]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
                                    "expected an explicit kind binding [a : Word], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"
