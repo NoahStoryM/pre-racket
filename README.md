@@ -59,7 +59,7 @@ a single lowering pass (`private/lower.rkt`) producing a shared structured
 `wasm-module` IR (`private/wasm-ir.rkt`), and pure WAT serialization
 (`private/wat.rkt`). Programmatic callers can use `compile-pre-racket` for WAT text,
 `compile-pre-racket-wasm` for the lowered `wasm-module`, or `compile-pre-racket-checked` for
-the `checked-module` from `main.rkt` (each accepting an optional `#:tier` of
+the `checked-module` through the `pre-racket` module (each accepting an optional `#:tier` of
 `'kernel`, `'base`, or `'main`), alongside public forwarding modules `pre-racket/wasm-ir`,
 `pre-racket/eval`, and `pre-racket/wat`. An independent source-level evaluator
 (`private/eval.rkt`, Path A)
@@ -126,7 +126,7 @@ Inspect `"$out/app.wat"` to see the constant and the internal function call.
 
 ### 2. Follow a box across the same boundary
 
-In [`tests/box101-two-file.rkt`](tests/box101-two-file.rkt), read
+In [`box101-two-file.rkt`](pkgs/pre-racket-test/tests/box101-two-file.rkt), read
 `box-lib-source` and `box-app-source` before the test harness. The library
 takes `41` out of the box and puts `42` back into the same storage. The
 entry receives the box back, takes its value, and frees the empty box.
@@ -135,7 +135,7 @@ original box to the library twice. PreRacket rejects the second use and
 points to the box argument at the macro call.
 
 ```sh
-PRE_RACKET_REQUIRE_WABT=1 raco test -l pre-racket-test/tests/box101-two-file
+PRE_RACKET_REQUIRE_WABT=1 raco test pkgs/pre-racket-test/tests/box101-two-file.rkt
 # 3 tests passed
 ```
 

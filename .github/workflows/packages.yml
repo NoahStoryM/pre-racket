@@ -3,6 +3,7 @@ on:
   pull_request:
     branches: [v0.5-dev]
     paths:
+      - 'README.md'
       - 'pkgs/**'
       - 'benchmarks/**'
       - 'scripts/check-packages.sh'
