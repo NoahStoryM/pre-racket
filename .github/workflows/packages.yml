@@ -1,0 +1,33 @@
+name: Package installation
+on:
+  pull_request:
+    branches: [v0.5-dev]
+    paths:
+      - 'pkgs/**'
+      - 'scripts/check-packages.sh'
+      - '.github/workflows/packages.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Racket CS 9.3 and WABT
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes wabt
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/racket.sh" \
+            'https://download.racket-lang.org/releases/9.3/installers/racket-9.3-x86_64-linux-buster-cs.sh'
+          printf '%s  %s\n' \
+            30dc59d9b5af083eacf793253d35782c5231e8bfb7a7331fe32ccd9a41fd792f \
+            "$RUNNER_TEMP/racket.sh" | sha256sum -c
+          sh "$RUNNER_TEMP/racket.sh" --in-place --dest "$RUNNER_TEMP/racket"
+          echo "$RUNNER_TEMP/racket/bin" >> "$GITHUB_PATH"
+      - name: Check installed packages
+        run: bash scripts/check-packages.sh HEAD
