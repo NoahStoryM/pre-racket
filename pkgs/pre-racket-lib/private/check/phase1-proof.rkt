@@ -25,31 +25,44 @@
   (define (lookup ref)
     (define snapshots (if (eq? (position-side ref) 'in) inputs outputs))
     (list-ref snapshots (position-index ref)))
-  (define (word t)
+  (define (guarded c gamma yes no)
+    (define g (loop c gamma))
+    (and g
+         (let* ([p (car g)]
+                [selected (cond [(or (eq? p #t) (proved? gamma p)) #t]
+                                [(or (eq? p #f) (proved? gamma (pred-not p))) #f]
+                                [else p])])
+           (split-refine-guard selected
+                               (λ () (yes (cons p gamma)))
+                               (λ () (no (cons (pred-not p) gamma)))))))
+  (define (word t gamma k)
     (match t
-      [(? exact-integer? k) (lin-const k)]
+      [(? exact-integer? n) (k (lin-const n) gamma)]
       [(position _ _ 'i32)
        (define observed (lookup t))
-       (and (lin-expr? observed) observed)]
+       (and (lin-expr? observed) (k observed gamma))]
+      [`(if ,c ,a ,b)
+       (guarded c gamma (λ (g) (word a g k)) (λ (g) (word b g k)))]
       [`(,op ,a ,b)
-       (define x (word a))
-       (define y (word b))
-       (and x y
-            (let* ([sum ((if (eq? op 'i32+) lin-add lin-sub) x y)]
-                   [constant (lin-constant? sum)])
-              (cond [constant (lin-const (signed-word constant))]
-                    [(proved? gamma (pred-and (pred-cmp '>= sum (lin-const S32-MIN))
-                                              (pred-cmp '<= sum (lin-const S32-MAX))))
-                     sum]
-                    [else #f])))]))
-  (define (unsigned e)
+       (word a gamma
+             (λ (x g)
+               (word b g
+                     (λ (y g)
+                       (define sum ((if (eq? op 'i32+) lin-add lin-sub) x y))
+                       (define constant (lin-constant? sum))
+                       (cond [constant (k (lin-const (signed-word constant)) g)]
+                             [(proved? g (pred-and (pred-cmp '>= sum (lin-const S32-MIN))
+                                                  (pred-cmp '<= sum (lin-const S32-MAX))))
+                              (k sum g)]
+                             [else #f])))))]))
+  (define (unsigned e gamma)
     (define k (lin-constant? e))
     (cond [k (lin-const (modulo k word-mod))]
           [(proved? gamma (pred-cmp '>= e (lin-const 0))) e]
           [(proved? gamma (pred-cmp '< e (lin-const 0))) (lin-add e (lin-const word-mod))]
           [else #f]))
-  ;; Return an option wrapped in a pair because #f is also a valid predicate.
-  (let loop ([p term])
+  ;; Wrap a predicate in a pair: #f itself means an unsupported proof.
+  (define (loop p gamma)
     (match p
       [(? boolean?) (list p)]
       [(position _ _ 'Boolean)
@@ -57,24 +70,33 @@
        (and (boolean-observation? observed)
             (list (boolean-observation-proposition observed)))]
       [`(not ,q)
-       (define got (loop q))
+       (define got (loop q gamma))
        (and got (list (pred-not (car got))))]
       [`(,op ,qs ...) #:when (memq op '(and or))
-       (define got (map loop qs))
+       (define got (map (λ (q) (loop q gamma)) qs))
        (and (andmap values got)
             (list (apply (if (eq? op 'and) pred-and pred-or) (map car got))))]
+      [`(boolean=? ,a ,b)
+       (define x (loop a gamma))
+       (define y (loop b gamma))
+       (and x y (list (pred-boolean=? (car x) (car y))))]
+      [`(if ,c ,a ,b)
+       (guarded c gamma (λ (g) (loop a g)) (λ (g) (loop b g)))]
       [`(,op ,a ,b)
-       (define ua? (memq op '(u32< u32<= u32> u32>=)))
-       (define x0 (word a))
-       (define y0 (word b))
-       (define x (if (and x0 ua?) (unsigned x0) x0))
-       (define y (if (and y0 ua?) (unsigned y0) y0))
-       (and x y
-            (list (pred-cmp (case op
-                              [(i32=) '=] [(i32!=) '!=]
-                              [(s32< u32<) '<] [(s32<= u32<=) '<=]
-                              [(s32> u32>) '>] [(s32>= u32>=) '>=])
-                            x y)))])))
+       (define unsigned? (memq op '(u32< u32<= u32> u32>=)))
+       (word a gamma
+             (λ (x0 g)
+               (word b g
+                     (λ (y0 g)
+                       (define x (if unsigned? (unsigned x0 g) x0))
+                       (define y (if unsigned? (unsigned y0 g) y0))
+                       (and x y
+                            (list (pred-cmp (case op
+                                              [(i32=) '=] [(i32!=) '!=]
+                                              [(s32< u32<) '<] [(s32<= u32<=) '<=]
+                                              [(s32> u32>) '>] [(s32>= u32>=) '>=])
+                                            x y)))))))]))
+  (call-with-refine-splits (λ () #f) (λ () (loop term gamma))))
 
 (define (prove-observation-clause c inputs outputs gamma context
                           #:site [site #f] #:input-labels [labels #f])

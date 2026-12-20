@@ -69,6 +69,7 @@
                                                     (Slice p t f2 e2)
                                                     (Slice p t (+ f1 f2) (+ e1 e2)))))
             'not    (normalize-scheme #'(→ Boolean Boolean))
+            'boolean=? (normalize-scheme #'(→ Boolean Boolean Boolean))
             'i32+   bin-i32
             'i32-   bin-i32
             'i32*   bin-i32
@@ -168,7 +169,7 @@
 (define (call-signature ctx expr name source reachable? gamma [insts '()]
                         #:register-instances? [register-instances? #t]
                         #:direct-bang? [direct-bang? #f])
-  (when (and (eq? (current-pre-racket-tier) 'kernel) (eq? name 'not))
+  (when (and (eq? (current-pre-racket-tier) 'kernel) (memq name '(not boolean=?)))
     (raise-syntax-error 'pre-racket
                         (format "~a is not available in pre-racket/kernel; use #lang pre-racket/base or #lang pre-racket" name)
                         source))
@@ -352,7 +353,6 @@
 ;; Extract a static Nat affine expression M equated to m-arg under gamma / m-type.
 (define (extract-nat-witness ctx m-arg m-type gamma)
   (define m-val (hash-ref (check-ctx-expr-vals ctx) m-arg #f))
-  (define resolve-nat-fn (λ (e) (resolve-nat ctx e)))
   (cond
     [(and m-val (lin-constant? m-val) (>= (lin-constant? m-val) 0))
      (lin-const (lin-constant? m-val))]
@@ -394,9 +394,9 @@
               (and (nat-only-lin? substituted) substituted))))
      (or from-val
          (match (walk-norm ctx m-type)
-           [`(Refine i32 ,_ ,pred)
+           [(and refinement `(Refine i32 ,_ ,_))
             (define self-sym (gensym 'split-m))
-            (define sp (ast-pred->solver-pred pred #f (lin-var self-sym) resolve-nat-fn))
+            (define sp (value-refinement-fact ctx refinement (lin-var self-sym)))
             (define patoms (collect-le-atoms sp '()))
             (define pset (for/hash ([e (in-list patoms)]) (values e #t)))
             (for/or ([e (in-list patoms)])

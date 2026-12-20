@@ -273,7 +273,7 @@
                    → -> ⊸ ∀ All Type Word Copy Nat Prov Root void void->values not ebox debox put take swap peek box-ref
                    empty-vector drop-empty-vector vector-push vector-pop vector-swap vector-ref
                    vector-split-at vector-append
-                   i32+ i32- i32* i32and i32or i32xor i32shl i32rotl i32rotr i32clz i32ctz i32popcnt i32= i32!=
+                   i32+ i32- i32* i32and i32or i32xor i32shl i32rotl i32rotr i32clz i32ctz i32popcnt i32= i32!= boolean=?
                    s32shr s32< s32<= s32> s32>=
                    u32shr u32< u32<= u32> u32>=))))
 
@@ -796,7 +796,7 @@
                          (format "expected a Prov expression (Root or a bound Prov variable), got ~s" datum)
                          source)]))
 
-(define (normalize-refine-datum binder-spec pred-datum nat-env source)
+(define (normalize-refine-datum binder-spec pred-datum nat-env source #:modern? [modern? #f])
   (define-values (x base)
     (match binder-spec
       [`(,(? symbol? name) : ,(and base (or 'i32 'Boolean)))
@@ -810,13 +810,18 @@
       [(? exact-integer? n) n]
       [(? symbol? s)
        (cond
-         [(eq? s x) (refine-self)]
+         [(eq? s x)
+          (unless (eq? base 'i32)
+            (raise-syntax-error 'pre-racket "Refine predicate: self is not an i32 observation" source))
+          (refine-self)]
          [(and var-scope (hash-has-key? var-scope s))
           (refine-var s (hash-ref var-scope s))]
          [(hash-has-key? nat-env s)
           (refine-idx (hash-ref nat-env s))]
          [else
           (raise-syntax-error 'pre-racket (format "Refine predicate: unbound variable ~a" s) source)])]
+      [`(if ,c ,a ,b) #:when modern?
+       `(if ,(norm-pred c) ,(norm-term a) ,(norm-term b))]
       [`(+ ,e1 ,e2 ,rest ...)
        (for/fold ([acc `(+ ,(norm-term e1) ,(norm-term e2))]) ([e (in-list rest)])
          `(+ ,acc ,(norm-term e)))]
@@ -837,17 +842,24 @@
     (match p
       [#t #t]
       [#f #f]
-      [(? symbol? name) #:when (eq? base 'Boolean)
-       (cond [(eq? name x) `(truth ,(refine-self))]
+      [(? symbol? name) #:when (or modern? (eq? base 'Boolean))
+       (cond [(eq? name x)
+              (unless (eq? base 'Boolean)
+                (raise-syntax-error 'pre-racket "Refine predicate: self is not a Boolean observation" source))
+              `(truth ,(refine-self))]
              [(and var-scope (hash-has-key? var-scope name))
               `(truth ,(refine-var name (hash-ref var-scope name)))]
              [else (raise-syntax-error 'pre-racket
                                        (format "Refine predicate: unbound Boolean variable ~a" name)
                                        source)])]
+      [`(if ,c ,a ,b) #:when modern?
+       `(if ,(norm-pred c) ,(norm-pred a) ,(norm-pred b))]
+      [`(boolean=? ,a ,b) #:when modern?
+       `(boolean=? ,(norm-pred a) ,(norm-pred b))]
       [`(not ,sub) `(not ,(norm-pred sub))]
       [`(and ,subs ...) `(and ,@(map norm-pred subs))]
       [`(or ,subs ...) `(or ,@(map norm-pred subs))]
-      [`(,op ,e1 ,e2) #:when (and (eq? base 'i32) (memq op '(= != < <= > >=)))
+      [`(,op ,e1 ,e2) #:when (and (or modern? (eq? base 'i32)) (memq op '(= != < <= > >=)))
        `(,op ,(norm-term e1) ,(norm-term e2))]
       [_ (raise-syntax-error 'pre-racket
                              (format "Refine predicate: invalid predicate ~s" p)
@@ -920,10 +932,8 @@
        (raise-syntax-error 'pre-racket "Refine: expected an i32 or Boolean mother type" source))
      (define local
        (normalize-refine-datum `(,name : ,base)
-                               (if (eq? base 'i32)
-                                   (normalize-closed-word-predicate pred-datum source)
-                                   pred-datum)
-                               (hasheq) source))
+                               (normalize-closed-word-predicate pred-datum source)
+                               (hasheq) source #:modern? #t))
      (match* (parent local)
        [(`(Refine ,_ ,_ ,inherited) `(Refine ,_ ,_ ,outer))
         ;; Each local binder was already abstracted to the same refine-self.
@@ -1142,16 +1152,20 @@
   ;; representation. Relations that bind other signature positions or
   ;; use the direct clause's modular word dialect stay as scoped clauses.
   (define (local-value-clause? term self)
-    (define (plain-word? x) (or (exact-integer? x) (equal? x self)))
-    (let loop ([p term])
+    (define (plain-word? x)
+      (match x
+        [`(if ,c ,a ,b) (and (loop c) (plain-word? a) (plain-word? b))]
+        [_ (or (exact-integer? x) (and (eq? (position-sort self) 'i32) (equal? x self)))]))
+    (define (loop p)
       (match p
         [(? boolean?) #t]
         [(? position?) (and (eq? (position-sort self) 'Boolean) (equal? p self))]
         [`(not ,q) (loop q)]
-        [`(,(or 'and 'or) ,qs ...) (andmap loop qs)]
+        [`(,(or 'and 'or 'boolean=? 'if) ,qs ...) (andmap loop qs)]
         [`(,(or 'i32= 'i32!= 's32< 's32<= 's32> 's32>=) ,x ,y)
-         (and (eq? (position-sort self) 'i32) (plain-word? x) (plain-word? y))]
-        [_ #f])))
+         (and (plain-word? x) (plain-word? y))]
+        [_ #f]))
+    (loop term))
   (define (signature-input arg i env)
     (if (phase1-result-refine? arg)
         (let-values ([(parent c) (input-refinement arg i env)])

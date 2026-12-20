@@ -302,6 +302,10 @@
                   (if (zero? x)
                       c
                       (loop (bitwise-and x (sub1 x)) (add1 c))))))]
+        [(boolean=?)
+         (bin2 (λ (a b)
+                 (unless (and (boolean? a) (boolean? b)) (trap! 'ownership))
+                 (eq? a b)))]
         [(i32=)   (bin2 (λ (a b) (= (i32-bits a) (i32-bits b))))]
         [(i32!=)  (bin2 (λ (a b) (not (= (i32-bits a) (i32-bits b)))))]
         [(s32shr) (bin2 (λ (a b) (i32-signed (arithmetic-shift (i32-signed a) (- (bitwise-and b 31))))))]

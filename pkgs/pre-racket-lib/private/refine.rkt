@@ -14,6 +14,7 @@
          lin-expr lin-expr? lin-expr-const lin-expr-terms
          lin-const lin-var lin-add lin-sub lin-neg lin-scale lin-constant?
          pred-true pred-false pred-le pred-and pred-or pred-not pred-cmp pred-eq
+         pred-if pred-boolean=? split-refine-guard call-with-refine-splits
          ast-pred->solver-pred fresh-Boolean-proposition
          refine-prove)
 
@@ -80,12 +81,49 @@
     [(null? (cdr flat)) (car flat)]
     [else `(or ,@flat)]))
 
+(define (pred-if guard yes no)
+  (cond [(eq? guard #t) yes]
+        [(eq? guard #f) no]
+        [(equal? yes no) yes]
+        [else `(if ,guard ,yes ,no)]))
+
+(define (pred-boolean=? a b)
+  (cond [(eq? a #t) b]
+        [(eq? b #t) a]
+        [(eq? a #f) (pred-not b)]
+        [(eq? b #f) (pred-not a)]
+        [(equal? a b) #t]
+        [else `(bool-equality #t ,a ,b)]))
+
+;; Strictly bound conditional term expansion before it reaches the DNF oracle.
+;; The failure continuation must never supply a concrete Boolean answer.
+(define current-refine-split! (make-parameter void))
+(define (call-with-refine-splits fallback thunk)
+  (let/ec stop
+    (define fuel 128)
+    (parameterize ([current-refine-split!
+                    (λ () (when (zero? fuel) (stop (fallback)))
+                      (set! fuel (sub1 fuel)))])
+      (thunk))))
+
+(define (split-refine-guard guard yes no)
+  (cond [(eq? guard #t) (yes)]
+        [(eq? guard #f) (no)]
+        [else
+         ((current-refine-split!))
+         (define a (yes))
+         (define b (no))
+         (and a b (list (pred-if guard (car a) (car b))))]))
+
 (define (pred-not p)
   (match p
     [#t #f]
     [#f #t]
+    [(budget-limited p) (budget-limited (pred-not p))]
     ;; ¬(e <= 0) ⇔ e >= 1 ⇔ -e + 1 <= 0
     [`(le ,e) (pred-le (lin-add (lin-neg e) (lin-const 1)))]
+    [`(if ,c ,a ,b) (pred-if c (pred-not a) (pred-not b))]
+    [`(bool-equality ,same? ,a ,b) `(bool-equality ,(not same?) ,a ,b)]
     [`(and ,ps ...) (apply pred-or (map pred-not ps))]
     [`(or ,ps ...) (apply pred-and (map pred-not ps))]))
 
@@ -115,44 +153,53 @@
 (define (ast-pred->solver-pred ast self-binder self-lin [resolve-idx values]
                               #:truth [truth 'not-a-Boolean]
                               #:truth-var [truth-var (λ (_) (error 'refine "unbound Boolean observation"))])
-  (define (conv-term t)
+  (define (conv-term t k)
+    (define (bin a b f)
+      (conv-term a (λ (x) (conv-term b (λ (y) (k (f x y)))))))
     (match t
-      [(? exact-integer? n) (lin-const n)]
-      [(? refine-self?) self-lin]
-      [(? symbol? s) #:when (and self-binder (eq? s self-binder)) self-lin]
-      [(? refine-var? rv) (lin-var (refine-var-key rv))]
-      [(? refine-nat? rn) (lin-var (nat-var (refine-nat-name rn)))]
-      [(? refine-idx? ri) (resolve-idx (refine-idx-expr ri))]
-      [(? lin-expr? le) (resolve-idx le)]
-      [`(+ ,e1 ,e2) (lin-add (conv-term e1) (conv-term e2))]
-      [`(- ,e) (lin-neg (conv-term e))]
-      [`(- ,e1 ,e2) (lin-sub (conv-term e1) (conv-term e2))]
-      [`(* ,e1 ,e2)
-       (define l1 (conv-term e1))
-       (define l2 (conv-term e2))
-       (cond
-         [(lin-constant? l1) => (λ (k) (lin-scale k l2))]
-         [(lin-constant? l2) => (λ (k) (lin-scale k l1))]
-         [else (error 'ast-pred->solver-pred "non-linear multiplication in Refine predicate")])]
-      ;; Binding struct (in-scope local variable)
-      [v (lin-var v)]))
-  (let conv-p ([p ast])
+      [(? exact-integer? n) (k (lin-const n))]
+      [(? refine-self?) (k self-lin)]
+      [(? symbol? s) #:when (and self-binder (eq? s self-binder)) (k self-lin)]
+      [(? refine-var? rv) (k (lin-var (refine-var-key rv)))]
+      [(? refine-nat? rn) (k (lin-var (nat-var (refine-nat-name rn))))]
+      [(? refine-idx? ri) (k (resolve-idx (refine-idx-expr ri)))]
+      [(? lin-expr? le) (k (resolve-idx le))]
+      [`(if ,c ,a ,b)
+       (split-refine-guard (conv-p c) (λ () (conv-term a k)) (λ () (conv-term b k)))]
+      [`(+ ,a ,b) (bin a b lin-add)]
+      [`(- ,a) (conv-term a (λ (x) (k (lin-neg x))))]
+      [`(- ,a ,b) (bin a b lin-sub)]
+      [`(* ,a ,b)
+       (bin a b
+            (λ (x y)
+              (cond [(lin-constant? x) => (λ (n) (lin-scale n y))]
+                    [(lin-constant? y) => (λ (n) (lin-scale n x))]
+                    [else (error 'ast-pred->solver-pred "non-linear multiplication in Refine predicate")])))]
+      [v (k (lin-var v))]))
+  (define (conv-p p)
     (match p
-      [#t #t]
-      [#f #f]
+      [(? boolean?) p]
       [`(truth ,(? refine-self?)) truth]
       [`(truth ,(? refine-var? ref)) (truth-var (refine-var-key ref))]
       [`(not ,sub) (pred-not (conv-p sub))]
       [`(and ,subs ...) (apply pred-and (map conv-p subs))]
       [`(or ,subs ...) (apply pred-or (map conv-p subs))]
-      [`(,op ,e1 ,e2) #:when (memq op '(= != < <= > >=))
-       (pred-cmp op (conv-term e1) (conv-term e2))]
-      [_ (error 'ast-pred->solver-pred "unexpected predicate form: ~s" p)])))
+      [`(boolean=? ,a ,b) (pred-boolean=? (conv-p a) (conv-p b))]
+      [`(if ,c ,a ,b) (pred-if (conv-p c) (conv-p a) (conv-p b))]
+      [`(,op ,a ,b) #:when (memq op '(= != < <= > >=))
+       (car (conv-term a (λ (x) (conv-term b (λ (y) (list (pred-cmp op x y)))))))]
+      [_ (error 'ast-pred->solver-pred "unexpected predicate form: ~s" p)]))
+  ;; A fresh unknown over-approximates the entire predicate. A goal cannot
+  ;; prove it merely because a separate conversion exhausted its own budget.
+  (call-with-refine-splits (λ () (budget-limited (fresh-Boolean-proposition)))
+                           (λ () (conv-p ast))))
 
 ;; --- Mixed-Sort Conjunction Solver (Intervals + Difference Constraints + Equality Substitution) ---
 ;; Variable sorts:
 ;;   's32 : bounded [S32-MIN, S32-MAX]
 ;;   'nat : bounded [0, +∞) (unbounded above; hi = #f)
+
+(struct budget-limited (proposition) #:transparent)
 
 (define MAX-DNF-BRANCHES 64)
 (define MAX-SUBST-STEPS 128)
@@ -358,18 +405,27 @@
 ;; Expand a solver predicate into a list of conjunctions (each a list of lin-exprs),
 ;; or return 'overflow if the DNF branch budget is exceeded.
 (define (expand-dnf pred)
+  (define fuel 4096)
   (let loop ([p pred] [branches (list '())])
     (cond
       [(eq? branches 'overflow) 'overflow]
-      [(> (length branches) MAX-DNF-BRANCHES) 'overflow]
+      [(null? branches) '()]
+      [(or (zero? fuel) (> (length branches) MAX-DNF-BRANCHES)) 'overflow]
       [else
+       (set! fuel (sub1 fuel))
        (match p
          [#t branches]
          [#f '()]
+         [(budget-limited sub) (loop sub branches)]
          [`(le ,e) (map (λ (b) (cons e b)) branches)]
          [`(and ,ps ...)
           (for/fold ([bs branches]) ([sub (in-list ps)])
             (loop sub bs))]
+         [`(if ,c ,a ,b)
+          (loop (pred-or (pred-and c a) (pred-and (pred-not c) b)) branches)]
+         [`(bool-equality ,same? ,a ,b)
+          (loop (pred-if a (if same? b (pred-not b)) (if same? (pred-not b) b))
+                branches)]
          [`(or ,ps ...)
           (for/fold ([acc '()]) ([sub (in-list ps)])
             (if (eq? acc 'overflow)
@@ -383,6 +439,11 @@
 ;; Prove gamma ⊢ goal by checking unsatisfiability of (gamma ∧ ¬goal).
 ;; Returns strictly one of: 'proved | 'refuted | 'unknown.
 (define (refine-prove gamma-facts goal [var-sorts #f])
+  (if (budget-limited? goal)
+      'unknown
+      (prove/affine gamma-facts goal var-sorts)))
+
+(define (prove/affine gamma-facts goal var-sorts)
   (define combined (apply pred-and (pred-not goal) gamma-facts))
   (define branches (expand-dnf combined))
   (cond

@@ -120,8 +120,21 @@
   (let loop ([t type])
     (match t
       [`(Refine ,base ,v ,pred)
+       (define sorts (make-hasheq))
+       (define (record! key sort)
+         (define old (hash-ref sorts key sort))
+         (unless (eq? old sort)
+           (raise-syntax-error 'pre-racket "Refine predicate: inconsistent sorts for one lexical observation" source))
+         (hash-set! sorts key sort))
+       (let uses ([p pred])
+         (match p
+           [`(truth ,(refine-var _ key)) (record! key 'Boolean)]
+           [(refine-var _ key) (record! key 'i32)]
+           [(cons a d) (uses a) (uses d)]
+           [_ (void)]))
        (define subs
          (for/hasheq ([b (in-list (refine-pred-bindings pred))])
+           (define needed (hash-ref sorts b))
            (when (set-member? frozen b)
              (raise-syntax-error 'pre-racket
                                  (format "cannot access frozen binding inside view: ~a" (binding-name b))
@@ -147,13 +160,13 @@
                                               (format "cannot access frozen binding inside view: ~a"
                                                       (binding-name owner))
                                               source))
-                        (values b base))]
+                        (values b needed))]
                   [else (values b (hash-ref env b))])]))
            (define bt (resolve ctx raw-bt))
-           (unless (eq? (refine-mother bt) base)
+           (unless (eq? (refine-mother bt) needed)
              (raise-syntax-error 'pre-racket
                                  (format "Refine predicate variable ~a must have type ~a or Refine, got ~s"
-                                         (binding-name b) base (type-datum bt))
+                                         (binding-name b) needed (type-datum bt))
                                  source))
            (values b ver)))
        `(Refine ,base ,v ,(subst-refine-pred-bindings pred subs))]
@@ -492,7 +505,6 @@
           c]))]))
 
 (define (join-scalar-types ctx a t cur-gamma)
-  (define resolve-nat-fn (λ (e) (resolve-nat ctx e)))
   (cond
     [(and (word-refine-type? a) (word-refine-type? t))
      (match-define `(Refine i32 ,v1 ,p1) a)
@@ -503,17 +515,18 @@
         (define cs1 (flatten-and-conjuncts p1))
         (define cs2 (flatten-and-conjuncts p2))
         (define dummy (binding (gensym 'rjoin) #f))
-        (define g1 (cons (ast-pred->solver-pred p1 #f (lin-var dummy) resolve-nat-fn) cur-gamma))
-        (define g2 (cons (ast-pred->solver-pred p2 #f (lin-var dummy) resolve-nat-fn) cur-gamma))
+        (define (fact p) (value-refinement-fact ctx `(Refine i32 ,v1 ,p) (lin-var dummy)))
+        (define g1 (cons (fact p1) cur-gamma))
+        (define g2 (cons (fact p2) cur-gamma))
         (define keep1
           (for/list ([c (in-list cs1)]
                      #:when (or (member c cs2)
-                                (eq? (refine-prove g2 (ast-pred->solver-pred c #f (lin-var dummy) resolve-nat-fn)) 'proved)))
+                                (eq? (refine-prove g2 (fact c)) 'proved)))
             c))
         (define keep2
           (for/list ([c (in-list cs2)]
                      #:when (and (not (member c keep1))
-                                 (eq? (refine-prove g1 (ast-pred->solver-pred c #f (lin-var dummy) resolve-nat-fn)) 'proved)))
+                                 (eq? (refine-prove g1 (fact c)) 'proved)))
             c))
         (define common (remove-duplicates (append keep1 keep2)))
         (cond
