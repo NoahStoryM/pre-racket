@@ -504,7 +504,7 @@
     [else 'i32]))
 
 ;; Join flow-sensitive post-states across control-flow branches.
-;; Each entry in `branch-entries` is (list branch-expr dead? post-state post-extra arm-source).
+;; Each entry in `branch-entries` is (list branch-expr dead? post-state).
 ;; Returns (values joined-state joined-extra join-decls per-branch-moves-hash).
 (define (join-branch-states! ctx pre-state pre-extra branch-entries source context reachable? gamma)
   (define live-entries (filter (λ (e) (not (cadr e))) branch-entries))
@@ -512,7 +512,9 @@
     [(null? live-entries)
      (values pre-state pre-extra '() (hasheq))]
     [else
-     (define cur-gamma (current-gamma ctx gamma))
+     ;; The ambient extra cell may still hold the last checked predecessor.
+     ;; Only the facts captured before the split are common here.
+     (define cur-gamma (gamma-with-extra gamma pre-extra))
      (define moves-by-expr (make-hasheq))
      (define join-decls '())
      (define joined-extra pre-extra)

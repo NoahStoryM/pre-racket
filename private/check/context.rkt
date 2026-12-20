@@ -41,6 +41,7 @@
          add-set-writability-check!
          add-copy-check!
          current-gamma
+         gamma-with-extra
          state-ref
          state-set!
          state-remove!
@@ -251,7 +252,9 @@
   (set-check-ctx-copy-checks! ctx (cons chk (check-ctx-copy-checks ctx))))
 
 (define (current-gamma ctx gamma)
-  (define extra (unbox (check-ctx-extra-gamma-cell ctx)))
+  (gamma-with-extra gamma (unbox (check-ctx-extra-gamma-cell ctx))))
+
+(define (gamma-with-extra gamma extra)
   (if (null? extra)
       gamma
       (for/fold ([g gamma]) ([p (in-list extra)])

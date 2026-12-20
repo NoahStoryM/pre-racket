@@ -1083,7 +1083,6 @@
          (set-box! extra-gamma-cell post-cond-extra)
          (define yes-res (infer yes env expected branch-reachable? yes-gamma))
          (define yes-post-state (unbox state-cell))
-         (define yes-post-extra (unbox extra-gamma-cell))
          (define yes-live
            (if (result-dead? yes-res)
                'dead
@@ -1095,7 +1094,6 @@
          (set-box! extra-gamma-cell post-cond-extra)
          (define no-res (infer no env no-hint branch-reachable? no-gamma))
          (define no-post-state (unbox state-cell))
-         (define no-post-extra (unbox extra-gamma-cell))
          (define no-live
            (if (result-dead? no-res)
                'dead
@@ -1110,8 +1108,8 @@
            [else
             (define-values (joined-state joined-extra join-decls moves-by-expr)
               (join-branch-states! ctx post-cond-state post-cond-extra
-                                   (list (list yes (result-dead? yes-res) yes-post-state yes-post-extra (expression-source yes))
-                                         (list no (result-dead? no-res) no-post-state no-post-extra (expression-source no)))
+                                   (list (list yes (result-dead? yes-res) yes-post-state)
+                                         (list no (result-dead? no-res) no-post-state))
                                    source "if" branch-reachable? gamma))
             (set-box! state-cell joined-state)
             (set-box! extra-gamma-cell joined-extra)
