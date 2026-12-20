@@ -15,7 +15,7 @@ benchmarks/
   linked-list-reverse/       # Phase 1, Workload 1
     SPEC.md                  # Shared contract, ABI, invariants, and representation table
     fixtures.json            # Deterministic shared fixtures and independent expected outputs
-    pre-racket.rkt           # PreRacket implementation (based on examples/in-place-reuse-and-macros.rkt)
+    pre-racket.rkt           # PreRacket implementation (based on the test package’s in-place reuse example)
     main.c                   # C wasm32-freestanding implementation (shared kernel + allocator hooks)
     main.zig                 # Zig wasm32-freestanding implementation (shared kernel + allocator hooks)
     main.rs                  # Safe Rust (mod algo #![forbid(unsafe_code)]) Option<Box<Node>> + CountingAlloc
