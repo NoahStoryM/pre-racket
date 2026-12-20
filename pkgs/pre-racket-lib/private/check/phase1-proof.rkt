@@ -5,7 +5,8 @@
          "../phase1-signature.rkt"
          "../refine.rkt")
 
-(provide prove-word-clause word-clause-fact
+(provide prove-observation-clause observation-clause-fact
+         (struct-out boolean-observation) fresh-boolean-observation
          (struct-out word-exit) common-word-result-facts)
 
 (define word-mod (expt 2 32))
@@ -14,14 +15,22 @@
 ;; Adapt the restricted word terms to the signed affine oracle. Closed terms
 ;; always use machine arithmetic. Open arithmetic is translated only after a
 ;; range proof; #f denotes an unsupported derivation, not logical false.
-(define (word-clause-fact term inputs outputs gamma)
+;; An unknown stable Boolean is represented by a fresh, proof-only atom.
+;; Its integer embedding is never returned as a runtime word observation.
+(struct boolean-observation (proposition) #:transparent)
+(define (fresh-boolean-observation)
+  (boolean-observation (pred-cmp '> (lin-var (gensym 'truth)) (lin-const 0))))
+
+(define (observation-clause-fact term inputs outputs gamma)
   (define (lookup ref)
     (define snapshots (if (eq? (position-side ref) 'in) inputs outputs))
     (list-ref snapshots (position-index ref)))
   (define (word t)
     (match t
       [(? exact-integer? k) (lin-const k)]
-      [(? position? ref) (lookup ref)]
+      [(position _ _ 'i32)
+       (define observed (lookup t))
+       (and (lin-expr? observed) observed)]
       [`(,op ,a ,b)
        (define x (word a))
        (define y (word b))
@@ -43,6 +52,10 @@
   (let loop ([p term])
     (match p
       [(? boolean?) (list p)]
+      [(position _ _ 'Boolean)
+       (define observed (lookup p))
+       (and (boolean-observation? observed)
+            (list (boolean-observation-proposition observed)))]
       [`(not ,q)
        (define got (loop q))
        (and got (list (pred-not (car got))))]
@@ -63,16 +76,16 @@
                               [(s32> u32>) '>] [(s32>= u32>=) '>=])
                             x y)))])))
 
-(define (prove-word-clause c inputs outputs gamma context
+(define (prove-observation-clause c inputs outputs gamma context
                           #:site [site #f] #:input-labels [labels #f])
   (define (rename-inputs term)
     (match term
-      [(position 'in i) (list-ref labels i)]
+      [(position 'in i _) (list-ref labels i)]
       [(? list?) (map rename-inputs term)]
       [_ term]))
   (define displayed
     (if labels (rename-inputs (clause-term c)) (syntax->datum (clause-source c))))
-  (define fact (word-clause-fact (clause-term c) inputs outputs gamma))
+  (define fact (observation-clause-fact (clause-term c) inputs outputs gamma))
   (define result (if fact (refine-prove gamma (car fact)) 'unknown))
   ;; A model of the affine over-approximation is not necessarily a concrete
   ;; execution. Only a directly false clause justifies a definite diagnostic
@@ -121,7 +134,7 @@
   (define slots
     (for/list ([out (in-list (prefix joined join-result-cap))]
                [i (in-naturals)]
-               #:when out)
+               #:when (lin-expr? out))
       i))
   (define constants
     (prefix
@@ -130,7 +143,7 @@
               (append
                (for*/list ([path (in-list exits)]
                            [observation (in-list (prefix (word-exit-observations path) join-result-cap))]
-                           #:when (and observation (lin-constant? observation)))
+                           #:when (and (lin-expr? observation) (lin-constant? observation)))
                  (lin-constant? observation))
                (append-map (lambda (path) (fact-constants (word-exit-facts path)))
                            exits))))
@@ -145,7 +158,7 @@
     (append
      (for*/list ([i (in-list slots)] [path (in-list exits)]
                  #:do [(define candidate (list-ref (word-exit-observations path) i))]
-                 #:when (and candidate (visible? candidate)))
+                 #:when (and (lin-expr? candidate) (visible? candidate)))
        (cons i candidate))
      (for*/list ([k (in-list constants)] [i (in-list slots)])
        (cons i (lin-const k)))))
@@ -154,7 +167,7 @@
       (define values (word-exit-observations path))
       (define lhs (list-ref values i))
       (define goal-rhs (if (exact-nonnegative-integer? rhs) (list-ref values rhs) rhs))
-      (and lhs goal-rhs (proved? (word-exit-facts path) (pred-eq lhs goal-rhs)))))
+      (and (lin-expr? lhs) (lin-expr? goal-rhs) (proved? (word-exit-facts path) (pred-eq lhs goal-rhs)))))
   (for/list ([candidate (in-list (prefix (remove-duplicates (append pairs projected))
                                         join-query-cap))]
              #:when (known-on-all? (car candidate) (cdr candidate)))

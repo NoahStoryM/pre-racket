@@ -336,10 +336,15 @@
       (define program (append ds `((: f (→ ,ret)) (define (f) 7)
                                     (: run (→ i32)) (define (run) (f)))))
       (check-equal? (eval-pre-racket-export (checked program) 'run) (eval-ok '(7))))
-    (reject #rx"requires an i32 observation"
-            '((define-type BoolAlias Boolean)
-              (: f (→ (Refine ([r : BoolAlias]) #t)))
-              (define (f) #t))))
+    ;; A plain Boolean alias is a valid direct mother type, not a legacy
+    ;; word refinement or an alias of a refinement.
+    (define flag
+      '((define-type BoolAlias Boolean)
+        (: f (→ (Refine ([r : BoolAlias]) r)))
+        (define (f) #t)
+        (: run (→ i32))
+        (define (run) (if (f) 1 0))))
+    (check-equal? (eval-pre-racket-export (checked flag) 'run) (eval-ok '(1))))
 
   (test-case "scalar alias and inline proof agree with or without unrelated Π"
     (define result '(Refine ([r : i32]) (i32= r #x80000000)))

@@ -13,7 +13,7 @@
 ;; as lexical source names; clause source and labels are diagnostic only.
 (struct call-contract (arrow inputs outputs labels) #:transparent)
 (struct clause (term source) #:transparent)
-(struct position (side index) #:transparent)
+(struct position (side index sort) #:transparent)
 
 (define word-mod (expt 2 32))
 (define signed-limit (expt 2 31))
@@ -25,18 +25,23 @@
   (and (exact-integer? n) (<= (- signed-limit) n (sub1 word-mod))))
 
 ;; The context is a list of (identifier . position) pairs, nearest first.
-;; Only i32 snapshots are admitted here. No term can evaluate a user call.
+;; The expected observation sort is checked before proof substitution.
+;; No term can evaluate a user call.
 (define (parse-phase1-clause source env)
   (define (fail message site)
     (raise-syntax-error 'pre-racket message source site))
+  (define (observe stx sort)
+    (define found
+      (for/or ([binding (in-list env)])
+        (and (bound-identifier=? stx (car binding)) (cdr binding))))
+    (unless (and found (eq? (position-sort found) sort))
+      (fail (format "Refine predicate: unbound or non-~a observation ~a" sort (syntax-e stx)) stx))
+    found)
   (define (word stx)
     (define d (syntax-e stx))
     (cond
       [(i32-literal? d) (signed-word d)]
-      [(identifier? stx)
-       (or (for/or ([binding (in-list env)])
-             (and (bound-identifier=? stx (car binding)) (cdr binding)))
-           (fail (format "Refine predicate: unbound or non-i32 observation ~a" d) stx))]
+      [(identifier? stx) (observe stx 'i32)]
       [else
        (match (syntax->list stx)
          [(list op a b) #:when (memq (syntax-e op) '(i32+ i32-))
@@ -45,6 +50,7 @@
   (define (pred stx)
     (match (syntax-e stx)
       [(? boolean? b) b]
+      [_ #:when (identifier? stx) (observe stx 'Boolean)]
       [_
        (match (syntax->list stx)
          [(list op a b) #:when (memq (syntax-e op) '(i32= i32!= s32< s32<= s32> s32>= u32< u32<= u32> u32>=))
