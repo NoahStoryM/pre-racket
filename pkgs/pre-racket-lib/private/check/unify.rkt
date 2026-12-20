@@ -317,7 +317,7 @@
     (when (or edge-live? (not (refine-has-unresolved-nat? ctx want)))
       (prove-refine-subtype! ctx want g val gamma source context))))
 
-(define (check-subtype! ctx want got expr gamma reachable? source context)
+(define (check-subtype! ctx want got expr gamma reachable? source context #:word-snapshot [snapshot #f])
   (define w (walk-norm ctx want))
   (define g (walk-norm ctx got))
   (cond
@@ -325,7 +325,7 @@
      (void)]
     [(and (refine-type? w) (or (eq? g 'i32) (refine-type? g)))
      (when (and reachable? (not (and expr (dead-expr? ctx expr))))
-       (define val (and expr (hash-ref (check-ctx-expr-vals ctx) expr #f)))
+       (define val (or snapshot (and expr (hash-ref (check-ctx-expr-vals ctx) expr #f))))
        (define deferred ((check-ctx-current-deferred-refines ctx)))
        (if (and deferred (refine-has-unresolved-nat? ctx w (car deferred)))
            (set-box! (cdr deferred) (cons (list want g val gamma source context) (unbox (cdr deferred))))
@@ -333,7 +333,8 @@
     [else
      (unify! ctx want got source context gamma reachable?)]))
 
-(define (check-subtype-results! ctx expected actual expr gamma reachable? source context)
+(define (check-subtype-results! ctx expected actual expr gamma reachable? source context
+                                #:word-snapshots [snapshots #f])
   (unless (or (eq? expected 'dead) (eq? actual 'dead))
     (unless (= (length expected) (length actual))
       (raise-syntax-error 'pre-racket
@@ -341,8 +342,10 @@
                                   context (length expected) (length actual))
                           source))
     (define single-expr (and (= (length expected) 1) expr))
-    (for ([want (in-list expected)] [got (in-list actual)])
-      (check-subtype! ctx want got single-expr gamma reachable? source context))))
+    (for ([want (in-list expected)] [got (in-list actual)]
+          [snapshot (in-list (or snapshots (make-list (length actual) #f)))])
+      (check-subtype! ctx want got single-expr gamma reachable? source context
+                      #:word-snapshot (and (lin-expr? snapshot) snapshot)))))
 
 ;; Discharge Refine/i32 subtyping against an expected type inside the local gamma
 ;; (e.g. at branch or let-values exits) before leaving that gamma's scope.

@@ -3,7 +3,7 @@
 (require racket/list racket/match "phase1-signature.rkt")
 
 (provide normalize-type normalize-value-type normalize-channel-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-prov-arg normalize-signature normalize-scheme
-         normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
+         phase1-observation-sort normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
          scheme-parts signature-parts erase-contract-scheme substitute-type substitute-nat-expr substitute-prov instantiate-signature
          (struct-out seq-splice) (struct-out builtin-sequence-scheme)
@@ -903,7 +903,12 @@
     [`(Refine ((,(? symbol? name) : ,mother)) ,pred-datum)
      ;; Normalize the mother in the surrounding type scope, before the
      ;; predicate introduces its own word observation.
-     (unless (eq? (norm mother) 'i32)
+     (define parent (norm mother))
+     (when (eq? parent 'Boolean)
+       (raise-syntax-error 'pre-racket
+                           "Boolean Refine is currently limited to direct signatures, not standalone aliases or value annotations"
+                           source))
+     (unless (eq? parent 'i32)
        (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" source))
      (normalize-refine-datum `(,name : i32)
                              (normalize-closed-word-predicate pred-datum source)
@@ -1076,6 +1081,15 @@
 ;; Function signature normalization:
 ;;   - Inputs normalize directly to a flat list of single Value types [V1 ... Vn].
 ;;   - Output normalizes to a Channel type (single Value, flat Values, value-level ⊕, or ⊕-ch).
+;; The legacy three-element Refine representation is explicitly word-only.
+;; Boolean contracts are clauses over bare Boolean channels, never values of
+;; this legacy representation.
+(define (phase1-observation-sort type)
+  (match type
+    ['Boolean 'Boolean]
+    [(or 'i32 `(Refine ,(? symbol?) ,_)) 'i32]
+    [_ #f]))
+
 (define (normalize-signature source [bindings '()] [nominals (hasheq)] [aliases (hasheq)])
   (define type-env (bindings->type-env bindings))
   (define nat-env (bindings->nat-env bindings))
@@ -1095,11 +1109,25 @@
   (define (check-distinct ids)
     (when (check-duplicates ids bound-identifier=?)
       (raise-syntax-error 'pre-racket "duplicate signature binder" source)))
-  (define (scalar-binder spec)
-    (define-values (id type) (named-slot spec))
-    (unless (eq? (norm-val type) 'i32)
-      (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 observation" type))
-    id)
+  (define (input-refinement stx i env)
+    (match-define (list _ specs pred) (syntax->list stx))
+    (define slots (syntax->list specs))
+    (unless (= (length slots) 1)
+      (raise-syntax-error 'pre-racket
+                          "function parameter: exactly one value is required, not a result-channel Refine"
+                          stx))
+    (define-values (local mother) (named-slot (car slots)))
+    (define sort (norm-val mother))
+    (unless (memq sort '(i32 Boolean))
+      (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 or Boolean observation" mother))
+    (values sort (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env))))
+  (define (inline-Boolean-input? stx)
+    (and (phase1-result-refine? stx)
+         (match (syntax->list (cadr (syntax->list stx)))
+           [(list spec)
+            (define-values (_name mother) (named-slot spec))
+            (eq? (norm-val mother) 'Boolean)]
+           [_ #f])))
   (define (normalized-result stx env)
     (cond
       [(phase1-result-refine? stx)
@@ -1111,11 +1139,9 @@
          (for/list ([spec (in-list (syntax->list specs))])
            (define-values (id type-stx) (named-slot spec))
            (cons id (norm-val type-stx))))
-       (define (observable? type)
-         (or (eq? type 'i32) (refine-type? type)))
-       (when (and (= (length outputs) 1) (not (observable? (cdar outputs))))
+       (when (and (= (length outputs) 1) (not (phase1-observation-sort (cdar outputs))))
          (raise-syntax-error 'pre-racket
-                             "single-result Refine requires an i32 observation; mixed Refine requires at least two results"
+                             "single-result Refine requires an i32 observation or a Boolean observation; mixed Refine requires at least two results"
                              stx))
        (define output-names (map car outputs))
        (check-distinct output-names)
@@ -1127,8 +1153,9 @@
        ;; count every logical result (not just scalars, nor physical slots).
        (define out-env
          (for/list ([output (in-list outputs)] [i (in-naturals)]
-                    #:when (observable? (cdr output)))
-           (cons (car output) (position 'out i))))
+                    #:do [(define sort (phase1-observation-sort (cdr output)))]
+                    #:when sort)
+           (cons (car output) (position 'out i sort))))
        (values (types->channel-type (map cdr outputs))
                (list (parse-phase1-clause pred (append out-env env))))]
       [else (values (norm-ch stx) '())]))
@@ -1142,7 +1169,12 @@
              ;; names if it refers only to outputs.
              (normalized-result result '())
              (values (norm-ch result) '())))
-       (values (map norm-val args) '() (build-list (length args) add1) channel predicates)]
+       (define-values (types in-predicates)
+         (for/lists (types contracts) ([arg (in-list args)] [i (in-naturals)])
+           (if (inline-Boolean-input? arg)
+               (input-refinement arg i '())
+               (values (norm-val arg) #f))))
+       (values types (filter values in-predicates) (build-list (length args) add1) channel predicates)]
       [(list head inputs-stx result) #:when (eq? (syntax-e head) 'Π)
        (when (eq? (current-pre-racket-tier) 'kernel)
          (raise-syntax-error 'pre-racket "Π surface signatures require pre-racket/base" source))
@@ -1153,24 +1185,15 @@
          (for/fold ([types '()] [predicates '()] [ids '()] [env '()])
                    ([row (in-list rows)] [i (in-naturals)])
            (define-values (id ty) (named-slot row))
-           (define ref (position 'in i))
            (define-values (type predicate)
              (if (phase1-result-refine? ty)
-                 (match-let ([(list _ specs pred) (syntax->list ty)])
-                   (define slots (syntax->list specs))
-                   (unless (= (length slots) 1)
-                     (raise-syntax-error 'pre-racket
-                                         "Π parameter: exactly one value is required, not a result-channel Refine"
-                                         ty))
-                   (define local (scalar-binder (car slots)))
-                   (values 'i32 (parse-phase1-clause pred (cons (cons local ref) env))))
+                 (input-refinement ty i env)
                  (values (norm-val ty) #f)))
+           (define sort (phase1-observation-sort type))
            (values (cons type types)
                    (if predicate (cons predicate predicates) predicates)
                    (cons id ids)
-                   (if (or (eq? type 'i32) (refine-type? type))
-                       (cons (cons id ref) env)
-                       env))))
+                   (if sort (cons (cons id (position 'in i sort)) env) env))))
        (check-distinct ids)
        (define-values (channel result-predicates) (normalized-result result env))
        (values (reverse types) (reverse predicates) (map syntax-e (reverse ids))

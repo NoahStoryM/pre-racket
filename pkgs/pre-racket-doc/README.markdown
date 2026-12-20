@@ -65,11 +65,49 @@ the status reads, copies, or releases it. A caller may take and release the
 returned box as usual. Returning just the status drops a logical result;
 using an already consumed owner is a separate error.
 
-A Boolean can be another runtime result, including `#f`, but this slice
-does not add Boolean observation to a predicate. A compound result also
+A Boolean can be another runtime result, including `#f`; the separate
+bounded Boolean rules below describe when it can also be observed. A compound result
 stays one logical result even if it uses several physical slots. A single
 non-scalar result is not a multi-result refinement. This slice does not
 change the ABI or add runtime validation.
+
+## Bounded Boolean observations in direct signatures
+
+Boolean and machine-word operands are different sorts. A stable named
+Boolean can appear in a direct contract predicate, including under
+`not`, `and`, and `or`. It is not a valid operand of `i32=` or word
+arithmetic. The predicate describes an already evaluated value; it cannot
+call arbitrary code or read or consume a resource.
+
+```racket
+(: keep-true
+   (→ (Refine ([p : Boolean]) p)
+      (Refine ([out : Boolean]) out)))
+(define (keep-true p) p)
+
+(: flag-and-code
+   (Π ([flag : Boolean])
+      (Refine ([out : Boolean] [code : i32])
+        (and (or (not flag) (and out (i32= code 1)))
+             (or flag (and (not out) (i32= code 9)))))))
+(define (flag-and-code flag)
+  (if flag (values (keep-true flag) 1) (values flag 9)))
+```
+
+Calling `flag-and-code` with false returns `#f` and 9; it does not return
+an unobservable result or make the proof unknown. A missing proof is
+rejected. An incoming Boolean snapshot is stable even if a later actual
+argument or the body mutates the original binding. Conditional returns
+account for every normal predecessor, and an owner still has to be
+transferred along all paths the existing linear checker considers live.
+
+Plain aliases of `Boolean` can name a mother type in these direct
+signatures. An alias **of** a Boolean refinement, such as
+`(define-type Yes (Refine ([b : Boolean]) b))`, and the analogous value
+`ann` are not implemented by this slice. Until a typed value-refinement
+representation is designed, use an inline direct clause where applicable.
+Direct tail calls can forward same-position result facts; neither this
+nor the Boolean proof machinery adds a runtime check or changes the ABI.
 
 ## Find the installed files
 
