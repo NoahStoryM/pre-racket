@@ -53,7 +53,13 @@ collection link using the old root path (`raco link --remove -n pre-racket /path
 Upgrade dependent packages together rather than forcing conflicting collections.
 Reinstall all desired sibling packages at the new revision. To roll back, remove
 the split packages in dependency order (test and umbrella before doc and lib)
-and reinstall the old root package from the previous revision.
+and reinstall the old root package from the previous revision. In the Catalog
+rehearsal, changing only the umbrella back to the legacy source was rejected:
+the still-installed `pre-racket-lib` and the legacy package provide the same
+modules. The existing split installation remained usable. A non-forced
+rollback temporarily removed the affected downstream package together with
+the split packages, reinstalled the pinned legacy package, then reinstalled
+the downstream package from its saved source.
 
 A temporary Catalog rehearsal on Racket CS 9.3 successfully updated a copied
 legacy package to the split umbrella while retaining an installed downstream
