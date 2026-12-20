@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 (require "payload.rkt" "accounting.rkt")
 (provide check-ok check-truncated check-empty check-tag-only check-ok-view)
 
@@ -127,7 +127,7 @@
 
 ;; Wasm exports have scalar signatures in this linked example.
 ;; Each wrapper returns 1 only if all three decoder results match.
-(: check-result (-> i32 i32 i32 i32 i32 i32 i32))
+(: check-result (→ i32 i32 i32 i32 i32 i32 i32))
 (define (check-result status count sum expected-status expected-count expected-sum)
   (if (and (i32= status expected-status)
            (i32= count expected-count)
@@ -135,27 +135,27 @@
       1
       0))
 
-(: check-ok (-> i32))
+(: check-ok (→ i32))
 (define (check-ok)
   (define-values (st n total) (tlv-ok))
   (check-result st n total 0 2 357))
 
-(: check-truncated (-> i32))
+(: check-truncated (→ i32))
 (define (check-truncated)
   (define-values (st n total) (tlv-truncated))
   (check-result st n total 1 2 357))
 
-(: check-empty (-> i32))
+(: check-empty (→ i32))
 (define (check-empty)
   (define-values (st n total) (tlv-empty))
   (check-result st n total 0 0 0))
 
-(: check-tag-only (-> i32))
+(: check-tag-only (→ i32))
 (define (check-tag-only)
   (define-values (st n total) (tlv-tag-only))
   (check-result st n total 1 0 0))
 
-(: check-ok-view (-> i32))
+(: check-ok-view (→ i32))
 (define (check-ok-view)
   (define-values (st n total) (tlv-ok-view))
   (check-result st n total 0 2 357))

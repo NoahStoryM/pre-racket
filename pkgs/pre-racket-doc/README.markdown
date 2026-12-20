@@ -10,16 +10,17 @@ Use sources from the same checkout or package revision when reviewing behavior.
    ([PR #151][pr151]) and the [implementation tracker][phase]. The specification
    says what the language should do. Planned examples in it do not prove a
    feature is implemented.
-2. **Current baseline.** Read [Phase 1a PR #153][implemented] and the
-   [compiler map](compiler-map.markdown). Phase 1a implements a bounded slice:
-   fixed-arity dependent signatures, local scalar refinements, call-entry
-   snapshots, and flat result channels. Later v0.5 integration and removal
-   of legacy constructs are outside this package migration.
-3. **Executable evidence.** Use the canonical runnable examples and regression files
-   in `pre-racket-test`, not copied snippets in this guide. The [example
-   sources][examples] and [regression sources][tests] are linked at the
-   pre-split Phase 1a baseline for browsing. The Phase 1a regression file covers `advance`, `cancel-pair`,
-   and rejection at the offending caller, including the emitted behavior.
+2. **Current baseline.** Start from [the examples index][example-index] and its
+   supported/blocked cases. Phase 1a ([#153][implemented]) provides bounded
+   monomorphic dependent signatures; later slices implement qualifications,
+   mixed result channels, ordinary/nested scalar refinements and sorted
+   conditionals. The compiler architecture is described in
+   [the compiler map](compiler-map.markdown).
+3. **Executable evidence.** Use the canonical [example sources][examples] and
+   [regression sources][tests] from the same revision of `pre-racket-test`.
+   The index is shipped as `examples/README.md` in that package, not a second
+   executable source collection. Reader, Path A, WABT and snapshot evidence
+   serve different purposes; a path documented as blocked is not a user API.
 
 ## Reading a direct polymorphic signature
 
@@ -41,9 +42,9 @@ or export is introduced. See [the qualification amendment][phase1b].
 
 ## Mixed flat results in a direct contract
 
-A joint result refinement keeps all its declared results in order. Only
-`i32` results and refinements of `i32` can be named in the proof in this
-slice. An owning result is still a runtime value, with the same transfer
+A joint result refinement keeps all its declared results in order.
+Its observable scalar channels are `i32` and Boolean (including their
+ordinary refinements). An owning result is still a runtime value, with the same transfer
 and release obligations as in an ordinary `Values` signature.
 
 ```racket
@@ -65,8 +66,8 @@ the status reads, copies, or releases it. A caller may take and release the
 returned box as usual. Returning just the status drops a logical result;
 using an already consumed owner is a separate error.
 
-A Boolean can be another runtime result, including `#f`; the separate
-bounded Boolean rules below describe when it can also be observed. A compound result
+A Boolean result can be `#f`; that is not a missing observation.
+A compound result
 stays one logical result even if it uses several physical slots. A single
 non-scalar result is not a multi-result refinement. This slice does not
 change the ABI or add runtime validation.
@@ -135,7 +136,11 @@ scoped clauses is still pure and only describes already evaluated values:
 it cannot invoke user functions or read or consume resources. The existing
 legacy word spellings remain valid pending the dedicated migration. This
 does not add a Nat bridge, general dependent value types, or a new word
-arithmetic fragment.
+arithmetic fragment. Public linked libraries still accept only monomorphic
+i32 interfaces or their exact unary `(Box i32) → (Box i32)` witness; a library
+implementation's private scalar refinement does not cross that boundary.
+The index demonstrates this honest boundary and the rejected opaque nominal
+counterpart separately.
 
 ## Find the installed files
 
@@ -157,7 +162,8 @@ separately, locate its examples with
 [pr151]: https://github.com/NoahStoryM/pre-racket/pull/151
 [phase]: https://github.com/NoahStoryM/pre-racket/issues/152
 [implemented]: https://github.com/NoahStoryM/pre-racket/pull/153
-[examples]: https://github.com/NoahStoryM/pre-racket/tree/23466acaff0f3a891a0b8558405601b0a2fb3654/examples
-[tests]: https://github.com/NoahStoryM/pre-racket/tree/23466acaff0f3a891a0b8558405601b0a2fb3654/tests
+[example-index]: https://github.com/NoahStoryM/pre-racket/blob/v0.5-dev/pkgs/pre-racket-test/examples/README.md
+[examples]: https://github.com/NoahStoryM/pre-racket/tree/v0.5-dev/pkgs/pre-racket-test/examples
+[tests]: https://github.com/NoahStoryM/pre-racket/tree/v0.5-dev/pkgs/pre-racket-test/tests
 
 [phase1b]: https://github.com/NoahStoryM/pre-racket/pull/158

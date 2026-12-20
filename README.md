@@ -74,30 +74,15 @@ and outputs are all `i32` scalars, including functions with zero inputs or
 multiple scalar outputs. The example exports `lifecycle`, `abs-demo`, and
 `nested-demo`.
 
-Each file below can replace `pkgs/pre-racket-test/examples/demo.rkt` in the commands above.
-
-| Example | What it demonstrates |
-| :--- | :--- |
-| [Boxes and ownership](pkgs/pre-racket-test/examples/demo.rkt) | The box lifecycle, polymorphic helpers, and nested ownership |
-| [Struct fields](pkgs/pre-racket-test/examples/struct-fields.rkt) | Reading and overwriting a copyable field, swapping an owned box, and freeing both boxes |
-| [Finite types](pkgs/pre-racket-test/examples/finite-types.rkt) | A three-way tag-only sum and matching with explicit tags or in tag order |
-| [Kernel core](pkgs/pre-racket-test/examples/kernel-core.rkt) | Explicit core forms, positional instantiation, and signed and unsigned comparisons |
-| [Views and borrowing](pkgs/pre-racket-test/examples/views-and-borrowing.rkt) | Read-only traversal, returned subviews, and nested borrowing |
-| [In-place reuse](pkgs/pre-racket-test/examples/in-place-reuse-and-macros.rkt) | Allocation-free list reversal, writeback elision, and a hygienic macro |
-| [Niche layouts and zero-size values](pkgs/pre-racket-test/examples/niche-and-zst.rkt) | Tag elision, zero-size boxes, and logical arity |
-| [TLV decoder](pkgs/pre-racket-test/examples/tlv-decoder.rkt) | Consuming and read-only decoders for valid and truncated input |
-| [Scalar refinements](pkgs/pre-racket-test/examples/refine-scalar.rkt) | Erased `Refine` aliases (`Byte`, `ASCII`, `NonZero`), branch narrowing, and overflow-guarded arithmetic |
-| [Vectors and TLV](pkgs/pre-racket-test/examples/vectors-and-tlv.rkt) | Fixed-capacity `Vectorof`, `for/fold`/`for/vector`, `!` updates, and zero-bounds-check TLV decoding |
-| [Vector slices](pkgs/pre-racket-test/examples/vector-slices.rkt) | Zero-copy `vector-split-at`/`vector-append`, `Prov` provenance, and sibling `view` borrowing |
-| [Linear pipeline](pkgs/pre-racket-test/examples/linear-pipeline.rkt) | `for/vector #:length`, `view` + `for/fold`, `named-let` + `set!`/`!`, and `for/foldr` linear draining |
-| [Patterns and defines](pkgs/pre-racket-test/examples/pattern-and-defines.rkt) | `define-type`, `struct`, `⊕` sums, `match`/`match+`/`match-define`, internal `define`, `cond`, and `. rest` + `apply` |
-| [Slices and ranges](pkgs/pre-racket-test/examples/slices-and-ranges.rkt) | `vector-split-at`, `vector-swap!`, `(in-vector v start stop)`, `(in-range start end)`, and `[pat init]`/`[pat seq]` |
-| [List operations](pkgs/pre-racket-test/examples/list-ops.rkt) | Static heterogeneous `List` `cons`, `split-at`, `append`/`append*`, parametric `flatten`, and `c[ad]{1,4}r` on owned and `View` lists |
+See the [v0.5 example index](pkgs/pre-racket-test/examples/README.md) for a recommended
+reading order, exact run commands, the current cross-file boundary, and syntax that
+still cannot be migrated. Start with [function contracts](pkgs/pre-racket-test/examples/function-contracts.rkt)
+and the [batch report](pkgs/pre-racket-test/examples/batch-report.rkt).
 
 ## Read and run the examples
 
-Start with the three-file quickstart, then follow the same module boundary with
-a linear resource. Use the setup in [Run the prototype](#run-the-prototype)
+For the multi-file tour, start with the three-file quickstart, then follow
+the same module boundary with a linear resource. Use the setup in [Run the prototype](#run-the-prototype)
 and run these commands from the repository root:
 
 ```sh
@@ -251,6 +236,11 @@ and `apply` (statically resolved eligible callee `f` with prefix pack `A` and tr
 | `Word` | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
 | `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine [x : i32] P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
 | `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
+
+In v0.5 direct function signatures, prefer `Reg` to the legacy `Word` spelling.
+`Type` is the identity in qualifier intersections; the existing direct-call
+one-register transport is a separate condition, not a claim about all types.
+Nominal declarations still use the legacy binder grammar.
 
 Five predicates remain strictly distinct across the type system and host boundary—slot
 width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
@@ -462,7 +452,13 @@ wraps at 32 bits, shift counts wrap `mod 32`, and signedness is explicit on
 
 ### Scalar Refinement Types (`Refine`)
 
-PreRacket supports erased scalar refinement types `(Refine [x : i32] P)` in `pre-racket/kernel` (re-exported via `base` and `main`), where `x` is decoded as a **signed 32-bit integer** (`s32`, in `[-2147483648, 2147483647]`):
+The recommended Base spelling is `(Refine ([x : A]) P)`, with ultimate scalar
+mother `i32` or `Boolean`. For example, `(Refine ([x : i32]) (s32>= x 0))` uses the
+signed word interpretation. See the [v0.5 examples](pkgs/pre-racket-test/examples/README.md)
+for nested aliases, conditional predicates, and dependent result clauses.
+
+The following describes the existing legacy i32 fragment, which remains necessary
+for Nat/word index witnesses pending the explicit Nat bridge:
 
 - **Predicate grammar**: exact integer literals, `x`, immutable in-scope `i32`/`Refine` local variables (in `ann`), `+`, `-`, constant-factor `*`, comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`), and boolean connectives (`and`, `or`, `not`, `#t`, `#f`).
 - **Erased representation & ABI red line**: `(Refine [x : i32] P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine [x : i32] #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine [x : i32] #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
@@ -470,7 +466,7 @@ PreRacket supports erased scalar refinement types `(Refine [x : i32] P)` in `pre
 - **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `variant`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
 
 ```racket
-(define-type ASCII (Refine [c : i32] (and (>= c 0) (< c 128))))
+(define-type ASCII (Refine ([c : i32]) (and (s32>= c 0) (s32< c 128))))
 
 (: to-lower (-> ASCII ASCII))
 (define (to-lower c)

@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Read-only lexical borrowing: View, view, and box-ref.
 ;;
@@ -8,9 +8,9 @@
 ;;   - Idempotent nested re-`view` and generic macros over owned Box or View
 ;;   - Viewing nominal structs containing ZST, Empty-Boxof, and Box fields
 ;;
-;; Emit WAT: racket examples/views-and-borrowing.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/views-and-borrowing.rkt
 ;; WAT snapshot: examples/wat/views-and-borrowing.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
 (struct nil () #:type-name Nil)
 (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
@@ -23,11 +23,11 @@
 (define-syntax-rule (read-with-view b)
   (view (b) (box-ref b)))
 
-(: mk-nil (∀ ([a : Word]) (→ (Listof a))))
+(: mk-nil (∀ ([a : Reg]) (→ (Listof a))))
 (define (mk-nil)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
-(: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
+(: mk-cons (∀ ([a : Reg]) (→ a (Listof a) (Listof a))))
 (define (mk-cons h t)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 

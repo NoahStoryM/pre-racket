@@ -18,7 +18,7 @@ run from the repository root:
 
 ```sh
 out=$(mktemp -d)
-racket examples/module-tlv/app.rkt > "$out/app.wat"
+racket pkgs/pre-racket-test/examples/module-tlv/app.rkt > "$out/app.wat"
 wat2wasm "$out/app.wat" -o "$out/app.wasm"
 wasm-validate "$out/app.wasm"
 wasm-interp "$out/app.wasm" --run-all-exports

@@ -395,6 +395,20 @@ DECLARATION-LIB
          (check-false (wasm-has-import-section? bytes))
          (check-equal? (output-lines result) '("main() => i32:42"))))))
 
+  (test-case "sensor example uses the exact owned Box boundary and keeps the alias private"
+    (define app (build-path fixtures-root "examples" "module-sensor" "app.rkt"))
+    (define-values (tier forms) (read-file-forms app))
+    (check-equal? (eval-pre-racket-exports (compile-pre-racket-checked forms #:tier tier))
+                  (list (cons "sensor-demo" (eval-ok '(0 1200 3300)))))
+    (for ([opt? (in-list '(#f #t))])
+      (define wasm (compile-pre-racket-wasm forms #:tier tier #:opt? opt?))
+      (check-equal? (map wasm-export-name (wasm-module-exports wasm)) '("sensor-demo"))
+      (define-values (bytes result)
+        (assemble-wat-with-wabt (wasm-module->wat wasm) #:suite-label "module-sensor"))
+      (when bytes
+        (check-false (wasm-has-import-section? bytes))
+        (check-equal? (output-lines result) '("sensor-demo() => i32:0, i32:1200, i32:3300")))))
+
   (test-case "TLV example links two direct libraries for consuming and View decoders"
     (define example-dir (build-path fixtures-root "examples" "module-tlv"))
     (define exports '("check-ok" "check-truncated" "check-empty" "check-tag-only" "check-ok-view"))

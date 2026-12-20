@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Showcase: Static Heterogeneous List Operations (Stack Tensor Products)
 ;;
@@ -9,9 +9,9 @@
 ;;   - Owned `c[ad]{1,4}r` projections when discarded elements are `Copy`
 ;;   - Zero-cost front-end elaboration onto `kernel` forms (`let-values` / `list->values` / `list`)
 ;;
-;; Emit WAT: racket examples/list-ops.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/list-ops.rkt
 ;; WAT snapshot: examples/wat/list-ops.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
 (: unbox-i32 (→ (Box i32) i32))
 (define (unbox-i32 b)
@@ -21,7 +21,7 @@
 
 ;; `flatten` stops at abstract type variables `a` (preserving parametricity)
 ;; and at `Box` handles, while flattening nested `List`s left-to-right.
-(: wrap-and-flatten (∀ ([a : Word]) (→ a i32 (List i32 a i32))))
+(: wrap-and-flatten (∀ ([a : Reg]) (→ a i32 (List i32 a i32))))
 (define (wrap-and-flatten x n)
   (flatten (list (list n) (list (list x) (list (i32+ n 1))))))
 

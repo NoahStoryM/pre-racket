@@ -1,14 +1,14 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Boxes, linear ownership, polymorphic helpers, and in-place `!` typestate rebinding.
-;; Emit WAT: racket examples/demo.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/demo.rkt
 ;; WAT snapshot: examples/wat/demo.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
-(: box (∀ ([t : Word]) (→ t (Box t))))
+(: box (∀ ([t : Reg]) (→ t (Box t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (∀ ([t : Word]) (→ (Box t) t)))
+(: unbox (∀ ([t : Reg]) (→ (Box t) t)))
 (define (unbox b)
   (define v (take! b))
   (debox! b)

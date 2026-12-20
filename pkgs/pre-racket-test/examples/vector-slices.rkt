@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Zero-copy linear vector slices, provenance, and in-place checkout.
 ;;
@@ -17,12 +17,13 @@
 ;;   - Joining two slices when neither `eL = 0` nor `fR = 0` (would create an internal hole)
 ;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Emit WAT: racket examples/vector-slices.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/vector-slices.rkt
 ;; WAT snapshot: examples/wat/vector-slices.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
 (define-type (Full-Slice [p : Prov] a [n : Nat]) (Slice p a n 0))
 
+;; The Nat/i32 witnesses retain the legacy spelling; see README.md.
 ;; Linear `(Box i32)` in-place checkout at dynamic index `0 <= i < f`:
 ;; splits at `i + 1` (valid because live `Slice` bounds guarantee `f + e <= S32-MAX`),
 ;; pops the target box from the left slice, adds `delta`, pushes it back, and rejoins.

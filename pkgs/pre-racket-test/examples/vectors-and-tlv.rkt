@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Fixed-capacity headerless vectors and zero-bounds-check TLV decoding.
 ;;
@@ -20,9 +20,10 @@
 ;;   - `(Vectorof ...)` is linear and not eligible for direct Wasm host export
 ;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Emit WAT: racket examples/vectors-and-tlv.rkt
+;; Nat/i32 index witnesses retain the legacy spelling; see README.md.
+;; Emit WAT: racket pkgs/pre-racket-test/examples/vectors-and-tlv.rkt
 ;; WAT snapshot: examples/wat/vectors-and-tlv.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
 (define-type (Full-Vec a [n : Nat]) (Vectorof a n 0))
 
@@ -43,7 +44,7 @@
       (→ (View (Vectorof i32 n e))
          (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
          (Refine [len : i32] (= len n))
-         (Refine [rem : i32] (>= rem 0))
+         (Refine ([rem : i32]) (s32>= rem 0))
          i32 i32 i32
          (Values i32 i32 i32))))
 (define (decode-tlv-payload buf pos len rem acc recs total)
