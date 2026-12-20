@@ -106,6 +106,118 @@
                                    (: main (→ i32))
                                    (define (main) 0)))))))
 
+  (define (qualified-dup quantifier name qualification [call 'dup])
+    `((: dup (,quantifier ([,name : ,qualification]) (→ ,name (Values ,name ,name))))
+      (define (dup x) (values x x))
+      (: main (→ (Values i32 i32)))
+      (define (main) (,call 8))))
+
+  (test-case "Reg and Copy qualifications normalize and erase to the existing register protocol"
+    (define baseline (qualified-dup '∀ 'A 'Copy))
+    (define candidates
+      (list (qualified-dup '∀ 'A '(∩ Reg Copy))
+            (qualified-dup 'All 'Other '(∩ Copy Reg))
+            ;; Copy-only conjunction is idempotent in existing direct schemes.
+            (qualified-dup 'All 'A '(∩ Copy Copy))
+            (qualified-dup '∀ 'A '(∩ Copy))
+            (qualified-dup 'All 'A '(∩ Type Copy))
+            (qualified-dup 'All 'B '(∩ (∩ Type) (∩ Reg (∩ Copy Type)) (∩)))
+            (qualified-dup '∀ 'Other '(∩ Reg Copy Reg Copy))
+            (qualified-dup '∀ 'A '(∩ Reg Copy) '(inst-at dup 0 i32))))
+    (for ([forms (in-list candidates)])
+      (check-equal? (eval-datums forms 'main) (eval-ok '(8 8))))
+    (for ([opt? (in-list '(#f #t))])
+      (define (compile forms)
+        (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms)
+                            #:tier 'base #:opt? opt?))
+      (define wat (compile baseline))
+      (define-values (baseline-wasm _output)
+        (assemble-wat-with-wabt wat #:suite-label "qualification baseline"))
+      (for ([forms (in-list candidates)])
+        (define actual-wat (compile forms))
+        (check-equal? actual-wat wat)
+        (define-values (wasm output)
+          (assemble-wat-with-wabt actual-wat #:run? #t #:suite-label "qualification"))
+        (when baseline-wasm
+          (check-equal? wasm baseline-wasm)
+          (check-true (output-has-exact-line? output "main() => i32:8, i32:8"))))))
+
+  (define top-quals '(Type (∩) (∩ Type) (∩ Type (∩))))
+  (define register-quals '(Reg Word (∩ Reg) (∩ Reg Reg) (∩ Type (∩ Reg) (∩))))
+  (define copy-quals '(Copy (∩ Copy) (∩ Type Copy) (∩ Reg Copy)))
+  (define (qual-id bound)
+    `((: keep (∀ ([A : ,bound]) (→ A A))) (define (keep x) x)))
+
+  (test-case "Type and register-only conjunctions preserve one transfer, but cannot duplicate"
+    (define good-tail
+      '((: main (→ i32))
+        (define (main)
+          (let-values ([(shell x) (take (keep (put (ebox) (keep 8))))])
+            (begin (debox shell) x)))))
+    (define bounds (append top-quals register-quals))
+    (for ([bound (in-list bounds)])
+      (check-exn #rx"linear binding already consumed: x"
+                 (λ () (compile-tier 'base (qualified-dup '∀ 'A bound))))
+      (check-equal? (eval-datums (append (qual-id bound) good-tail) 'main)
+                    (eval-ok '(8))))
+    (for ([opt? (in-list '(#f #t))])
+      (define (compile fs)
+        (compile-pre-racket (map (λ (f) (datum->syntax #f f)) fs) #:tier 'base #:opt? opt?))
+      (define baseline-wat (compile (append (qual-id 'Type) good-tail)))
+      (define-values (baseline-wasm _output)
+        (assemble-wat-with-wabt baseline-wat #:suite-label "qualification Type baseline"))
+      (for ([bound (in-list bounds)])
+        (define wat (compile (append (qual-id bound) good-tail)))
+        (check-equal? wat baseline-wat)
+        (define-values (wasm output)
+          (assemble-wat-with-wabt wat #:run? #t #:suite-label "qualification Type/Reg"))
+        (when baseline-wasm
+          (check-equal? wasm baseline-wasm)
+          (check-true (output-has-exact-line? output "main() => i32:8"))))))
+
+  (test-case "Reject nonqualifications, including nested or dotted malformed operands"
+    (for ([invalid (in-list '(i32 Nat Prov Word NoSuchBound (List i32) (∩ Type Nat)))])
+      (check-exn #rx"expected Type, Reg, Copy, or ∩ qualification"
+                 (λ ()
+                   (compile-tier 'base (qualified-dup '∀ 'A `(∩ Type ,invalid))))))
+    (for ([invalid (in-list '((∩ Reg . Copy) (∩ Type (∩ . Reg))))])
+      (check-exn #rx"qualification intersection requires a proper operand list"
+                 (λ () (compile-tier 'base (qualified-dup '∀ 'A invalid))))))
+
+  (test-case "Inferred and explicit calls diagnose View, transport, and Copy in that order"
+    (for* ([bound (in-list (append top-quals register-quals copy-quals))]
+           [operator (in-list '(keep (inst-at keep 0 TwoWords)))])
+      (check-exn #rx"requires a Word.*missing Reg transport"
+                 (λ ()
+                   (compile-tier 'base
+                    (append (qual-id bound)
+                            `((struct TwoWords ([lo : i32] [hi : i32]))
+                              (: example (→ TwoWords))
+                              (define (example) (,operator (TwoWords 8 9)))))))))
+    (for* ([bound (in-list copy-quals)]
+           [operator (in-list '(keep (inst-at keep 0 (Box i32))))])
+      (check-exn #rx"requires a Copy type.*missing Copy qualification"
+                 (λ ()
+                   (compile-tier 'base
+                    (append (qual-id bound) `((: example (→ (Box i32)))
+                                              (define (example) (,operator (put (ebox) 8)))))))))
+    (for* ([bound (in-list '(Type (∩) Reg Copy (∩ Type Copy)))]
+           [operator (in-list '(keep (inst-at keep 0 (View (Box i32)))))])
+      (check-exn #rx"View cannot instantiate a direct function type parameter"
+                 (λ ()
+                   (compile-tier 'base
+                    (append (qual-id bound)
+                            `((: example (→ (View (Box i32)) (View (Box i32))))
+                              (define (example x) (,operator x)))))))))
+
+  (test-case "Term parameters named like qualifiers do not bind static qualification syntax"
+    (define prog
+      '((: keep (All ([A : (∩ Type (∩ Reg Copy))]) (→ A A)))
+        (define (keep Reg) Reg)
+        (: main (→ i32))
+        (define (main) (let ([Type 8]) (keep Type)))))
+    (check-equal? (eval-datums prog 'main) (eval-ok '(8))))
+
   ;; ------------------------------------------------------------------
   ;; Positive tests: explicit Word, Type (compat alias), Copy, Nat, Prov
   ;; ------------------------------------------------------------------

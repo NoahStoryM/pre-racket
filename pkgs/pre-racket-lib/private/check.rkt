@@ -1469,12 +1469,7 @@
             (unless (type-layout type)
               (raise-syntax-error 'pre-racket (format "~a: expected an object with a static layout, got ~s"
                                                       callee (type-datum type)) source))]
-           [(eq? kind 'Copy) (check-copy! callee type source)]
-           [else
-            (unless (word-type? type)
-              (raise-syntax-error 'pre-racket
-                                  (format "~a: type parameter requires a Word, got ~s" callee (type-datum type))
-                                  source))]))]))
+           [else (check-register-instantiation! ctx callee kind type source)]))]))
   ;; Verify deferred set! writability checks after full unification.
   (for ([wc (in-list (reverse (check-ctx-set-writability-checks ctx)))])
     (match-define (list set-expr binder old-ty set-source set-reachable?) wc)
