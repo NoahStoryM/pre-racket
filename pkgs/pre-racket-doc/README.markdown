@@ -76,11 +76,12 @@ change the ABI or add runtime validation.
 `(Refine ([x : A]) P)` describes the values of scalar mother `A` that
 satisfy `P`. A local refinement in a direct signature, a type alias of
 that refinement, and a value annotation use the same subtype rule. The
-mother is either `i32` or `Boolean` in this slice (plain aliases of those
-mothers are allowed).
+ultimate mother is either `i32` or `Boolean`. A mother may itself be
+an ordinary value refinement, written inline or through an alias.
 
 ```racket
 (define-type Nonnegative (Refine ([x : i32]) (s32>= x 0)))
+(define-type Positive (Refine ([x : Nonnegative]) (s32> x 0)))
 (define-type True (Refine ([x : Boolean]) x))
 (define-type False (Refine ([x : Boolean]) (not x)))
 
@@ -96,14 +97,16 @@ mothers are allowed).
 predicate preserves the mother exactly. Proof information is erased; it
 does not add runtime checks, storage, arguments, or an export convention.
 
-An ordinary value refinement cannot use a refined mother, even through an
-alias. For example, `(define-type Impossible (Refine ([x : True]) (not x)))`
-is rejected rather than treated as `False`. A **scoped result clause** in a
-direct signature can constrain an already declared result type; that keeps
-both its ordinary requirement and the separate clause. Multi-result clauses
-retain the declared order and ownership of every channel. The binder of an
-ordinary value refinement does not leak to a neighboring type or an output;
-use a `Π` parameter to name an entry observation.
+Nested refinements conjoin both predicates after aligning their local
+binders. In `Positive`, both the inherited nonnegative condition and the
+new positive condition are checked. For example,
+`(define-type Impossible (Refine ([x : True]) (not x)))` denotes an
+empty subset of `Boolean`, not `False`: neither Boolean can inhabit it.
+A binder scopes only its own predicate, not its mother or any neighboring
+type. In a direct signature, a **scoped clause** with positional references
+keeps the component's ordinary requirements and the separate relation.
+Multi-result clauses retain declared order and ownership; use a `Π`
+parameter to name an entry observation.
 
 Word and Boolean observations remain separate. The bounded Boolean logic in
 scoped clauses is still pure and only describes already evaluated values:
