@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Destination-passing style (DPS) in-place reuse, writeback elision,
 ;; asymmetric-sum fusion, and hygienic syntax-rules macros.
@@ -9,9 +9,9 @@
 ;;   - Asymmetric sum (`Empty` 0-slot vs `Quad` 4-slot) with immediate shell reuse
 ;;   - Hygienic `define-syntax-rule` macro safe even when caller binds `val`
 ;;
-;; Emit WAT: racket examples/in-place-reuse-and-macros.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/in-place-reuse-and-macros.rkt
 ;; WAT snapshot: examples/wat/in-place-reuse-and-macros.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
 (struct nil () #:type-name Nil)
 (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
@@ -33,11 +33,11 @@
   (let-values ([(eb x) (take b)])
     (put eb x)))
 
-(: mk-nil (∀ ([a : Word]) (→ (Listof a))))
+(: mk-nil (∀ ([a : Reg]) (→ (Listof a))))
 (define (mk-nil)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
-(: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
+(: mk-cons (∀ ([a : Reg]) (→ a (Listof a) (Listof a))))
 (define (mk-cons h t)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 

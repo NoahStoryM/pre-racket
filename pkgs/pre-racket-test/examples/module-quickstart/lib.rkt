@@ -2,6 +2,6 @@
 
 (provide twice)
 
-(: twice (-> i32 i32))
+(: twice (→ i32 i32))
 (define (twice n)
   (i32+ n n))

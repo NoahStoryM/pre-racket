@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Showcase: Linear Resource Pipeline
 ;;
@@ -8,10 +8,11 @@
 ;;   - `named-let` + `set!` / `box-set!` / `vector-set!` for in-place updates
 ;;   - `for/foldr` draining and consuming every linear `Box` before `drop-empty-vector!`
 ;;
-;; Emit WAT: racket examples/linear-pipeline.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/linear-pipeline.rkt
 ;; WAT snapshot: examples/wat/linear-pipeline.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
+;; The Nat length witness retains the legacy spelling; see README.md.
 ;; Read-only sum over a borrowed vector of linear `(Box i32)`.
 (: sum-boxed-view
    (∀ ([n : Nat] [e : Nat] [p : Prov])
@@ -31,7 +32,7 @@
   (let loop : (Values (Vectorof i32 5 0) (Box i32) i32)
     ([weights : (Vectorof i32 5 0) weights0]
      [running : (Box i32) running0]
-     [i : (Refine [k : i32] (and (>= k 0) (<= k 5))) 0]
+     [i : (Refine ([k : i32]) (and (s32>= k 0) (s32<= k 5))) 0]
      [checksum : i32 0])
     (if (s32< i 5)
         (begin

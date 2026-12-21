@@ -2,7 +2,6 @@
 
 (require racket/file
          racket/match
-         racket/port
          racket/runtime-path
          racket/string
          racket/system
@@ -17,6 +16,9 @@
 (define-runtime-path ex-pattern-and-defines "../examples/pattern-and-defines.rkt")
 (define-runtime-path ex-slices-and-ranges "../examples/slices-and-ranges.rkt")
 
+(define-runtime-path ex-kernel-core "../examples/kernel-core.rkt")
+(define-runtime-path ex-batch-report "../examples/batch-report.rkt")
+(define-runtime-path ex-function-contracts "../examples/function-contracts.rkt")
 (define-runtime-path ex-demo "../examples/demo.rkt")
 (define-runtime-path ex-finite-types "../examples/finite-types.rkt")
 (define-runtime-path ex-in-place-reuse "../examples/in-place-reuse-and-macros.rkt")
@@ -29,13 +31,6 @@
 (define-runtime-path ex-views-and-borrowing "../examples/views-and-borrowing.rkt")
 
 (define current-wabt-tools (make-parameter '(#f #f #f)))
-
-(define (read-example-forms path)
-  (call-with-input-file path
-    (λ (in)
-      (port-count-lines! in)
-      (read-line in)
-      (port->list (λ (p) (read-syntax path p)) in))))
 
 (define (run-process exe args)
   (define out (open-output-string))
@@ -65,8 +60,8 @@
            (u32->s32 (string->number (cadr m)))))
        (values name (eval-ok vals))])))
 
-(define (check-example-path-a-and-c! label path expected-alist #:tier [tier 'main])
-  (define forms (read-example-forms path))
+(define (check-example-path-a-and-c! label path expected-alist)
+  (define-values (tier forms) (read-example-tier-and-forms path))
   (define checked (compile-pre-racket-checked forms #:tier tier))
   (define actual-a (eval-pre-racket-exports checked))
   (for ([entry (in-list expected-alist)])
@@ -105,6 +100,18 @@
     (require-or-find-wabt "examples Path C WABT checks"))
   (current-wabt-tools (list wat2wasm wasm-validate wasm-interp))
 
+  (test-case "the explicit Kernel comparison stays runnable without Base"
+    (check-example-path-a-and-c! "kernel-core.rkt" ex-kernel-core
+                                  (list (cons "kernel-demo" (eval-ok '(42 1 0 30))))))
+
+  (test-case "function contracts use the declared Base language on both paths"
+    (check-example-path-a-and-c! "function-contracts.rkt" ex-function-contracts
+                                  (list (cons "function-contracts-demo" (eval-ok '(70 70 1 9))))))
+
+  (test-case "batch report consumes vectors and reuses the borrowed threshold"
+    (check-example-path-a-and-c! "batch-report.rkt" ex-batch-report
+                                  (list (cons "batch-report-demo" (eval-ok '(24 1 0 9))))))
+
   (test-case "examples/linear-pipeline.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!
      "examples/linear-pipeline.rkt"
@@ -141,7 +148,6 @@
     (check-example-path-a-and-c!
      "examples/finite-types.rkt"
      ex-finite-types
-     #:tier 'base
      (list (cons "finite-demo" (eval-ok '(25 5 30))))))
 
   (test-case "examples/in-place-reuse-and-macros.rkt (Path A ↔ WABT, opt?=#f/#t)"
@@ -167,7 +173,6 @@
     (check-example-path-a-and-c!
      "examples/struct-fields.rkt"
      ex-struct-fields
-     #:tier 'base
      (list (cons "struct-fields-demo" (eval-ok '(10 11 20 30))))))
 
   (test-case "examples/tlv-decoder.rkt (Path A ↔ WABT, opt?=#f/#t)"
@@ -199,11 +204,33 @@
      ex-views-and-borrowing
      (list (cons "views-demo" (eval-ok '(60 60 50 60 3 77 14))))))
 
+  (test-case "the indexed explicit Nat bridge and a Copy/Reg confusion are rejected"
+    (define (rejected rx datums)
+      (check-exn (lambda (e)
+                   (and (exn:fail:syntax? e) (regexp-match? rx (exn-message e))))
+                 (lambda ()
+                   (compile-pre-racket-checked
+                    (map (lambda (d) (datum->syntax #f d)) datums) #:tier 'base))))
+    (rejected
+     #rx"Refine predicate: unsupported Phase 1 machine predicate"
+     '((: read-first
+          (∀ ([n : Nat])
+             (Π ([len : (Refine ([k : i32]) (= (u32->nat k) n))]
+                 [items : (View (Vectorof i32 n 0))])
+                i32)))
+       (define (read-first len items) 0)))
+    (rejected
+     #rx"Copy"
+     '((: duplicate (∀ ([A : (∩ Reg Copy)]) (→ A (Values A A))))
+       (define (duplicate value) (values value value))
+       (: refuse (→ (Box i32) (Values (Box i32) (Box i32))))
+       (define (refuse owner) (duplicate owner)))))
+
   (test-case "examples/wat/*.wat snapshots stay in sync with all examples/*.rkt"
     (define expected-names (list-example-basenames))
     (define existing-wat-names (list-wat-basenames))
-    (check-true (>= (length expected-names) 15)
-                "expected at least 15 example files in examples/")
+    (check-true (>= (length expected-names) 17)
+                "expected at least 17 example files in examples/")
     (check-equal? existing-wat-names expected-names
                   "examples/wat/*.wat must match examples/*.rkt (no missing or stale .wat files); run `raco pre-racket-examples`")
     (define-values (ok? issues) (check-examples-wat))

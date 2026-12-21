@@ -1,4 +1,4 @@
-#lang pre-racket
+#lang pre-racket/base
 
 ;; Showcase: Pattern Matching, Sums, Internal Defines, and Variadics
 ;;
@@ -10,9 +10,9 @@
 ;;   - Multi-branch `cond`
 ;;   - Dotted `. rest` parameters and `apply`
 ;;
-;; Emit WAT: racket examples/pattern-and-defines.rkt
+;; Emit WAT: racket pkgs/pre-racket-test/examples/pattern-and-defines.rkt
 ;; WAT snapshot: examples/wat/pattern-and-defines.wat
-;; Evaluated (Path A ↔ WABT): raco test tests/examples.rkt
+;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
 (struct Item ([unit-price : i32] [qty : i32]))
 

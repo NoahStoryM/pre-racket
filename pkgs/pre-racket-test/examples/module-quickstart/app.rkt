@@ -9,6 +9,6 @@
     [(_ digits:str)
      #`(twice #,(parse-bits (syntax-e #'digits)))]))
 
-(: main (-> i32))
+(: main (→ i32))
 (define (main)
   (double-bits "10101"))
