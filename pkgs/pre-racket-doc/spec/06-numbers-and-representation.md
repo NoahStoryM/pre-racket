@@ -42,6 +42,15 @@ vectors retain a signed cursor limit of 2147483647. Words are not
 arbitrary Wasm `i32` slots: nominal layout, a tagged value, an owner and
 a borrow can have the same width but different admission rules.
 
+| Shape | Wasm slot measure on the current target |
+| --- | --- |
+| `i32`, Boolean, their refinements, and Box/Slice handles | One slot held by the normal value (not its payload). |
+| `Void`, empty product, zero-field struct, finite type `1` | Zero slots, but each is one logical value. |
+| `List` and nominal struct | Sum of the slots of their components/fields in source order. |
+| Structural sum with at least two inhabited alternatives | A tag slot plus the maximum computed arm width; the source alternative order is retained. |
+| Structural sum with one inhabited alternative | That payload's slots only; its tag is determined by the type. An impossible `Refine` still has the mother's representation. |
+| Flat result channel | Concatenation of the slots of its logical results in order, without allocating a product. |
+
 ## ABI-2 · Representation and erasure
 
 Ordinary refinements keep their mother's representation. Static
@@ -56,8 +65,11 @@ compiler cannot replace a failed proof with a runtime test.
 
 ## ABI-3 · Host boundary
 
-The bare host ABI accepts entry functions with monomorphic bare `i32`
-input and result positions. A refined `i32`, Boolean, View, Box or product
+The bare host ABI admits entry signatures with no static binders or
+scoped call clauses, zero or more bare `i32` inputs, and exactly one
+of: zero results (`(Values)`), one bare `i32` result (including
+`(Values i32)`), or two or more flat bare `i32` results. A refined
+`i32`, Boolean, View, Box, Void or product
 does not qualify merely because it uses one machine slot. The internal
 library-only owned Box boundary is distinct
 ([MOD-1](01-entry-and-modules.md#mod-1--direct-source-library-boundary)).

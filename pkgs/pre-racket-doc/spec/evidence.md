@@ -13,6 +13,12 @@ that this documentation draft reran them. Executable sources stay in the
 | Not supported; not a v0.5 acceptance obligation | General dependent types or Sigma, QTT, general static evaluation, predicate-generation and occurrence-typing proposals, new resource models, cross-file opaque/generic/nominal interfaces. |
 | Research only | #174 scheme B and possible external implementation tools, PrePie, Redex, Nanopass, syntax-spec; no dependency or new public entry is promised. |
 
+| Deferred item | v0.5 status |
+| --- | --- |
+| `make-predicate`; Typed Racket-style predicate signatures/occurrence typing | Research, no v0.5 public facility. Existing checked branch facts do not imply these features. |
+| `for-logic`; PrePie | Future static-language work, not a v0.5 syntax or compiler dependency. |
+| #174 scheme B | Candidate architecture only; current reader restrictions and existing checked resource operations still apply. |
+
 ### Entry and modules
 
 - [Reader/tier tests](../../pre-racket-test/tests/layers.rkt),
@@ -81,6 +87,23 @@ that this documentation draft reran them. Executable sources stay in the
   [lowering](../../pre-racket-lib/private/lower.rkt). Path A exercises the
   checked semantics; Path C with WABT exercises generated Wasm. Neither
   replaces negative static tests or proof-erasure/ABI comparisons.
+
+### Open design clarifications
+
+Two pinned behaviors inform the specification but do not settle the
+future design:
+
+- An identity with signature `(All ([n : Nat]) (-> (Refine ([r : i32]) (= n 0)) i32))`
+  accepts `((inst-at f 0 0) 23)` and returns 23. Replacing only the
+  arrow with `(Π ([x : (Refine ([r : i32]) (= n 0))]) i32)` is rejected
+  under the scoped Nat-bridge profile. One option is to recognize such
+  local clauses as ordinary refinements when safe; another is to retain
+  the current narrow profile explicitly. Neither changes this edition's
+  accepted syntax.
+- A result binder repeating a Π entry identifier is rejected as a
+  duplicate by the pinned parser. Keep distinct names for accepted
+  programs. Whether a later grammar should instead permit deliberately
+  shadowing an entry name is separate from local refinement scoping.
 
 ### Design provenance
 

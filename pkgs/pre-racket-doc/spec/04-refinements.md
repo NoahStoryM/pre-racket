@@ -18,6 +18,11 @@ stronger same-mother requirement needs proof. For example,
 `#t` with `#f` fails the predicate and replacing it with `0` fails
 the mother. The old unwrapped syntax is rejected.
 
+An eligible value capture keeps the resolved outer binding and its current
+observation version at the capture site. It does not look up a name again
+after shadowing or `set!`. A macro-introduced binder cannot capture a
+caller's reference by matching its spelling.
+
 ## SIG-1 · Ordinary and dependent signatures
 
 `(-> A ... R)` and `(→ A ... R)` use the same ordinary fixed-arity
@@ -42,6 +47,12 @@ for example, a result `(Refine ([b : (Box i32)]) (i32= input 0))`
 is rejected even though it observes only the entry input, not the Box.
 A mixed result requires at least two logical results even if the
 predicate observes only one scalar.
+
+**Implementation restriction.** The pinned parser rejects a duplicate
+input binder, a duplicate result binder, or a result binder repeating a
+Π input identifier in the same lexical context. Use a fresh result name
+rather than relying on shadowing across those groups. This restriction
+is separate from the local scope and α-renaming rule for ordinary Refine.
 
 ## SIG-2 · Entry snapshots
 
@@ -81,8 +92,13 @@ comparisons, `(u32->nat w)` on their local `i32` binder or a word literal,
 and eligible lexical captures. Scoped signature predicates additionally admit
 the supported unsigned comparisons and restricted modular `i32+`/
 `i32-` terms. No predicate executes user code, reads a resource as a
-word, or treats an aggregate position as its contained scalar. The
-compiler accepts a static obligation only when it proves it; refuted,
+word, or treats an aggregate position as its contained scalar. A
+predicate describes truth; truth does not itself imply that this checker
+can establish it. The checker assumes declared input requirements when
+checking the definition; separately, every call must prove them for its
+actual arguments before using the result guarantee. An assertion such
+as `ann` generates an obligation, not an assumption. The checker accepts
+a static obligation only when it proves it; refuted,
 unknown and exhausted-budget obligations do not succeed. They cannot
 make owned code dead. See [NUM-2](06-numbers-and-representation.md#num-2--the-static-nat-bridge)
 for explicit Nat observations.

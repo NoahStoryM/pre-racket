@@ -16,7 +16,7 @@ as a guarantee of a previously released version.
 | [Informative evidence and adoption map](evidence.md) | — | What was checked, and where are the tests, rationale and open boundaries? |
 
 **Reading convention.** A labelled rule states the language obligation.
-“Implementation limit” describes what the pinned implementation intentionally
+“Implementation limit” records what the pinned implementation rejects or
 does not attempt; it does not grant new programs or change the meaning of
 supported ones. A displayed fragment is not necessarily a complete module.
 Runnable examples live only in the [example index][examples]. Use the public

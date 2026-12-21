@@ -56,3 +56,12 @@ host functions, and an ineligible or undefined selection is an error.
 Without explicit `provide`, the entry's eligible host functions are
 exported by default. Imported functions do not become host exports.
 Host eligibility is the scalar rule in [ABI-3](06-numbers-and-representation.md#abi-3--host-boundary).
+
+## Scope of this edition
+
+There is no v0.5 facility named `make-predicate` or `for-logic`.
+Typed Racket-style predicate signatures and occurrence typing are research
+directions; existing branch facts do not imply either facility. PrePie is
+a possible future static-logic component, not an evaluator required here.
+The proposed pure Kernel/Base reorganization is a future architecture
+direction, not a current reader or expansion contract.
