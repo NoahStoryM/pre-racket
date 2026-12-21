@@ -1,5 +1,9 @@
 # PreRacket Architecture & Language Tower
 
+This document describes implementation organization. For v0.5 source-language
+contracts, consult the [specification index](pkgs/pre-racket-doc/spec/README.md).
+The contemplated #174 layering is not this implementation.
+
 PreRacket is organized as a three-tier Racket-style **Language Tower** (`pre-racket/kernel` → `pre-racket/base` → `pre-racket/main`) backed by a single shared implementation in `private/`. Each tier exposes a strictly defined public surface language (`#lang pre-racket/kernel`, `#lang pre-racket/base`, `#lang pre-racket`) while sharing one compiler and verification pipeline with zero duplicated compiler logic.
 
 ```mermaid

@@ -30,6 +30,9 @@ for implementation and review](pkgs/pre-racket-doc/README.markdown), not the
 test package. See [package layout, checks, and migration](docs/packaging.md)
 for copied installations, catalog source paths, and upgrading an old root link.
 
+See the [v0.5 language specification](pkgs/pre-racket-doc/spec/README.md)
+for the source-language rules, supported profile and rule index.
+
 Racket and RackUnit run the language suite; the Path C tests use WABT
 (`wat2wasm`, `wasm-validate`, and `wasm-interp`). Set
 `PRE_RACKET_REQUIRE_WABT=1` to fail instead of skipping if any tool is missing.
