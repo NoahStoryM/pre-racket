@@ -15,7 +15,7 @@
 
 ### 按需继续读
 
-- **结构、匹配与布局**：[结构体字段](struct-fields.rkt)、[订单定价](pattern-and-defines.rkt)、[有限状态](finite-types.rkt)、[空值与底层布局](niche-and-zst.rkt)、[异构列表与 apply](list-ops.rkt)。
+- **结构、匹配与布局**：[结构体字段](struct-fields.rkt)（泛型字段用 `Reg`，不要求 `Copy`）、[订单定价](pattern-and-defines.rkt)、[有限状态](finite-types.rkt)、[空值与底层布局](niche-and-zst.rkt)、[异构列表与 apply](list-ops.rkt)。
 - **就地更新与循环**：[列表反转和宏](in-place-reuse-and-macros.rkt)、[加权线性流水线](linear-pipeline.rkt)、[跨 sibling slice 更新](vector-slices.rkt)、[有固定容量的 TLV 缓冲区](vectors-and-tlv.rkt)。后三个用显式的 Nat 投影表达长度和下标见证。
 - **数据解析**：[TLV 消费式与只读版本](tlv-decoder.rkt)、[拆成两个直接依赖的 TLV 解码器](module-tlv/app.rkt)。
 - **只看核心或编译期模块**：[Kernel 对照例](kernel-core.rkt)刻意使用显式核心形式，不是 Base 推荐写法；[Racket 编译期 helper](for-syntax-helper/program.rkt)展示 `for-syntax` 的简化版本。

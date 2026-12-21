@@ -218,6 +218,59 @@
         (define (main) (let ([Type 8]) (keep Type)))))
     (check-equal? (eval-datums prog 'main) (eval-ok '(8))))
 
+  (test-case "struct and function bounds share qualification normalization without changing the ABI"
+    (define (program copy-bound owner-bound)
+      `((struct ([a : ,copy-bound] [b : ,owner-bound]) packet
+                 ([label : a] [value : b]) #:type-name Packet)
+        (: twice (All ([t : ,copy-bound]) (-> t (Values t t))))
+        (define (twice x) (values x x))
+        (: main (-> (Values i32 i32)))
+        (define (main)
+          (let-values ([(left right) (twice 31)])
+            (let-values ([(label owner) (packet->values (packet left (put (ebox) right)))])
+              (let-values ([(shell value) (take owner)])
+                (begin (debox shell) (values label value))))))))
+    (define baseline (program 'Copy 'Word))
+    (define candidate (program '(∩ Copy (∩ Reg Type Copy) (∩)) '(∩ Type (∩ Reg) Reg)))
+    (define top-only (program 'Copy '(∩)))
+    (for ([forms (in-list (list baseline candidate top-only))])
+      (check-equal? (eval-datums forms 'main) (eval-ok '(31 31))))
+    (for ([opt? '(#f #t)])
+      (define (compile forms)
+        (compile-pre-racket (map (λ (f) (datum->syntax #f f)) forms)
+                            #:tier 'base #:opt? opt?))
+      (define oracle-wat (compile baseline))
+      (define-values (oracle-wasm _oracle-output)
+        (assemble-wat-with-wabt oracle-wat #:suite-label "legacy generic struct bounds"))
+      (for ([forms (in-list (list candidate top-only))])
+        (define candidate-wat (compile forms))
+        (check-equal? candidate-wat oracle-wat)
+        (define-values (wasm output)
+          (assemble-wat-with-wabt candidate-wat #:run? #t #:suite-label "generic struct qualifications"))
+        (when oracle-wasm
+          (check-equal? wasm oracle-wasm)
+          (check-true (output-has-exact-line? output "main() => i32:31, i32:31"))))))
+
+  (test-case "struct qualifications grant neither ownership nor a new storage representation"
+    (for ([bad '(Nat Prov (∩ Word) (∩ Reg . Copy))])
+      (check-exn #rx"kind binding|qualification"
+                 (λ () (compile-tier 'base `((struct ([a : ,bad]) holder ([x : a])))))))
+    (for ([bound '(Reg (∩) (∩ Reg Copy))])
+      (define declarations
+        `((struct ([a : ,bound]) holder ([x : a]) #:type-name Holder)
+          (struct TwoWords ([lo : i32] [hi : i32]))))
+      (check-exn #rx"requires a (Word|Copy) type argument"
+                 (λ ()
+                   (compile-tier 'base
+                                 (append declarations '((: f (-> (Holder TwoWords)))
+                                                        (define (f) (holder (TwoWords 1 2)))))))))
+    (check-exn #rx"requires a Copy type argument"
+               (λ ()
+                 (compile-tier 'base
+                               '((struct ([a : (∩ Reg Copy)]) holder ([x : a]) #:type-name Holder)
+                                 (: f (-> (Holder (Box i32))))
+                                 (define (f) (holder (put (ebox) 1))))))))
+
   ;; ------------------------------------------------------------------
   ;; Positive tests: explicit Word, Type (compat alias), Copy, Nat, Prov
   ;; ------------------------------------------------------------------

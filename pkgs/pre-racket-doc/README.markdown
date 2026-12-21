@@ -22,13 +22,15 @@ Use sources from the same checkout or package revision when reviewing behavior.
    executable source collection. Reader, Path A, WABT and snapshot evidence
    serve different purposes; a path documented as blocked is not a user API.
 
-## Reading a direct polymorphic signature
+## Reading a qualification binder
 
-In a direct polymorphic signature, `Type` in a qualification position adds
-no predicate. `(∩)` equals `Type` and `(∩ Q)` equals `Q`. A nested intersection
+Generic structs and direct polymorphic signatures use the same qualification
+binder. `Type` in this position adds no predicate. `(∩)` equals `Type` and
+`(∩ Q)` equals `Q`. A nested intersection
 is flattened, order is immaterial, `Type` is the identity, and duplicates
 are redundant. Only `Type`, `Reg`, `Copy` and recursively well-formed
-intersections are valid operands. `Nat` and `Prov` remain separate sorts;
+intersections are valid operands. `Nat` and `Prov` remain separate sorts
+and are not new struct parameters;
 `Word` remains a legacy standalone spelling, not an intersection operand.
 
 `∀` and `All` still normalize identically. For example,
@@ -38,7 +40,20 @@ keep their existing transport protocol independently of qualification:
 a View is not admissible, a two-word product cannot use the register
 protocol even if copyable, and an owning Box satisfies that protocol but
 not Copy. No runtime Any, new generic layout, Wasm argument, conversion,
-or export is introduced. See [the qualification amendment][phase1b].
+or export is introduced.
+
+For instance, [struct-fields.rkt][struct-fields] uses `[a : Reg]` and
+`[b : Reg]` in a struct whose second field may own a Box. A field parameter
+bound by `(∩ Reg Copy)` would reject that Box. Struct type arguments still
+have to satisfy the existing one-word storage and View restrictions; field
+offsets and generated operations are unchanged. A copyable two-word struct
+does not fit this representation either. `Word` remains accepted at old
+sites and is not globally renamed: `Reg` and legacy `Word` select the same
+existing representation here, while `Type` is the predicate identity, not
+a grant of Copy or permission to use arbitrary layout.
+See [the qualification amendment][phase1b].
+
+[struct-fields]: ../pre-racket-test/examples/struct-fields.rkt
 
 ## Mixed flat results in a direct contract
 
