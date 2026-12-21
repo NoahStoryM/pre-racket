@@ -6,6 +6,7 @@
          "../structs.rkt"
          "../refine.rkt"
          "../types.rkt"
+         "../phase1-signature.rkt"
          "context.rkt"
          "unify.rkt")
 
@@ -196,8 +197,11 @@
               (λ ()
                 (raise-syntax-error 'pre-racket (format "unknown function: ~a" name) source))))
   (define-values (bindings arrow) (scheme-parts scheme))
+  (define inferred-names (if (call-contract? arrow) (call-contract-inferred-indices arrow) '()))
+  (define-values (inferred-bindings source-bindings)
+    (partition (λ (b) (memq (car b) inferred-names)) bindings))
   (define-values (remaining explicit-subs)
-    (for/fold ([rem bindings] [subs (hasheq)]) ([inst (in-list insts)])
+    (for/fold ([rem source-bindings] [subs (hasheq)]) ([inst (in-list insts)])
       (match-define (list idx raw-type inst-source) inst)
       (when (null? rem)
         (raise-syntax-error 'pre-racket (format "inst-at: ~a has no remaining type parameters" name) inst-source))
@@ -227,7 +231,7 @@
       (values (append (take rem idx) (drop rem (add1 idx)))
               (hash-set subs param-name inst-val))))
   (define all-subs
-    (for/fold ([subs explicit-subs]) ([binding (in-list remaining)])
+    (for/fold ([subs explicit-subs]) ([binding (in-list (append remaining inferred-bindings))])
       (match-define `(,param-name : ,kind) binding)
       (cond
         [(eq? kind 'Nat)

@@ -25,6 +25,7 @@
 (define-runtime-path ex-in-place-reuse "../examples/in-place-reuse-and-macros.rkt")
 (define-runtime-path ex-niche-and-zst "../examples/niche-and-zst.rkt")
 (define-runtime-path ex-refine-scalar "../examples/refine-scalar.rkt")
+(define-runtime-path ex-runtime-index "../examples/runtime-index.rkt")
 (define-runtime-path ex-struct-fields "../examples/struct-fields.rkt")
 (define-runtime-path ex-tlv-decoder "../examples/tlv-decoder.rkt")
 (define-runtime-path ex-vector-slices "../examples/vector-slices.rkt")
@@ -163,6 +164,10 @@
      ex-niche-and-zst
      (list (cons "ret-empty" (eval-ok '()))
            (cons "niche-zst-demo" (eval-ok '(42 7 11 33 28 30 123))))))
+
+  (test-case "runtime Index reuses the passed vector length without a runtime check"
+    (check-example-path-a-and-c! "runtime-index.rkt" ex-runtime-index
+      (list (cons "runtime-index-demo" (eval-ok '(30))))))
 
   (test-case "examples/refine-scalar.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!

@@ -182,10 +182,23 @@ works as well. `∀` binds an erased value in 0..2147483647; it may be
 used in annotations or predicates, never as a runtime operand. A normal
 parameter of that type is an existing single i32 slot. An observation in
 a scoped `Π` clause is a snapshot, not a re-read of a reassigned variable.
-This release does not support putting a runtime `Π` parameter directly in
-a later resource type. The earlier erased witness remains the way to express
-that relationship. Scoped contracts can quantify erased Index and Prov
-parameters without introducing layout polymorphism.
+In a monomorphic direct `Π` signature, a later input may use a bare earlier
+Index parameter in a `Vectorof` filled or empty count, or an
+`Empty-Vectorof` capacity, with or without one `View` wrapper.
+In [runtime-index.rkt](../pre-racket-test/examples/runtime-index.rkt),
+the resource's existing shape determines an erased witness. The checker
+proves it equals the signed word captured when evaluating the earlier
+argument, after checking arguments in their original order. Rebinding the
+callee's local variable does not change the resource shape. The witness
+is not an `inst-at` argument and adds no slot, check, or allocation.
+
+The example borrows an existing vector. An owning input remains linear;
+`drop-empty-vector!` still needs a compile-time constant capacity. This
+feature does not extend to computed runtime indices in types, resource
+type-alias applications such as `(Buffer n)`, arbitrary type constructors,
+or dependent result shapes. An alias for the ordinary nonnegative i32
+domain itself is fine. Use explicit erased Index and Prov parameters for
+the broader existing static cases without layout polymorphism.
 
 For bounded static variables and machine literals/observations, prefer
 `i32=` and signed comparisons such as `s32<`. Proof-only `= < <= > >=`

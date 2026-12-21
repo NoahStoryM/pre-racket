@@ -1120,8 +1120,8 @@
   (define (parse-static-nat stx)
     (normalize-nat-datum (syntax->datum stx) nat-env stx))
   (define (static-word? stx) (hash-has-key? nat-env (syntax-e stx)))
-  (define (norm-val stx)
-    (normalize-value-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
+  (define (norm-val stx [indices nat-env])
+    (normalize-value-datum (syntax->datum stx) type-env indices prov-env bindings nominals aliases stx))
   (define (norm-ch stx)
     (normalize-channel-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
   (define (named-slot stx #:local? [local? #f])
@@ -1251,16 +1251,61 @@
       [(cons head _) #:when (eq? (syntax-e head) 'Π)
        (raise-syntax-error 'pre-racket "expected (Π ([id : Type] ...) Ret)" source)]
       [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (-> Arg ... Ret)" source)]))
+  ;; The resource shape and the immutable entry word meet in a scoped
+  ;; predicate. The inferred witness never enters the runtime ABI.
+  (define bounded-formals (make-hasheqv))
+  (define witnesses (make-hasheqv))
+  (define (dependent-input arg i env)
+    (define indices nat-env)
+    (define (rewrite-count count)
+      (define entry (and (identifier? count) (assoc count env bound-identifier=?)))
+      (cond
+        [(not entry) count]
+        [else
+         (define pos (cdr entry))
+         (unless (and (position? pos) (hash-ref bounded-formals (position-index pos) #f))
+           (raise-syntax-error 'pre-racket
+                               "dependent input vector count requires an earlier Index parameter"
+                               source count))
+         (unless (null? bindings)
+           (raise-syntax-error 'pre-racket
+                               "dependent input vector counts currently require a monomorphic signature"
+                               source count))
+         (define witness (hash-ref! witnesses (position-index pos) (λ () (gensym 'entry-index))))
+         (set! indices (hash-set indices witness (lin-var witness)))
+         (datum->syntax count witness count)]))
+    (define (rewrite-vector stx)
+      (match (syntax->list stx)
+        [(list head element filled empty) #:when (eq? (syntax-e head) 'Vectorof)
+         (datum->syntax stx (list head element (rewrite-count filled) (rewrite-count empty)) stx)]
+        [(list head element capacity) #:when (eq? (syntax-e head) 'Empty-Vectorof)
+         (datum->syntax stx (list head element (rewrite-count capacity)) stx)]
+        [_ stx]))
+    (define rewritten
+      (match (syntax->list arg)
+        [(list head payload) #:when (eq? (syntax-e head) 'View)
+         (datum->syntax arg (list head (rewrite-vector payload)) arg)]
+        [_ (rewrite-vector arg)]))
+    (if (eq? indices nat-env)
+        (signature-input arg i env)
+        (values (norm-val rewritten indices) #f)))
   (define-values (reversed-inputs reversed-clauses env)
     (for/fold ([types '()] [predicates '()] [env '()])
               ([arg (in-list params)] [id (in-list ids)] [i (in-naturals)])
-      (define-values (type predicate) (signature-input arg i env))
+      (define-values (type predicate) (if id (dependent-input arg i env) (signature-input arg i env)))
       (define sort (phase1-observation-sort type))
+      (when (and id (bounded-index-domain? type)) (hash-set! bounded-formals i #t))
       (values (cons type types)
               (if predicate (cons predicate predicates) predicates)
               (if id (cons (cons id (and sort (position 'in i sort))) env) env))))
+  (define indices-by-position (sort (hash-keys witnesses) <))
+  (define inferred-indices (map (λ (i) (hash-ref witnesses i)) indices-by-position))
+  (define dependent-clauses
+    (for/list ([i (in-list indices-by-position)] [name (in-list inferred-indices)])
+      (clause `(i32= ,(position 'in i 'i32) (static-nat ,(lin-var name)))
+              (list-ref ids i))))
   (define inputs (reverse reversed-inputs))
-  (define in-clauses (reverse reversed-clauses))
+  (define in-clauses (append (reverse reversed-clauses) dependent-clauses))
   (define labels (for/list ([id (in-list ids)] [i (in-naturals 1)]) (if id (syntax-e id) i)))
   (define-values (out out-clauses) (normalized-result result env))
   (for ([arg-type (in-list inputs)])
@@ -1276,7 +1321,7 @@
      (unless (or (null? bindings)
                  (andmap (λ (b) (memq (caddr b) '(Nat Prov))) bindings))
        (raise-syntax-error 'pre-racket "Phase 1 dependent contracts may quantify only erased Index and Prov parameters" source))
-     (call-contract arrow in-clauses out-clauses labels)]))
+     (call-contract arrow in-clauses out-clauses labels inferred-indices)]))
 
 (define (normalize-qualification source)
   ;; Fold all well-sorted operands before choosing the existing calling
@@ -1306,6 +1351,12 @@
     ;; representation is independently required in both binding contexts.
     [(2 3) 'Copy]))
 
+(define (bounded-index-domain? domain)
+  (match domain
+    [(or `(Refine i32 ,_ (>= ,(? refine-self?) 0))
+         `(Refine i32 ,_ (<= 0 ,(? refine-self?)))) #t]
+    [_ #f]))
+
 (define (normalize-erased-domain source aliases [nominals (hasheq)])
   (cond
     [(eq? (syntax-e source) 'Prov) 'Prov]
@@ -1314,12 +1365,11 @@
                          "Nat is no longer a source classification; use a nonnegative i32 refinement" source)]
     [else
      (define domain (normalize-value-type source '() nominals aliases))
-     (match domain
-       [(or `(Refine i32 ,_ (>= ,(? refine-self?) 0))
-            `(Refine i32 ,_ (<= 0 ,(? refine-self?)))) 'Nat]
-       [_ (raise-syntax-error 'pre-racket
-                              "erased index binder requires the nonnegative i32 refinement"
-                              source)])]))
+     (if (bounded-index-domain? domain)
+         'Nat
+         (raise-syntax-error 'pre-racket
+                             "erased index binder requires the nonnegative i32 refinement"
+                             source))]))
 
 (define (normalize-binders parameters #:allow-nat? [allow-nat? #f]
                            #:aliases [aliases (hasheq)] #:nominals [nominals (hasheq)])
@@ -1379,7 +1429,14 @@
        (when duplicate
          (raise-syntax-error 'pre-racket (format "duplicate type variable: ~a" duplicate) parameters))
        (loop body combined)]
-      [_ `(∀ ,acc ,(normalize-signature stx acc nominals aliases))])))
+      [_
+       (define sig (normalize-signature stx acc nominals aliases))
+       (define inferred
+         (if (call-contract? sig)
+             (for/list ([name (in-list (call-contract-inferred-indices sig))])
+               `(,name : Nat))
+             '()))
+       `(∀ ,(append acc inferred) ,sig)])))
 
 (define (signature-parts type)
   (match (if (call-contract? type) (call-contract-arrow type) type)
@@ -1392,7 +1449,7 @@
 (define (erase-contract-scheme scheme)
   (define-values (bindings arrow) (scheme-parts scheme))
   (if (call-contract? arrow)
-      `(∀ ,bindings ,(call-contract (call-contract-arrow arrow) '() '() '()))
+      `(∀ ,bindings ,(call-contract (call-contract-arrow arrow) '() '() '() '()))
       scheme))
 
 (define (scheme-parts scheme)
