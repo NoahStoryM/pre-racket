@@ -409,6 +409,22 @@ DECLARATION-LIB
         (check-false (wasm-has-import-section? bytes))
         (check-equal? (output-lines result) '("sensor-demo() => i32:0, i32:1200, i32:3300")))))
 
+  (test-case "a private refinement cannot widen the exact owned Box import boundary"
+    (check-public-source-error
+     (list
+      (cons "app.rkt"
+            (string-append "#lang pre-racket/base\n"
+                           "(require \"reading.rkt\")\n"
+                           "(: main (→ i32))\n"
+                           "(define (main) 0)\n"))
+      (cons "reading.rkt"
+            (string-append "#lang pre-racket/base\n"
+                           "(provide narrowed)\n"
+                           "(define-type Valid (Refine ([x : i32]) (s32>= x 0)))\n"
+                           "(: narrowed (→ (Box Valid) (Box Valid)))\n"
+                           "(define (narrowed owner) owner)\n")))
+     "app.rkt" "reading.rkt" 2 #rx"linking only allows monomorphic i32 exports"))
+
   (test-case "TLV example links two direct libraries for consuming and View decoders"
     (define example-dir (build-path fixtures-root "examples" "module-tlv"))
     (define exports '("check-ok" "check-truncated" "check-empty" "check-tag-only" "check-ok-view"))

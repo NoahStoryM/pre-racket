@@ -34,7 +34,7 @@
          i32
          (Slice p (Box i32) f e))))
 (define (add-to-box-at v ki delta)
-  (define-values (l r) ((inst-at vector-split-at 0 (+ i 1)) v (i32+ ki 1)))
+  (define-values (l r) (vector-split-at v (i32+ ki 1)))
   (define b (vector-pop! l (i32+ ki 1)))
   (define x (take! b))
   (put! b (i32+ x delta))

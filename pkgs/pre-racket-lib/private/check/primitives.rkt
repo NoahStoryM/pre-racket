@@ -357,56 +357,73 @@
     [(and m-val (lin-constant? m-val) (>= (lin-constant? m-val) 0))
      (lin-const (lin-constant? m-val))]
     [else
-     (define (collect-le-atoms p acc)
+     ;; Prefer the existing unconditional extraction. If no witness can be
+     ;; read from it, a bounded second pass may select an arm of a Nat bridge
+     ;; (or another affine conditional) only when gamma proves its guard.
+     ;; These are candidates, not new facts: the caller still checks the
+     ;; signed cursor equality and the independent slice bounds/provenance.
+     (define remaining-guard-queries 16)
+     (define (collect-le-atoms p acc [select? #f])
        (match p
-         [`(and ,ps ...) (for/fold ([a acc]) ([q (in-list ps)]) (collect-le-atoms q a))]
+         [`(and ,ps ...) (for/fold ([a acc]) ([q (in-list ps)]) (collect-le-atoms q a select?))]
          [`(le ,e) (cons e acc)]
+         [`(if ,guard ,yes ,no)
+          #:when (and select? (positive? remaining-guard-queries))
+          (set! remaining-guard-queries (- remaining-guard-queries 2))
+          (define yes? (eq? (refine-prove gamma guard) 'proved))
+          (define no? (eq? (refine-prove gamma (pred-not guard)) 'proved))
+          (cond
+            [(and yes? (not no?)) (collect-le-atoms yes acc #t)]
+            [(and no? (not yes?)) (collect-le-atoms no acc #t)]
+            [else acc])]
          [_ acc]))
-     (define atoms
-       (for/fold ([acc '()]) ([p (in-list gamma)])
-         (collect-le-atoms p acc)))
-     (define atom-set (for/hash ([e (in-list atoms)]) (values e #t)))
-     ;; Build s32-var -> nat-lin-expr map from equalities e <= 0 and -e <= 0 in gamma.
-     (define eq-map
-       (for/fold ([mp (hash)]) ([e (in-list atoms)])
-         (if (hash-has-key? atom-set (lin-neg e))
-             (let ([s32-vars (for/list ([(v k) (in-hash (lin-expr-terms e))]
-                                        #:when (not (or (nat-unknown? v)
-                                                        (and (rigid? v) (eq? (rigid-kind v) 'Nat)))))
-                               (cons v k))])
-               (match s32-vars
-                 [(list (cons v k))
-                  #:when (or (= k 1) (= k -1))
-                  (define rest (lin-expr (lin-expr-const e) (hash-remove (lin-expr-terms e) v)))
-                  (define rhs (if (= k 1) (lin-neg rest) rest))
-                  (if (and (nat-only-lin? rhs) (not (hash-has-key? mp v)))
-                      (hash-set mp v rhs)
-                      mp)]
-                 [_ mp]))
-             mp)))
-     (define (subst-s32-vars e)
-       (for/fold ([acc (lin-const (lin-expr-const e))]) ([(v k) (in-hash (lin-expr-terms e))])
-         (define repl (hash-ref eq-map v (lin-var v)))
-         (lin-add acc (lin-scale k repl))))
-     (define from-val
-       (and m-val
-            (let ([substituted (resolve-nat ctx (subst-s32-vars m-val))])
-              (and (nat-only-lin? substituted) substituted))))
-     (or from-val
-         (match (walk-norm ctx m-type)
-           [(and refinement `(Refine i32 ,_ ,_))
-            (define self-sym (gensym 'split-m))
-            (define sp (value-refinement-fact ctx refinement (lin-var self-sym)))
-            (define patoms (collect-le-atoms sp '()))
-            (define pset (for/hash ([e (in-list patoms)]) (values e #t)))
-            (for/or ([e (in-list patoms)])
-              (and (hash-has-key? pset (lin-neg e))
-                   (let ([coeff (hash-ref (lin-expr-terms e) self-sym #f)])
-                     (and coeff (or (= coeff 1) (= coeff -1))
-                          (let* ([rest (lin-expr (lin-expr-const e) (hash-remove (lin-expr-terms e) self-sym))]
-                                 [rhs (resolve-nat ctx (subst-s32-vars (if (= coeff 1) (lin-neg rest) rest)))])
-                            (and (nat-only-lin? rhs) rhs))))))]
-           [_ #f]))]))
+     (define (extract select?)
+       (define atoms
+         (for/fold ([acc '()]) ([p (in-list gamma)])
+           (collect-le-atoms p acc select?)))
+       (define atom-set (for/hash ([e (in-list atoms)]) (values e #t)))
+       ;; Build s32-var -> nat-lin-expr map from equalities e <= 0 and -e <= 0 in gamma.
+       (define eq-map
+         (for/fold ([mp (hash)]) ([e (in-list atoms)])
+           (if (hash-has-key? atom-set (lin-neg e))
+               (let ([s32-vars (for/list ([(v k) (in-hash (lin-expr-terms e))]
+                                          #:when (not (or (nat-unknown? v)
+                                                          (and (rigid? v) (eq? (rigid-kind v) 'Nat)))))
+                                 (cons v k))])
+                 (match s32-vars
+                   [(list (cons v k))
+                    #:when (or (= k 1) (= k -1))
+                    (define rest (lin-expr (lin-expr-const e) (hash-remove (lin-expr-terms e) v)))
+                    (define rhs (if (= k 1) (lin-neg rest) rest))
+                    (if (and (nat-only-lin? rhs) (not (hash-has-key? mp v)))
+                        (hash-set mp v rhs)
+                        mp)]
+                   [_ mp]))
+               mp)))
+       (define (subst-s32-vars e)
+         (for/fold ([acc (lin-const (lin-expr-const e))]) ([(v k) (in-hash (lin-expr-terms e))])
+           (define repl (hash-ref eq-map v (lin-var v)))
+           (lin-add acc (lin-scale k repl))))
+       (define from-val
+         (and m-val
+              (let ([substituted (resolve-nat ctx (subst-s32-vars m-val))])
+                (and (nat-only-lin? substituted) substituted))))
+       (or from-val
+           (match (walk-norm ctx m-type)
+             [(and refinement `(Refine i32 ,_ ,_))
+              (define self-sym (gensym 'split-m))
+              (define sp (value-refinement-fact ctx refinement (lin-var self-sym)))
+              (define patoms (collect-le-atoms sp '()))
+              (define pset (for/hash ([e (in-list patoms)]) (values e #t)))
+              (for/or ([e (in-list patoms)])
+                (and (hash-has-key? pset (lin-neg e))
+                     (let ([coeff (hash-ref (lin-expr-terms e) self-sym #f)])
+                       (and coeff (or (= coeff 1) (= coeff -1))
+                            (let* ([rest (lin-expr (lin-expr-const e) (hash-remove (lin-expr-terms e) self-sym))]
+                                   [rhs (resolve-nat ctx (subst-s32-vars (if (= coeff 1) (lin-neg rest) rest)))])
+                              (and (nat-only-lin? rhs) rhs))))))]
+             [_ #f])))
+     (or (extract #f) (extract #t))]))
 
 (define (infer-box-ref ctx expr args env source expected reachable? [insts '()] [gamma '()])
   (define current-tail-loop (check-ctx-current-tail-loop ctx))
