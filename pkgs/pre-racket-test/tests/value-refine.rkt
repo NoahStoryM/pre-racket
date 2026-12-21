@@ -2,7 +2,10 @@
 
 (require rackunit racket/file racket/port racket/system
          pre-racket pre-racket/eval
-         (only-in pre-racket/private/types normalize-type refine-alpha-equal? refine-mother)
+         (only-in pre-racket/private/types
+                  normalize-type normalize-signature signature-parts
+                  refine-alpha-equal? refine-mother)
+         (only-in pre-racket/private/phase1-signature call-contract?)
          "support.rkt")
 
 (define (forms datums)
@@ -41,6 +44,38 @@
             (provide run))))
 
 (module+ test
+  (test-case "local value formulas share alpha-normalization without creating a contract"
+    (define ordinary
+      (normalize-type #'(Refine ([r : (Refine ([previous : i32]) (s32>= previous 0))])
+                          (i32= (if (boolean=? #f #f) r 1) 7))))
+    (define signature
+      (normalize-signature
+       #'(Π ([arg : (Refine ([in : (Refine ([r : i32]) (s32>= r 0))])
+                       (i32= (if (boolean=? #f #f) in 1) 7))])
+           (Refine ([out : (Refine ([in : i32]) (s32>= in 0))])
+             (i32= (if (boolean=? #f #f) out 1) 7)))))
+    (check-false (call-contract? signature))
+    (define-values (inputs outputs) (signature-parts signature))
+    (check-true (refine-alpha-equal? ordinary (car inputs)))
+    (check-true (refine-alpha-equal? ordinary (car outputs)))
+    (check-true
+     (call-contract?
+      (normalize-signature #'(Π ([entry : i32])
+                                (Refine ([out : i32]) (i32= entry out)))))))
+
+  (test-case "profiles share a grammar but do not share additional observation capabilities"
+    (reject #rx"only plain i32 observations"
+            '((define-type Bad (Refine ([n : i32]) (i32= (i32+ n 1) 2)))))
+    (reject #rx"standalone Refine"
+            '((define-type Bad (Refine ([n : i32]) (u32<= n 5)))))
+    (reject #rx"unbound or non-i32 observation local"
+            '((: f (Π ([entry : (Refine ([local : i32]) (s32>= local 0))])
+                      (Refine ([out : i32]) (i32= out local))))
+              (define (f x) x)))
+    (reject #rx"unbound or non-i32 observation entry"
+            '((: f (→ i32 (Refine ([out : i32]) (i32= out entry))))
+              (define (f entry) entry))))
+
   (test-case "One base-tagged representation for alpha-equivalent Boolean and i32 types"
     (define yes (normalize-type #'(Refine ([x : Boolean]) x)))
     (define yes/alpha (normalize-type #'(Refine ([y : Boolean]) y)))
