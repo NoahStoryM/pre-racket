@@ -68,7 +68,9 @@ compiler cannot replace a failed proof with a runtime test.
 The bare host ABI admits entry signatures with no static binders or
 scoped call clauses, zero or more bare `i32` inputs, and exactly one
 of: zero results (`(Values)`), one bare `i32` result (including
-`(Values i32)`), or two or more flat bare `i32` results. A refined
+`(Values i32)`), or two or more flat bare `i32` results. A `Π` signature with no
+input or result predicate clauses normalizes to the ordinary arrow for
+this check; naming inputs by itself does not prevent export. A refined
 `i32`, Boolean, View, Box, Void or product
 does not qualify merely because it uses one machine slot. The internal
 library-only owned Box boundary is distinct

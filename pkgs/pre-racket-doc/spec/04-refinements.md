@@ -50,7 +50,8 @@ predicate observes only one scalar.
 
 **Implementation restriction.** The pinned parser rejects a duplicate
 input binder, a duplicate result binder, or a result binder repeating a
-Π input identifier in the same lexical context. Use a fresh result name
+Π input identifier. The check uses Racket binding identity
+(`bound-identifier=?`) on the signature syntax, not text equality. Use a fresh result name
 rather than relying on shadowing across those groups. This restriction
 is separate from the local scope and α-renaming rule for ordinary Refine.
 

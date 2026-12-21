@@ -105,6 +105,26 @@ future design:
   programs. Whether a later grammar should instead permit deliberately
   shadowing an entry name is separate from local refinement scoping.
 
+### Independent-reading boundary
+
+The first two blind readers made their predictions independently from the
+same frozen text and examples. The implementation was checked afterward:
+20 standalone program variants (8 accepted, 12 rejected) and two result
+wrappers. A fresh targeted pair then rechecked duplicate binders, slice
+counts and ownership, export eligibility, and proof failure versus wrapping
+machine arithmetic. The rule chapters incorporate the resulting
+clarifications without altering the implementation.
+
+This edition gives a basis for a bounded Kernel prototype, not an exhaustive
+compatibility contract for replacing the existing compiler. Before requiring
+an independent implementation to match every accept/reject decision and
+layout, freeze the expanded Kernel form inventory and macro/phase interface,
+the observable proof obligations and admissible proof profile, specialization
+and transport, and aggregate alignment/padding and direct-module linking.
+None of these needs to prescribe the current compiler's internal data
+structures or solver algorithm. Keep source derivations separate from
+implementation witnesses and compare the prototype on a common corpus.
+
 ### Design provenance
 
 [#150](https://github.com/NoahStoryM/pre-racket/issues/150),

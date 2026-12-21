@@ -78,6 +78,11 @@ conditions do not inspect memory at compile time.
 Indices are actual word operands with static proofs about them. The
 table describes logical results, not Wasm slot counts.
 
+When a Slice enters the checking context and its static counts resolve,
+the checker can use `f + e <= 2147483647` and the individual bounds
+`f <= 2147483647`, `e <= 2147483647` as proof facts. This is a fact
+about the slice representation, not a bound on arbitrary static Nat terms.
+
 ## SLICE-1 · Sibling provenance
 
 A split consumes a slice and produces two ordered disjoint child handles,
