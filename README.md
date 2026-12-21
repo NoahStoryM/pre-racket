@@ -154,6 +154,10 @@ for the roles of the two libraries.
 
 ## Core Model (v0.1.0)
 
+This section describes the earlier core model. For the v0.5 language rules,
+including result arity and qualification, use the
+[v0.5 specification index](pkgs/pre-racket-doc/spec/README.md).
+
 Each `Word` value occupies one Wasm `i32` slot. Scalars (`i32`), built-in
 booleans (`Boolean`, with literals `#f` and `#t` lowered to `0` and `1`, distinct
 from `i32` and `2`, and not auto-exported as bare host scalars), handles

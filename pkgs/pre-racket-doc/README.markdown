@@ -6,10 +6,10 @@ Use sources from the same checkout or package revision when reviewing behavior.
 
 ## Start here
 
-1. **Design contract.** Read the [frozen v0.5 Phase 1 specification][spec]
-   ([PR #151][pr151]) and the [implementation tracker][phase]. The specification
-   says what the language should do. Planned examples in it do not prove a
-   feature is implemented.
+1. **Language rules.** Start from the [v0.5 specification index](spec/README.md).
+   The [frozen Phase 1 design][spec] ([PR #151][pr151]) and the
+   [implementation tracker][phase] are historical design and delivery records.
+   The guide below is supplementary; it does not define a second contract.
 2. **Current baseline.** Start from [the examples index][example-index] and its
    supported/blocked cases. Phase 1a ([#153][implemented]) provides bounded
    monomorphic dependent signatures; later slices implement qualifications,
