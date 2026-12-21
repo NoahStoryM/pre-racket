@@ -50,6 +50,26 @@
       (values ((inst-at from-len 0 2) y) x))))
 
 (module+ test
+  (test-case "a rigid Nat parameter is not restricted to the signed word interval"
+    (define high-half
+      '((: identity
+           (∀ ([n : Nat])
+             (Π ([x : (Refine ([w : i32]) (= (u32->nat w) n))])
+                (Refine ([r : i32]) (= (u32->nat r) n)))))
+        (define (identity x) x)
+        (: run (→ i32))
+        (define (run) ((inst-at identity 0 4294967295) -1))))
+    (check-equal? (cdr (assoc "run" (eval-pre-racket-exports (checked high-half))))
+                  (eval-ok '(-1)))
+    (reject #rx"refinement failed"
+            '((: bad
+                 (∀ ([n : Nat])
+                   (Π ([x : (Refine ([w : i32]) (= (u32->nat w) n))])
+                      (Refine ([r : i32]) (s32>= r 0)))))
+              (define (bad x) x)
+              (: run (→ i32))
+              (define (run) ((inst-at bad 0 4294967295) -1)))))
+
   (test-case "unsigned projection reads the actual word representation and erases"
     (define runtime wrapped)
     (define oracle

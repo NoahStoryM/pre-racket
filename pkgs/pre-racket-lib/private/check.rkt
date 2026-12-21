@@ -1417,7 +1417,10 @@
 
   (set-check-ctx-infer-proc! ctx infer)
 
-  (define-values (inputs outputs) (signature-parts (substitute-type arrow rigid-types)))
+  ;; Body types and contract clauses must share the same rigid static
+  ;; instantiation. A bare static name in a clause is not a word observation.
+  (define body-signature (substitute-type arrow rigid-types))
+  (define-values (inputs outputs) (signature-parts body-signature))
   (define param-types
     (if rest-param
         (let ([k (length fixed-params)])
@@ -1436,7 +1439,7 @@
           g)))
   (define initial-facts (gamma-add-binders ctx nat-gamma params param-types))
   (define entry-values
-    (and (call-contract? arrow)
+    (and (call-contract? body-signature)
          (for/list ([t (in-list inputs)] [index (in-naturals)])
            (define id (and (< index (length fixed-params)) (list-ref fixed-params index)))
            (case (observation-sort t)
@@ -1448,8 +1451,8 @@
   (when (and rest-param entry-values)
     (set! entry-rest (drop entry-values (length fixed-params))))
   (define init-gamma
-    (if (call-contract? arrow)
-        (for/fold ([facts initial-facts]) ([p (in-list (call-contract-inputs arrow))])
+    (if (call-contract? body-signature)
+        (for/fold ([facts initial-facts]) ([p (in-list (call-contract-inputs body-signature))])
           (define fact (observation-clause-fact (clause-term p) entry-values '() facts
                                                 #:resolve-nat (λ (e) (resolve-nat ctx e))))
           ;; Assume only the part expressible in the sound affine abstraction.
@@ -1476,7 +1479,7 @@
     (check-subtype-results! ctx outputs body-types body return-gamma #t
                             (expression-source body) (format "~a return" name)
                             #:scalar-snapshots direct-scalar-results)
-    (when (and (call-contract? arrow) (pair? (call-contract-outputs arrow)))
+    (when (and (call-contract? body-signature) (pair? (call-contract-outputs body-signature)))
       ;; Verify normal result leaves in their local proof context. Crossing a
       ;; let-values boundary never exports its local names to a caller.
       (let verify-return ([expr body])
@@ -1504,7 +1507,7 @@
                                facts)
                          facts))
                    local))
-             (for ([q (in-list (call-contract-outputs arrow))])
+             (for ([q (in-list (call-contract-outputs body-signature))])
                (prove-observation-clause q entry-values returned return-facts (format "~a return" name)
                                          #:resolve-nat (λ (e) (resolve-nat ctx e))))])))))
   ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints,
