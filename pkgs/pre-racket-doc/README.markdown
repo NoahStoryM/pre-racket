@@ -124,6 +124,15 @@ keeps the component's ordinary requirements and the separate relation.
 Multi-result clauses retain declared order and ownership; use a `Π`
 parameter to name an entry observation.
 
+The common predicate grammar does not make the contexts interchangeable:
+a plain `→` cannot name an input, and a local refinement binder is not
+visible to the next argument or a result. An ordinary annotation can use
+lexically scoped facts according to the value rules, while a signature
+relation observes the evaluated scalar positions it is allowed to name.
+Neither context reads an owning Box as a proof value. When a signature
+uses just the ordinary local scalar fragment, it produces the same
+subset type as an alias or annotation rather than a separate contract.
+
 A static predicate can use `(boolean=? P Q)` for two Boolean expressions.
 `(if P A B)` requires a Boolean condition and two branches of the same
 observation sort, either both Boolean or both `i32`. All three expressions

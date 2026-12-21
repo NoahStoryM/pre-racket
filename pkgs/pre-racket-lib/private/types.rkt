@@ -796,7 +796,72 @@
                          (format "expected a Prov expression (Root or a bound Prov variable), got ~s" datum)
                          source)]))
 
-(define (normalize-refine-datum binder-spec pred-datum nat-env source #:modern? [modern? #f])
+;; Project an already parsed modern predicate into the ordinary subset-type
+;; representation. A signature may do this only for a pure-local clause.
+(define (parsed->value-predicate term [self #f])
+  (define (walk p)
+    (match p
+      [(? position? pos)
+       (unless (equal? pos self)
+         (error 'parsed->value-predicate "non-local position: ~s" pos))
+       (if (eq? (position-sort pos) 'Boolean) `(truth ,(refine-self)) (refine-self))]
+      [`(nat-cmp ,op ,a ,b) `(,op ,(walk a) ,(walk b))]
+      [`(static-nat ,e) (refine-idx e)]
+      [`(,op ,a ,b) #:when (word-comparison->operator op)
+       `(,(word-comparison->operator op) ,(walk a) ,(walk b))]
+      [(? list?) (map walk p)]
+      [_ p]))
+  (walk term))
+
+(define (refine-value parent name predicate)
+  (define base (refine-mother parent))
+  (match parent
+    [`(Refine ,_ ,_ ,inherited)
+     ;; The two local binders are already abstracted to the same self.
+     ;; Lexical free-variable keys and Nat variables stay untouched.
+     `(Refine ,base ,name (and ,inherited ,predicate))]
+    [_ `(Refine ,base ,name ,predicate)]))
+
+(define (normalize-modern-refinement parent name pred-datum nat-env source)
+  (define base (refine-mother parent))
+  (when (reserved-name? name)
+    (raise-syntax-error 'pre-racket (format "Refine: reserved binder name: ~a" name) source))
+  (define var-scope (current-refine-var-scope))
+  (define (captured? id) (and var-scope (hash-has-key? var-scope id)))
+  (define (observe stx sort)
+    (define id (syntax-e stx))
+    (define ref
+      (cond
+        [(eq? id name)
+         (unless (eq? base sort)
+           (raise-syntax-error 'pre-racket
+                               (format "Refine predicate: self is not a~a ~a observation"
+                                       (if (eq? sort 'i32) "n" "") sort)
+                               source))
+         (refine-self)]
+        [(captured? id) (refine-var id (hash-ref var-scope id))]
+        [else
+         (raise-syntax-error 'pre-racket
+                             (format "Refine predicate: unbound ~avariable ~a"
+                                     (if (eq? sort 'Boolean) "Boolean " "") id)
+                             source)]))
+    (if (eq? sort 'Boolean) `(truth ,ref) ref))
+  (define (check-projection stx)
+    (when (and (identifier? stx) (not (eq? (syntax-e stx) name)))
+      (raise-syntax-error 'pre-racket
+                          "u32->nat: expected the local i32 binder, not a static Nat or other variable"
+                          source)))
+  (define parsed
+    (parse-refine-predicate (datum->syntax source pred-datum source)
+                            observe
+                            (lambda (stx) (define id (syntax-e stx))
+                              (or (eq? id name) (captured? id)))
+                            (lambda (stx) (normalize-nat-datum (syntax->datum stx) nat-env source))
+                            #:check-projection check-projection))
+  (refine-value parent name (parsed->value-predicate parsed)))
+
+;; The deprecated affine spelling remains unchanged until its migration.
+(define (normalize-legacy-refinement binder-spec pred-datum nat-env source)
   (define-values (x base)
     (match binder-spec
       [`(,(? symbol? name) : ,(and base (or 'i32 'Boolean)))
@@ -805,27 +870,6 @@
        (values name base)]
       [_ (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]))
   (define var-scope (current-refine-var-scope))
-  (define (norm-nat-term t)
-    (match t
-      [`(u32->nat ,word)
-       (unless (or (symbol? word)
-                   (and (exact-integer? word) (<= (- (expt 2 31)) word (sub1 (expt 2 32)))))
-         (raise-syntax-error 'pre-racket
-                             "u32->nat: expected an already evaluated i32 observation or literal"
-                             source))
-       (when (and (symbol? word) (not (eq? word x)))
-         (raise-syntax-error 'pre-racket
-                             "u32->nat: expected the local i32 binder, not a static Nat or other variable"
-                             source))
-       `(u32->nat ,(norm-term (if (exact-integer? word) (signed-word word) word)))]
-      [`(+ ,a ,b ,rest ...)
-       (for/fold ([acc `(+ ,(norm-nat-term a) ,(norm-nat-term b))]) ([e (in-list rest)])
-         `(+ ,acc ,(norm-nat-term e)))]
-      [(? symbol? id) #:when (or (eq? id x) (and var-scope (hash-has-key? var-scope id)))
-       (raise-syntax-error 'pre-racket
-                           "Refine predicate: runtime observations in Nat comparisons require u32->nat"
-                           source)]
-      [_ (refine-idx (normalize-nat-datum t nat-env source))]))
   (define (norm-term t)
     (match t
       [(? exact-integer? n) n]
@@ -837,12 +881,10 @@
           (refine-self)]
          [(and var-scope (hash-has-key? var-scope s))
           (refine-var s (hash-ref var-scope s))]
-         [(and (not modern?) (hash-has-key? nat-env s))
+         [(hash-has-key? nat-env s)
           (refine-idx (hash-ref nat-env s))]
          [else
           (raise-syntax-error 'pre-racket (format "Refine predicate: unbound variable ~a" s) source)])]
-      [`(if ,c ,a ,b) #:when modern?
-       `(if ,(norm-pred c) ,(norm-term a) ,(norm-term b))]
       [`(+ ,e1 ,e2 ,rest ...)
        (for/fold ([acc `(+ ,(norm-term e1) ,(norm-term e2))]) ([e (in-list rest)])
          `(+ ,acc ,(norm-term e)))]
@@ -863,7 +905,7 @@
     (match p
       [#t #t]
       [#f #f]
-      [(? symbol? name) #:when (or modern? (eq? base 'Boolean))
+      [(? symbol? name) #:when (eq? base 'Boolean)
        (cond [(eq? name x)
               (unless (eq? base 'Boolean)
                 (raise-syntax-error 'pre-racket "Refine predicate: self is not a Boolean observation" source))
@@ -873,16 +915,10 @@
              [else (raise-syntax-error 'pre-racket
                                        (format "Refine predicate: unbound Boolean variable ~a" name)
                                        source)])]
-      [`(if ,c ,a ,b) #:when modern?
-       `(if ,(norm-pred c) ,(norm-pred a) ,(norm-pred b))]
-      [`(boolean=? ,a ,b) #:when modern?
-       `(boolean=? ,(norm-pred a) ,(norm-pred b))]
-      [`(nat-cmp ,op ,a ,b) #:when (and modern? (memq op '(= < <= > >=)))
-       `(,op ,(norm-nat-term a) ,(norm-nat-term b))]
       [`(not ,sub) `(not ,(norm-pred sub))]
       [`(and ,subs ...) `(and ,@(map norm-pred subs))]
       [`(or ,subs ...) `(or ,@(map norm-pred subs))]
-      [`(,op ,e1 ,e2) #:when (and (or modern? (eq? base 'i32)) (memq op '(= != < <= > >=)))
+      [`(,op ,e1 ,e2) #:when (and (eq? base 'i32) (memq op '(= != < <= > >=)))
        `(,op ,(norm-term e1) ,(norm-term e2))]
       [_ (raise-syntax-error 'pre-racket
                              (format "Refine predicate: invalid predicate ~s" p)
@@ -953,19 +989,9 @@
      (define base (refine-mother parent))
      (unless (memq base '(i32 Boolean))
        (raise-syntax-error 'pre-racket "Refine: expected an i32 or Boolean mother type" source))
-     (define local
-       (normalize-refine-datum `(,name : ,base)
-                               (normalize-closed-word-predicate pred-datum source)
-                               nat-env source #:modern? #t))
-     (match* (parent local)
-       [(`(Refine ,_ ,_ ,inherited) `(Refine ,_ ,_ ,outer))
-        ;; Each local binder was already abstracted to the same refine-self.
-        ;; Joining their bodies identifies only the two selves: lexical
-        ;; free-variable binding keys and Nat observations stay untouched.
-        `(Refine ,base ,name (and ,inherited ,outer))]
-       [(_ _) local])]
+     (normalize-modern-refinement parent name pred-datum nat-env source)]
     [`(Refine ,(and binder-spec `(,_ : i32)) ,pred-datum)
-     (normalize-refine-datum binder-spec pred-datum nat-env source)]
+     (normalize-legacy-refinement binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)
      (raise-syntax-error 'pre-racket "expected (Refine ([x : Scalar]) P) or legacy (Refine [x : i32] P)" source)]
     [`(Empty-Vectorof ,element ,cap)
@@ -1172,8 +1198,9 @@
     (define sort (phase1-observation-sort parent))
     (unless sort
       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 or Boolean observation" mother))
-    (values parent (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env)
-                                       #:nat parse-static-nat)))
+    (define self (position 'in i sort))
+    (values parent (syntax-e local) self
+            (parse-phase1-clause pred (cons (cons local self) env) #:nat parse-static-nat)))
   ;; A pure local scalar clause uses the ordinary tagged value
   ;; representation. Relations that bind other signature positions or
   ;; use the direct clause's modular word dialect stay as scoped clauses.
@@ -1194,9 +1221,9 @@
     (loop term))
   (define (signature-input arg i env)
     (if (phase1-result-refine? arg)
-        (let-values ([(parent c) (input-refinement arg i env)])
-          (if (local-value-clause? (clause-term c) (position 'in i (refine-mother parent)))
-              (values (norm-val arg) #f)
+        (let-values ([(parent name self c) (input-refinement arg i env)])
+          (if (local-value-clause? (clause-term c) self)
+              (values (refine-value parent name (parsed->value-predicate (clause-term c) self)) #f)
               (values parent c)))
         (values (norm-val arg) #f)))
   (define (normalized-result stx env)
@@ -1227,11 +1254,13 @@
                     #:do [(define sort (phase1-observation-sort (cdr output)))])
            (cons (car output) (and sort (position 'out i sort)))))
        (define c (parse-phase1-clause pred (append out-env env) #:nat parse-static-nat))
+       (define self (cdar out-env))
        (cond
          [(and (= (length outputs) 1)
-               (local-value-clause? (clause-term c)
-                                    (position 'out 0 (refine-mother (cdar outputs)))))
-          (values (norm-val stx) '())]
+               (local-value-clause? (clause-term c) self))
+          (values (refine-value (cdar outputs) (syntax-e (caar outputs))
+                                (parsed->value-predicate (clause-term c) self))
+                  '())]
          ;; A positional result clause may constrain an already refined
          ;; channel independently. Positional references cannot be absorbed
          ;; into the ordinary component type.

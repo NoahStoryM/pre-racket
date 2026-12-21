@@ -108,11 +108,7 @@
                        (define x (if unsigned? (unsigned x0 g) x0))
                        (define y (if unsigned? (unsigned y0 g) y0))
                        (and x y
-                            (list (pred-cmp (case op
-                                              [(i32=) '=] [(i32!=) '!=]
-                                              [(s32< u32<) '<] [(s32<= u32<=) '<=]
-                                              [(s32> u32>) '>] [(s32>= u32>=) '>=])
-                                            x y)))))))]))
+                            (list (pred-cmp (word-comparison->operator op) x y)))))))]))
   (call-with-refine-splits (λ () #f) (λ () (loop term gamma))))
 
 (define (prove-observation-clause c inputs outputs gamma context
