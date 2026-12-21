@@ -988,7 +988,7 @@
              (hash-set st p (bstate-live p pt))))
          (define nat-gamma
            (for/fold ([g (current-gamma ctx gamma)]) ([n (in-list nat-names)])
-             (cons (pred-cmp '>= (lin-var (rigid n 'Nat)) (lin-const 0)) g)))
+             (cons (index-range (hash-ref body-rigid-subs n)) g)))
          (define body-gamma (gamma-add-binders ctx nat-gamma param-binders body-param-types))
          (define info (loop-info lb nat-names param-types-template body-ret-types ret-types-template))
          (define body-reachable? (and reachable? (not any-init-dead?)))
@@ -1061,13 +1061,12 @@
              (define resolved-nat (resolve-nat ctx (hash-ref back-nat-subs n)))
              (when (nat-unresolved? ctx resolved-nat)
                (raise-syntax-error 'pre-racket
-                                   (format "~a: cannot infer Nat index parameter ~a on back-edge"
+                                   (format "~a: cannot infer erased Index parameter ~a on back-edge"
                                            (loop-binding-name lb) n)
                                    source))
-             (unless (or (lin-syntactically-nonneg? resolved-nat)
-                         (eq? (refine-prove gamma (pred-cmp '>= resolved-nat (lin-const 0))) 'proved))
+             (unless (eq? (refine-prove (current-gamma ctx gamma) (index-range resolved-nat)) 'proved)
                (raise-syntax-error 'pre-racket
-                                   (format "~a: inferred Nat index ~s cannot be proved non-negative on back-edge"
+                                   (format "~a: inferred Index ~s is not proved in the signed nonnegative i32 range on back-edge"
                                            (loop-binding-name lb) (lin-expr->datum resolved-nat))
                                    source))))
          (dead-result)]
@@ -1435,7 +1434,7 @@
     (for/fold ([g '()]) ([binding (in-list type-bindings)])
       (match-define `(,bname : ,kind) binding)
       (if (eq? kind 'Nat)
-          (cons (pred-cmp '>= (lin-var (rigid bname 'Nat)) (lin-const 0)) g)
+          (cons (index-range (hash-ref rigid-types bname)) g)
           g)))
   (define initial-facts (gamma-add-binders ctx nat-gamma params param-types))
   (define entry-values
@@ -1561,15 +1560,13 @@
        (when (and inst-reachable? (not (dead-expr? ctx call-expr)))
          (when (nat-unresolved? ctx resolved-nat)
            (raise-syntax-error 'pre-racket
-                               (format "~a: cannot infer Nat index parameter; use inst-at or a type annotation" callee)
+                               (format "~a: cannot infer erased Index parameter; use inst-at or a type annotation" callee)
                                source))
          (define origin (hash-ref nat-origins variable #f))
          (define intro-gamma (and origin (car origin)))
-         (unless (or (lin-syntactically-nonneg? resolved-nat)
-                     (and intro-gamma
-                          (eq? (refine-prove intro-gamma (pred-cmp '>= resolved-nat (lin-const 0))) 'proved)))
+         (unless (eq? (refine-prove (or intro-gamma '()) (index-range resolved-nat)) 'proved)
            (raise-syntax-error 'pre-racket
-                               (format "~a: inferred Nat index ~s cannot be proved non-negative at its call site"
+                               (format "~a: inferred Index ~s is not proved in the signed nonnegative i32 range"
                                        callee (lin-expr->datum resolved-nat))
                                source)))]
       [(eq? kind 'Prov)

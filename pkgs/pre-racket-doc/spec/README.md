@@ -2,7 +2,7 @@
 
 **Edition:** proposed authoritative v0.5 specification for review. This is
 not a release announcement. The implementation baseline is [v0.5-dev at
-`bbddb33d92805c6336fa968143d27da5b5cebded`][base]; no rule here is presented
+`f09799a07572af2480686706d760ef3c1ee422fa`][base]; no rule here is presented
 as a guarantee of a previously released version.
 
 | Chapter | Rule families | Read it to answer |
@@ -27,7 +27,7 @@ The chapters are organized by rule, not PR chronology. The [architecture][arch]
 explains how the compiler is organized; the [closeout roadmap][road] tracks
 future work. Neither changes a language rule in this edition.
 
-[base]: https://github.com/NoahStoryM/pre-racket/tree/bbddb33d92805c6336fa968143d27da5b5cebded
+[base]: https://github.com/NoahStoryM/pre-racket/tree/f09799a07572af2480686706d760ef3c1ee422fa
 [examples]: ../../pre-racket-test/examples/README.md
 [arch]: ../../../ARCHITECTURE.md
 [road]: ../../../docs/roadmap/v0.5-closeout.md

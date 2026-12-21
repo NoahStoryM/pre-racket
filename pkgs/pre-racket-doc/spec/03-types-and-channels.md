@@ -13,17 +13,32 @@ equal physical layouts do not identify two nominal types.
 
 ## QUAL-1 · Static parameters, qualifications and layout
 
-`∀` and `All` bind the same static parameters. Instantiation does not pass
-runtime arguments. `Nat` and `Prov` are distinct static sorts, not
-qualification operands. A generic struct shares the value qualification
-syntax; it does not thereby gain Nat/Prov parameters. The names of type
-binders bind within their scope, not in the value environment.
+`∀` and its ASCII spelling `All` bind a static prefix for a
+fixed-arity function signature. The prefix can bind a type variable with
+a qualification, a bounded index ([NUM-2](06-numbers-and-representation.md#num-2--bounded-index-and-static-arithmetic)),
+or a `Prov` ancestry parameter. The latter two are not qualification
+operands. A generic struct shares the value qualification syntax; it
+does not thereby gain Index/Prov binders.
+
+Static binders do not introduce runtime formals. When inference alone
+does not determine a static argument, `((inst-at f k S) a ...)` sets
+position `k`, counted from zero among the remaining static parameters,
+and `a ...` are the ordinary call arguments. In nested `inst-at`, the
+inner form fills its position first. The same call head can be used
+with supported `apply`. Instantiation neither runs a partial call nor
+produces a function value. A concrete type argument, exact bounded
+index argument, or provenance argument must match the selected binder.
+An erased index is usable in supported type/static positions, not as
+an executable value. A `Π` input of that same bounded type, by contrast,
+is an ordinary evaluated runtime input.
 
 In qualifier position, `Type` adds no predicate and is the identity of
 `∩`. Empty intersection is `Type`; a singleton is its element. Intersections
 are associative, commutative and idempotent. Well-formedness applies to
 each operand before normalization. `Reg` is the register class;
-`Copy` grants duplication and discarding. The former source qualifier
+`Copy` permits duplication and discarding: bare machine words and
+Booleans are copyable; an owned Box/Slice is not, even when its payload
+is copyable. Copy alone is not a layout, storage or transport rule. The former source qualifier
 `Word` is retired; `Reg` selects the same internal class. `Type` is not a
 runtime top type, cannot grant ownership permissions, and does not override
 the fixed-word transport/storage restrictions of current user polymorphism.

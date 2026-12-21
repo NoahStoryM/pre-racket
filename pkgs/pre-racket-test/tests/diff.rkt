@@ -1227,10 +1227,10 @@ SOURCE
 
 
 (define vector-diff-program
-  '((: sum-vec-loop (∀ ([n : Nat] [e : Nat])
+  '((: sum-vec-loop (∀ ([n : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))])
                        (→ (View (Vectorof i32 n e))
-                          (Refine ([i : i32]) (and (s32>= i 0) (<= (u32->nat i) n)))
-                          (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
+                          (Refine ([i : i32]) (and (s32>= i 0) (s32<= i n)))
+                          (Refine ([len : i32]) (and (s32>= len 0) (i32= len n)))
                           i32 i32)))
     (define (sum-vec-loop v i len acc)
       (if (s32< i len)
@@ -1289,16 +1289,16 @@ SOURCE
                             (i32+ br (i32+ ov nv)))))))))))
 
     ;; 5. Locally proved f = 0 for drop-empty-vector (both i32 and Void elements)
-    (: drop-if-empty-i32 (∀ ([f : Nat])
-                            (→ (Vectorof i32 f 1) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f)))
+    (: drop-if-empty-i32 (∀ ([f : (Refine ([i : i32]) (s32>= i 0))])
+                            (→ (Vectorof i32 f 1) (Refine ([k : i32]) (and (s32>= k 0) (i32= k f)))
                                (⊕ Void (Vectorof i32 f 1)))))
     (define (drop-if-empty-i32 v k)
       (if (i32= k 0)
           (begin (drop-empty-vector v) (variant 0 (void)))
           (variant 1 v)))
 
-    (: drop-if-empty-void (∀ ([f : Nat])
-                             (→ (Vectorof Void f 1) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f)))
+    (: drop-if-empty-void (∀ ([f : (Refine ([i : i32]) (s32>= i 0))])
+                             (→ (Vectorof Void f 1) (Refine ([k : i32]) (and (s32>= k 0) (i32= k f)))
                                 (⊕ Void (Vectorof Void f 1)))))
     (define (drop-if-empty-void v k)
       (if (i32= k 0)
@@ -1343,9 +1343,9 @@ SOURCE
               (values r1 r2 (i32+ a b)))))))
 
     ;; 6. Stage 3 end-to-end linear (Box i32) checkout at symbolic index j via split(j+1) -> pop -> mutate -> push -> append
-    (: bump-box-at (∀ ([p : Prov] [f : Nat] [e : Nat] [j : Nat])
+    (: bump-box-at (∀ ([p : Prov] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [j : (Refine ([i : i32]) (s32>= i 0))])
                       (→ (Slice p (Box i32) f e)
-                         (Refine ([i : i32]) (and (and (s32>= i 0) (= (u32->nat i) j)) (< (u32->nat i) f)))
+                         (Refine ([i : i32]) (and (and (s32>= i 0) (i32= i j)) (s32< i f)))
                          i32
                          (Slice p (Box i32) f e))))
     (define (bump-box-at v i delta)

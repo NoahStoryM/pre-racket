@@ -12,12 +12,14 @@
 ;; WAT snapshot: examples/wat/linear-pipeline.wat
 ;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
-;; The explicit bridge observes the existing runtime length as an unsigned Nat.
+;; The length argument retains its i32 representation; the index parameter is erased.
 ;; Read-only sum over a borrowed vector of linear `(Box i32)`.
+(define-type Index (Refine ([x : i32]) (s32>= x 0)))
+
 (: sum-boxed-view
-   (∀ ([n : Nat] [e : Nat] [p : Prov])
+   (∀ ([n : Index] [e : Index] [p : Prov])
       (→ (View (Slice p (Box i32) n e))
-         (Refine ([len : i32]) (= (u32->nat len) n))
+         (Refine ([len : Index]) (i32= len n))
          i32)))
 (define (sum-boxed-view boxes len)
   (for/fold ([acc 0]) #:length len ([b boxes])

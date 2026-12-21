@@ -11,27 +11,36 @@ unsigned interpretation of the same bits. Crossing the sign boundary
 does not create a new word type. A runtime addition can be legal even
 when a proposed mathematical no-wrap result or index is not provable.
 
-`Nat` indices are mathematical nonnegative integers. Their supported
-index expressions are literals, static variables and addition. Nat
-expressions do not silently truncate, wrap or become machine operands.
-Prov variables are ancestry evidence, not numbers or runtime handles.
+## NUM-2 · Bounded Index and static arithmetic
 
-## NUM-2 · The static Nat bridge
+A conventional Base definition is:
 
-`(u32->nat w)` is a logical projection of an already-evaluated observable
-`i32` word (or a word literal) to its unsigned Nat interpretation.
-It is not a runtime primitive, arbitrary word term evaluator, or a
-conversion from Nat to a runtime value. `-1` as an i32 projects to
-4294967295; the runtime word from `(i32+ #xffffffff 1)` projects to
-0. The latter illustrates projecting the **resulting value**, not legal
-syntax for a machine addition inside the projection.
+```racket
+(define-type Index (Refine ([n : i32]) (s32>= n 0)))
+```
 
-Equating a signed cursor to Nat `n` requires establishing signed
-nonnegativity as well as the unsigned projection equality. Using a
-mathematical arithmetic fact for a machine operation requires proof
-that the relevant interpretation does not wrap. Static capacity,
-byte layout and address bounds are independent checks, not consequences
-of a word/Nat equality. There is no general runtime Nat materialization.
+Its values are words whose signed interpretation is in
+`[0, 2147483647]`. The check recognizes the supported normalized
+nonnegative `i32` refinement structurally: the inline form or an
+recognized alias works; both `(s32>= n 0)` and `(s32<= 0 n)` are
+supported normal forms. Naming another type `Index` does not qualify
+it, and arbitrary logically equivalent predicates need not normalize
+to this domain. Under `∀` or `All`, a binder of that domain is
+erased. Under runtime `Π`, an input of that domain is an evaluated
+word. Public `Nat` binders and `u32->nat` are not supported.
+
+Exact static index expressions use mathematical integers in the
+supported fragment, e.g. nonnegative literals, index variables and
+addition. Exact `(+ n 1)` does not have machine wrapping semantics.
+A static Index instantiation must still be proved in the bounded
+domain; a large exact intermediate is not itself a legal Index
+argument. Runtime operations such as `(i32+ x 1)` wrap and need a
+range/no-wrap proof before they can establish an exact shape fact.
+In particular, the runtime result of adding 1 to 2147483647
+cannot serve as the next nonnegative index. Use ordinary `i32=`
+and the signed comparisons where appropriate. Capacity, byte layout
+and address bounds are independent checks. A Prov parameter denotes
+ancestry, not an integer or a runtime handle.
 
 ## ABI-1 · Target bounds
 
@@ -54,7 +63,7 @@ a borrow can have the same width but different admission rules.
 ## ABI-2 · Representation and erasure
 
 Ordinary refinements keep their mother's representation. Static
-qualifiers, Nat/Prov indices, predicates and entry proofs do not add
+qualifiers, erased Index/Prov binders, predicates and entry proofs do not add
 runtime values, guards, allocation, hidden ABI slots, or result
 containers. The values they describe still exist when the program uses
 them. Structural sums may use a niche representation, but a false

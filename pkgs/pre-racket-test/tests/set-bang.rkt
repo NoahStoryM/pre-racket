@@ -243,10 +243,10 @@
         (define (test-imperative-loop)
           (define v0 (ann (empty-vector) (Empty-Vectorof i32 6)))
           (define filled
-            (let fill #:forall ([f : Nat] [e : Nat]) : (Vectorof i32 (+ f e) 0)
+            (let fill #:forall ([f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))]) : (Vectorof i32 (+ f e) 0)
               ([v : (Vectorof i32 f e) v0]
-               [i : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 0]
-               [rem : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) e))) 6])
+               [i : (Refine ([k : i32]) (and (s32>= k 0) (i32= k f))) 0]
+               [rem : (Refine ([k : i32]) (and (s32>= k 0) (i32= k e))) 6])
               (if (i32= rem 0)
                   v
                   (begin
@@ -268,9 +268,9 @@
                     (upd v i)))))
           ;; Drain and sum using vector-pop! + set!
           (define-values (empty-v total)
-            (let drain #:forall ([f : Nat] [e : Nat]) : (Values (Vectorof i32 0 (+ f e)) i32)
+            (let drain #:forall ([f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))]) : (Values (Vectorof i32 0 (+ f e)) i32)
               ([v : (Vectorof i32 f e) doubled]
-               [len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 6]
+               [len : (Refine ([k : i32]) (and (s32>= k 0) (i32= k f))) 6]
                [acc : i32 0])
               (if (i32= len 0)
                   (values v acc)

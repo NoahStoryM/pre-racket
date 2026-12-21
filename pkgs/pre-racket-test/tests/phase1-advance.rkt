@@ -197,6 +197,98 @@
     (reject #rx"monomorphic i32 signature" (cons '(provide advance) advance))
     (check-equal? (eval-pre-racket-exports (checked advance)) '()))
 
+  (test-case "nullary Π and arrows agree at the host boundary"
+    (define (program signature)
+      `((provide run) (: run ,signature) (define (run) 17)))
+    (define nullary (program '(Π () i32)))
+    (check-equal? (eval-pre-racket-export (checked nullary) 'run) (eval-ok '(17)))
+    (for ([opt? '(#f #t)])
+      (check-equal? (wat nullary opt?) (wat (program '(→ i32)) opt?))))
+
+  (test-case "nondependent modular and unsigned domain clauses ignore input naming"
+    (define domain '(Refine ([x : i32])
+                      (and (u32> x #x7fffffff) (i32= (i32+ x 1) 0))))
+    (define (program signature [arg -1])
+      `((: local ,signature)
+        (define (local x) x)
+        (: run (→ i32))
+        (define (run) (local ,arg))))
+    (define plain `(→ ,domain i32))
+    (define named `(Π ([ignored : ,domain]) i32))
+    (check-equal? (eval-pre-racket-export (checked (program plain)) 'run) (eval-ok '(-1)))
+    (check-equal? (eval-pre-racket-export (checked (program named)) 'run) (eval-ok '(-1)))
+    (for ([opt? '(#f #t)])
+      (check-equal? (wat (program plain) opt?) (wat (program named) opt?)))
+    (for ([signature (in-list (list plain named))])
+      (reject #rx"refinement failed" (program signature 0))))
+
+  (test-case "ordinary local binder spelling and Kernel signature profile are preserved"
+    (define plain '(→ (Refine ([_ : i32]) #t) i32))
+    (define named '(Π ([input : (Refine ([_ : i32]) #t)]) i32))
+    (define (program signature)
+      `((: f ,signature) (define (f x) x)))
+    (check-equal? (wat (program plain) #f) (wat (program named) #f))
+    (check-exn #rx"Π surface signatures require pre-racket/base"
+               (lambda ()
+                 (compile-pre-racket-checked (forms (program named)) #:tier 'kernel)))
+    (check-exn #rx"standalone Refine"
+               (lambda ()
+                 (compile-pre-racket-checked
+                  (forms (program '(→ (Refine ([x : i32]) (u32< x 8)) i32)))
+                  #:tier 'kernel))))
+
+  (test-case "a signed erased index admits a quantified positional clause"
+    (define program
+      '((: preserve
+           (∀ ([n : (Refine ([i : i32]) (s32>= i 0))])
+             (Π ([x : (Refine ([w : i32]) (i32= w n))]
+                 [y : (Refine ([w : i32]) (i32= x w))])
+                i32)))
+        (define (preserve x y) y)
+        (: run (→ i32))
+        (define (run) ((inst-at preserve 0 2147483647) 2147483647 2147483647))))
+    (check-equal? (eval-pre-racket-export (checked program) 'run) (eval-ok '(2147483647))))
+
+  (test-case "named and unnamed local Nat refinements have the same representation"
+    (define (program signature)
+      `((: local (∀ ([n : (Refine ([i : i32]) (s32>= i 0))]) ,signature))
+        (define (local x) x)
+        (: run (→ i32))
+        (define (run) ((inst-at local 0 0) 23))))
+    (define plain (program '(→ (Refine ([r : i32]) (= n 0)) i32)))
+    (define named (program '(Π ([x : (Refine ([r : i32]) (= n 0))]) i32)))
+    (check-equal? (eval-pre-racket-export (checked named) 'run) (eval-ok '(23)))
+    (for ([opt? '(#f #t)])
+      (check-equal? (wat plain opt?) (wat named opt?))))
+
+  (test-case "result binders shadow input binders hygienically, without fall-through"
+    (define (program result-name body)
+      `((: f (Π ([x : i32]) (Refine ([,result-name : i32]) (i32= ,result-name 0))))
+        (define (f actual) ,body)))
+    (check-not-exn (lambda () (checked (program 'x 0))))
+    (for ([opt? '(#f #t)])
+      (check-equal? (wat (program 'x 0) opt?) (wat (program 'fresh 0) opt?)))
+    (reject #rx"refinement failed" (program 'x 'actual))
+    (reject #rx"duplicate signature binder"
+            '((: f (Π ([x : i32] [x : i32]) i32))
+              (define (f a b) a)))
+    (reject #rx"duplicate signature binder"
+            '((: f (Π ([x : i32]) (Refine ([x : i32] [x : i32]) #t)))
+              (define (f a) (values a a))))
+    (reject #rx"unbound or non-i32 observation x"
+            '((: f (Π ([x : i32])
+                     (Refine ([x : (Box i32)] [code : i32]) (i32= x code))))
+              (define (f a) (values (put (ebox) a) a))))
+    ;; A same-spelled hygienically introduced result does not shadow an
+    ;; input reference outside its scope.
+    (define introduced ((make-syntax-introducer) #'x))
+    (check-not-exn
+     (lambda ()
+       (parse-module
+        (list #`(: f (Π ([x : i32]) (Refine ([#,introduced : i32]) (i32= #,introduced x))))
+              #'(define (f actual) actual))
+        #:tier 'base))))
+
   (test-case "joint results retain each scalar component's independent refinement"
     (define sig
       '((define-type NN (Refine ([k : i32]) (s32>= k 0)))
@@ -320,16 +412,14 @@
                   (eval-ok '(11)))
     (reject #rx"probe return: refinement failed" (sample '(caar rest))))
 
-  (test-case "new scalar predicates never read Nat binders as words"
-    (reject #rx"Refine predicate: unbound variable"
-            '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (i32= r n)) i32)))
-              (define (f x) 0)))
-    (reject #rx"Refine predicate:"
-            '((define-type (At [n : Nat]) (Refine ([v : i32]) (i32= v n)))
-              (: f (→ (At 3) i32))
-              (define (f x) x)))
-    (checked '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (and (s32>= r 0) (= (u32->nat r) n))) i32)))
-               (define (f x) 0))))
+  (test-case "signed proof predicates observe an erased Index without materializing it"
+    (checked '((: f (∀ ([n : (Refine ([i : i32]) (s32>= i 0))])
+                       (→ (Refine ([r : i32]) (i32= r n)) i32)))
+               (define (f x) 0)))
+    (checked '((define-type (At [n : (Refine ([i : i32]) (s32>= i 0))])
+                 (Refine ([v : i32]) (i32= v n)))
+               (: f (→ (At 3) i32))
+               (define (f x) x))))
 
   (test-case "transparent i32 mothers normalize identically in either declaration order"
     (define aliases '((define-type WordAlias i32)

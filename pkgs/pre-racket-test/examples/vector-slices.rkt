@@ -21,16 +21,18 @@
 ;; WAT snapshot: examples/wat/vector-slices.wat
 ;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
-(define-type (Full-Slice [p : Prov] a [n : Nat]) (Slice p a n 0))
+(define-type Index (Refine ([x : i32]) (s32>= x 0)))
 
-;; The Nat/i32 witnesses project the already evaluated word.
+(define-type (Full-Slice [p : Prov] a [n : Index]) (Slice p a n 0))
+
+;; Signed equality relates the existing runtime word to the erased Index.
 ;; Linear `(Box i32)` in-place checkout at dynamic index `0 <= i < f`:
 ;; splits at `i + 1` (valid because live `Slice` bounds guarantee `f + e <= S32-MAX`),
 ;; pops the target box from the left slice, adds `delta`, pushes it back, and rejoins.
 (: add-to-box-at
-   (∀ ([p : Prov] [f : Nat] [e : Nat] [i : Nat])
+   (∀ ([p : Prov] [f : Index] [e : Index] [i : Index])
       (→ (Slice p (Box i32) f e)
-         (Refine ([ki : i32]) (and (= (u32->nat ki) i) (< i f)))
+         (Refine ([ki : Index]) (and (i32= ki i) (< i f)))
          i32
          (Slice p (Box i32) f e))))
 (define (add-to-box-at v ki delta)
@@ -44,9 +46,9 @@
 ;; Recursive in-place increment over every `i32` element in a full slice `[0, n)`:
 ;; each recursive frame opens a fresh split `κ` at index 1 while `[p : Prov]` stays rigid.
 (: bump-all
-   (∀ ([p : Prov] [n : Nat])
+   (∀ ([p : Prov] [n : Index])
       (→ (Full-Slice p i32 n)
-         (Refine ([len : i32]) (= (u32->nat len) n))
+         (Refine ([len : Index]) (i32= len n))
          i32
          (Full-Slice p i32 n))))
 (define (bump-all s len delta)

@@ -3,7 +3,7 @@
 ;; Fixed-capacity headerless vectors and zero-bounds-check TLV decoding.
 ;;
 ;; Highlights:
-;;   - `Nat` compile-time non-negative index sort (unbounded above, distinct from `i32` / `Word`)
+;;   - Bounded erased Index parameters share a nonnegative i32 refinement with cursor words
 ;;   - `(Vectorof A filled empty)` and `(Empty-Vectorof A cap)` ≡ `(Vectorof A 0 cap)`
 ;;   - Zero-header contiguous Wasm layout (`cap * stride(A)` bytes), zero bounds checks,
 ;;     and zero allocator calls for ZST / `cap = 0` vectors
@@ -12,7 +12,7 @@
 ;;   - Vector-backed length-prefixed TLV decoder over the `tlv-ok` wire buffer
 ;;
 ;; Static safety boundaries (rejected at compile time):
-;;   - `Nat` indices omit subtraction `-` and negative literals (`(- n 1)` is rejected)
+;;   - Static resource expressions omit subtraction `-` and negative literals (`(- n 1)` is rejected)
 ;;   - `vector-push!` on full (`empty = 0`), `vector-pop!` on empty (`filled = 0`),
 ;;     and `drop-empty-vector!` on non-empty (`filled > 0`) vectors are rejected
 ;;   - Out-of-bounds `vector-ref` / `vector-swap!` indices or wrong cursor witnesses fail `Refine`
@@ -20,18 +20,20 @@
 ;;   - `(Vectorof ...)` is linear and not eligible for direct Wasm host export
 ;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Nat/i32 index witnesses use the explicit unsigned logical bridge.
+;; Signed comparisons describe already evaluated cursor words without a conversion.
 ;; Emit WAT: racket pkgs/pre-racket-test/examples/vectors-and-tlv.rkt
 ;; WAT snapshot: examples/wat/vectors-and-tlv.wat
 ;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
 
-(define-type (Full-Vec a [n : Nat]) (Vectorof a n 0))
+(define-type Index (Refine ([x : i32]) (s32>= x 0)))
+
+(define-type (Full-Vec a [n : Index]) (Vectorof a n 0))
 
 ;; Parametric read-only sum over any (View (Vectorof i32 n e)):
 ;; `for/fold` elaborates onto `named-let` with zero bounds checks and zero stores.
-(: sum-vec (∀ ([n : Nat] [e : Nat])
+(: sum-vec (∀ ([n : Index] [e : Index])
               (→ (View (Vectorof i32 n e))
-                 (Refine ([len : i32]) (= (u32->nat len) n))
+                 (Refine ([len : Index]) (i32= len n))
                  i32)))
 (define (sum-vec v len)
   (for/fold ([acc 0]) #:length len ([x v])
@@ -40,10 +42,10 @@
 ;; Vector-backed length-prefixed TLV decoder (tag, len, payload[0..len-1]).
 ;; Returns (Values status complete-records payload-sum) where status 0 = OK, 1 = truncated.
 (: decode-tlv-payload
-   (∀ ([n : Nat] [e : Nat])
+   (∀ ([n : Index] [e : Index])
       (→ (View (Vectorof i32 n e))
-         (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
-         (Refine ([len : i32]) (= (u32->nat len) n))
+         (Refine ([pos : Index]) (and (s32>= pos 0) (s32<= pos n)))
+         (Refine ([len : Index]) (i32= len n))
          (Refine ([rem : i32]) (s32>= rem 0))
          i32 i32 i32
          (Values i32 i32 i32))))
@@ -58,10 +60,10 @@
      (values 1 recs total)]))
 
 (: decode-tlv
-   (∀ ([n : Nat] [e : Nat])
+   (∀ ([n : Index] [e : Index])
       (→ (View (Vectorof i32 n e))
-         (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
-         (Refine ([len : i32]) (= (u32->nat len) n))
+         (Refine ([pos : Index]) (and (s32>= pos 0) (s32<= pos n)))
+         (Refine ([len : Index]) (i32= len n))
          i32 i32
          (Values i32 i32 i32))))
 (define (decode-tlv buf pos len recs total)

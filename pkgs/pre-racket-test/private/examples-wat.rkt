@@ -32,7 +32,7 @@
       '()))
 
 (define shipped-basenames
-  '("batch-report" "demo" "finite-types" "function-contracts" "in-place-reuse-and-macros" "kernel-core" "linear-pipeline" "list-ops" "niche-and-zst" "pattern-and-defines" "refine-scalar" "slices-and-ranges" "struct-fields" "tlv-decoder" "vector-slices" "vectors-and-tlv" "views-and-borrowing"))
+  '("batch-report" "demo" "finite-types" "function-contracts" "in-place-reuse-and-macros" "kernel-core" "linear-pipeline" "list-ops" "niche-and-zst" "pattern-and-defines" "refine-scalar" "runtime-index" "slices-and-ranges" "struct-fields" "tlv-decoder" "vector-slices" "vectors-and-tlv" "views-and-borrowing"))
 
 (define (list-example-basenames [source examples-dir])
   (list-basenames-with-ext source ".rkt"))

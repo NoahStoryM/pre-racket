@@ -2,16 +2,16 @@
 
 [Specification index](README.md). This appendix is **not normative**.
 The implementation paths and test names below were located in the
-specification baseline. They are citations to existing evidence, not a claim
-that this documentation draft reran them. Executable sources stay in the
+specification baseline. The linked suites are executable evidence; the
+appendix is not their test log. Executable sources stay in the
 [test package](../../pre-racket-test/examples/README.md).
 
 | Status in this edition | Scope |
 | --- | --- |
-| Adopted; covered by positive/negative baseline tests | Ordinary and relational Refine, qualifiers and fixed-arity polymorphism, Boolean/word predicates, static Nat bridge, existing Box/View/Vector/Slice and direct modules. |
-| Retired; rejection covered | Old unwrapped Refine and standalone source qualifier Word. Internal physical word classification remains. |
+| Adopted; covered by positive/negative baseline tests | Ordinary and relational Refine, qualifiers and fixed-arity polymorphism, Boolean/word predicates, zero-argument Π and result shadowing, bounded Index, restricted entry-dependent vector counts, existing Box/View/Vector/Slice and direct modules. |
+| Retired; rejection covered | Old unwrapped Refine, standalone source qualifier Word, public Nat and u32->nat. Internal physical word classification remains. |
 | Not supported; not a v0.5 acceptance obligation | General dependent types or Sigma, QTT, general static evaluation, predicate-generation and occurrence-typing proposals, new resource models, cross-file opaque/generic/nominal interfaces. |
-| Research only | #174 scheme B and possible external implementation tools, PrePie, Redex, Nanopass, syntax-spec; no dependency or new public entry is promised. |
+| Research only | #174 scheme B, #183 ordered Π/erasure, #185 first-class static types, and possible external implementation tools, PrePie, Redex, Nanopass, syntax-spec; no dependency or new public entry is promised. |
 
 | Deferred item | v0.5 status |
 | --- | --- |
@@ -37,7 +37,8 @@ that this documentation draft reran them. Executable sources stay in the
   [named loops](../../pre-racket-test/tests/named-let.rkt), and
   [iteration](../../pre-racket-test/tests/for-loops.rkt).
 - [Checked control/body](../../pre-racket-lib/private/check.rkt),
-  [checked updates](../../pre-racket-lib/private/check/bang.rkt).
+  [checked updates](../../pre-racket-lib/private/check/bang.rkt), and
+  [loop setup and checking](../../pre-racket-lib/private/check/for.rkt).
   Witnesses: single RHS evaluation, incompatible resource paths, lexical
   snapshots after assignment, non-tail or illegal loop capture.
 
@@ -46,8 +47,8 @@ that this documentation draft reran them. Executable sources stay in the
 - [Core checks](../../pre-racket-test/tests/core.rkt),
   [qualifier checks](../../pre-racket-test/tests/explicit-kinds.rkt), and
   [three-way zero-slot/empty-channel test](../../pre-racket-test/tests/slice1a.rkt).
-- [Channel normalization](../../pre-racket-lib/private/types.rkt#L984),
-  [qualification normalization](../../pre-racket-lib/private/types.rkt#L1254), and
+- [Channel normalization](../../pre-racket-lib/private/types.rkt#L1008),
+  [qualification normalization](../../pre-racket-lib/private/types.rkt#L1326), and
   [nominal operations](../../pre-racket-lib/private/structs.rkt).
   Witnesses: nested/empty intersections erase; a Box fails Copy; a
   two-word product cannot pass the register protocol; `Void`, `(List)`
@@ -59,19 +60,25 @@ that this documentation draft reran them. Executable sources stay in the
   [scoped signature checks](../../pre-racket-test/tests/phase1-advance.rkt),
   [conditional predicate checks](../../pre-racket-test/tests/predicate-if.rkt),
   [owner/scalar result checks](../../pre-racket-test/tests/mixed-flat-refine.rkt).
-- [Predicate grammar](../../pre-racket-lib/private/phase1-signature.rkt#L37),
-  [signature classifier](../../pre-racket-lib/private/types.rkt#L1092),
-  [positional proof adapter](../../pre-racket-lib/private/check/phase1-proof.rkt#L24).
-  Witnesses: a local binder does not escape; reassigning a parameter does
-  not retarget its snapshot; a wrong scalar component or owner result
-  fails independently; ill-sorted inactive predicate arms are rejected.
+- [Predicate grammar](../../pre-racket-lib/private/phase1-signature.rkt#L95),
+  [signature classifier](../../pre-racket-lib/private/types.rkt#L1116),
+  [positional proof adapter](../../pre-racket-lib/private/check/phase1-proof.rkt#L106).
+  Witnesses: zero-argument Π and arrow agree; result shadowing is hygienic
+  without fall-through; reassigning a parameter does not retarget its
+  snapshot; wrong scalar refinements and ill-sorted predicate arms are rejected.
+- [Entry-dependent resource checks](../../pre-racket-test/tests/runtime-index.rkt)
+  and the [runnable example](../../pre-racket-test/examples/runtime-index.rkt).
+  Witnesses: bounded entry observations, shared witnesses, rejection of
+  wraparound, a later argument that rebinds an earlier argument's source,
+  unobservable dead paths, no dynamic capacity, and no explicit instantiation
+  of the hidden count.
 
 ### Resources
 
 - [Borrow boundaries](../../pre-racket-test/tests/view.rkt),
   [vector/Slice checks](../../pre-racket-test/tests/vector.rkt), and
   [Slice flow and representation](../../pre-racket-test/tests/slice1-audit.rkt).
-- [Resource primitives and capacity](../../pre-racket-lib/private/check/primitives.rkt#L319)
+- [Resource primitives and capacity](../../pre-racket-lib/private/check/primitives.rkt#L333)
   and [linearity](../../pre-racket-lib/private/check/linearity.rkt).
   Witnesses: frozen alias rejection, other-owner transfer in a borrow,
   split siblings cannot escape/reverse/mismatch, inferred and explicit
@@ -79,41 +86,34 @@ that this documentation draft reran them. Executable sources stay in the
 
 ### Numbers and representation
 
-- [Static bridge and wrap cases](../../pre-racket-test/tests/nat-bridge.rkt),
+- [Bounded Index, retired bridge, and wrap cases](../../pre-racket-test/tests/nat-bridge.rkt),
   [Wasm and optimization comparisons](../../pre-racket-test/tests/wasm-opt.rkt),
   [checked export policy](../../pre-racket-test/tests/checked-export-policy.rkt),
   [canonical examples and snapshots](../../pre-racket-test/tests/examples.rkt).
-- [Affine proof outcomes](../../pre-racket-lib/private/refine.rkt#L463),
+- [Affine proof outcomes](../../pre-racket-lib/private/refine.rkt#L445),
   [lowering](../../pre-racket-lib/private/lower.rkt). Path A exercises the
   checked semantics; Path C with WABT exercises generated Wasm. Neither
   replaces negative static tests or proof-erasure/ABI comparisons.
 
-### Open design clarifications
+### Open implementation boundaries
 
-Two pinned behaviors inform the specification but do not settle the
-future design:
-
-- An identity with signature `(All ([n : Nat]) (-> (Refine ([r : i32]) (= n 0)) i32))`
-  accepts `((inst-at f 0 0) 23)` and returns 23. Replacing only the
-  arrow with `(Π ([x : (Refine ([r : i32]) (= n 0))]) i32)` is rejected
-  under the scoped Nat-bridge profile. One option is to recognize such
-  local clauses as ordinary refinements when safe; another is to retain
-  the current narrow profile explicitly. Neither changes this edition's
-  accepted syntax.
-- A result binder repeating a Π entry identifier is rejected as a
-  duplicate by the pinned parser. Keep distinct names for accepted
-  programs. Whether a later grammar should instead permit deliberately
-  shadowing an entry name is separate from local refinement scoping.
+Ordered Π with explicit and inferred static slots, removal of `inst-at`,
+static types as first-class values, and a new Kernel elaboration architecture
+remain research outside this edition. `∀`/`All` and `inst-at` retain their
+present meaning and are not retired by the experiments. See
+[#183](https://github.com/NoahStoryM/pre-racket/issues/183),
+[#185](https://github.com/NoahStoryM/pre-racket/issues/185), and
+[#186](https://github.com/NoahStoryM/pre-racket/issues/186).
 
 ### Independent-reading boundary
 
-The first two blind readers made their predictions independently from the
-same frozen text and examples. The implementation was checked afterward:
-20 standalone program variants (8 accepted, 12 rejected) and two result
-wrappers. A fresh targeted pair then rechecked duplicate binders, slice
-counts and ownership, export eligibility, and proof failure versus wrapping
-machine arithmetic. The rule chapters incorporate the resulting
-clarifications without altering the implementation.
+The original edition had independent-reading passes on its older baseline.
+Those results do not validate this revised profile. For the new pass, each
+reviewer first sees the normative chapters, allowed examples and an
+answer-free packet. Do not give either reader the evidence appendix,
+implementation, older discussions or another reviewer's predictions
+before collecting their own analysis. Compare predictions with the pinned
+implementation only afterward.
 
 This edition gives a basis for a bounded Kernel prototype, not an exhaustive
 compatibility contract for replacing the existing compiler. Before requiring
@@ -132,7 +132,10 @@ implementation witnesses and compare the prototype on a common corpus.
 [#152](https://github.com/NoahStoryM/pre-racket/issues/152) record the
 design, freeze and implementation plan. [#171](https://github.com/NoahStoryM/pre-racket/pull/171)
 records the bounded closeout scope; [#172–#177][range] are the corresponding
-integration changes. [#169](https://github.com/NoahStoryM/pre-racket/issues/169)
+integration changes; [#181](https://github.com/NoahStoryM/pre-racket/pull/181),
+[#182](https://github.com/NoahStoryM/pre-racket/pull/182) and
+[#184](https://github.com/NoahStoryM/pre-racket/pull/184) provide the revised
+signature, Index and entry-dependent vector baselines. [#169](https://github.com/NoahStoryM/pre-racket/issues/169)
 defines the document roles; [#174](https://github.com/NoahStoryM/pre-racket/issues/174)
 remains architecture research. Historical examples or proposals are not
 current normative syntax.

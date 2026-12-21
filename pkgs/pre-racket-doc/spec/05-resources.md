@@ -63,7 +63,10 @@ statically known capacity fitting the target bound. Push at the initialized
 frontier requires space; pop requires a nonempty prefix and the existing
 cursor witness. Reading and swapping require a proved index `0 <= i < f`.
 A read through a View borrows elements; popping an owned linear element
-transfers it. A root vector can be released only when empty. These
+transfers it. A root vector can be released only when empty and when its capacity
+passes the target allocation bounds. The current `drop-empty-vector`
+and `drop-empty-vector!` require a compile-time nonnegative constant
+capacity; a symbolic empty owner is not sufficient. These
 conditions do not inspect memory at compile time.
 
 | Operation on a slice of element type `A` | Cursor obligation and normal effect |
@@ -81,7 +84,36 @@ table describes logical results, not Wasm slot counts.
 When a Slice enters the checking context and its static counts resolve,
 the checker can use `f + e <= 2147483647` and the individual bounds
 `f <= 2147483647`, `e <= 2147483647` as proof facts. This is a fact
-about the slice representation, not a bound on arbitrary static Nat terms.
+about the slice representation; exact static arithmetic does not wrap.
+An existing shape may be related to a runtime entry under [SIG-3](04-refinements.md#sig-3--a-named-entry-in-a-later-vector-count).
+
+## VEC-2 · Borrowed iteration and owned draining
+
+Base/Main `for/fold` visits the sequence in its forward order and
+`for/foldr` in reverse. A borrowed vector/Slice can be traversed in
+either direction without transferring the owner; the iteration
+binding receives a View projection, which is a value for a Copy
+element. The supported `in-vector` subrange on a View is half-open
+and requires a proof of its bounds.
+
+Only `for/foldr` can consume an owned vector/Slice. It traverses the
+whole initialized prefix in reverse, transferring one element per
+step to the body. A linear element must be transferred or consumed
+there, not discarded by a wildcard. On normal exit it returns the
+emptied owners in sequence-clause order, preserving each capacity and
+provenance, then the final accumulators in accumulator order. Zero
+accumulators do not suppress the empty-owner results.
+
+Sequence clauses with a shared counter must have provably equal
+lengths; they do not stop at the shortest. A whole vector uses its
+initialized count, not its capacity. `#:length` supplies a
+nonnegative `i32` loop length whose agreement with all sequences is
+proved; it does not truncate the traversal or insert a runtime bounds
+or agreement test. A symbolic whole-vector count needs `#:length`
+unless the common length is otherwise obtainable from a supported
+sequence. `for/vector` also needs a compile-time allocation capacity.
+Supplying a runtime count for a drain does not make the returned
+empty owner's capacity a compile-time constant ([VEC-1](#vec-1--initialized-prefix-and-capacity)).
 
 ## SLICE-1 · Sibling provenance
 
@@ -89,8 +121,8 @@ A split consumes a slice and produces two ordered disjoint child handles,
 with fresh sibling provenance scoped to the split's binding region. Bind the
 operation directly in a supported multi-value form. A split at the
 initialized end is legal with the proper witness. The
-cursor and static index must correspond in the signed safe range; known
-Nat projection facts can justify inference, but an unknown branch cannot
+cursor and static index must correspond in the signed safe range; a proved
+bounded word/index equality can justify inference, but an unknown branch cannot
 supply an index. Child handles do not outlive their scoped provenance.
 
 For Kernel `(vector-split-at v m)`, let `M` be the proved static

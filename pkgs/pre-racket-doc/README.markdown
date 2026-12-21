@@ -29,7 +29,7 @@ binder. `Type` in this position adds no predicate. `(∩)` equals `Type` and
 `(∩ Q)` equals `Q`. A nested intersection
 is flattened, order is immaterial, `Type` is the identity, and duplicates
 are redundant. Only `Type`, `Reg`, `Copy` and recursively well-formed
-intersections are valid operands. `Nat` and `Prov` remain separate sorts
+intersections are valid operands. Erased Index domains and `Prov` are separate from qualifications
 and are not new struct parameters. The retired source qualifier `Word`
 was never an intersection operand; use `Reg` in both binding contexts.
 
@@ -122,7 +122,12 @@ A binder scopes only its own predicate, not its mother or any neighboring
 type. In a direct signature, a **scoped clause** with positional references
 keeps the component's ordinary requirements and the separate relation.
 Multi-result clauses retain declared order and ownership; use a `Π`
-parameter to name an entry observation.
+parameter to name an entry observation. An arrow and a `Π` signature check
+argument types the same way; a plain arrow does not give the positions
+names. Both `(→ R)` and `(Π () R)` take no arguments.
+A result binder can shadow a same-named input inside the result predicate;
+repeating a binder within either group is an error. An unobservable
+result still shadows the input and cannot be used as a scalar observation.
 
 The common predicate grammar does not make the contexts interchangeable:
 a plain `→` cannot name an input, and a local refinement binder is not
@@ -158,44 +163,61 @@ checks at runtime. Base also provides the executable signature
 Word and Boolean observations remain separate. The bounded Boolean logic in
 scoped clauses is still pure and only describes already evaluated values:
 it cannot invoke user functions or read or consume resources. The old
-`(Refine [x : i32] P)` and its implicit signed-word/Nat predicate spelling
-are rejected. Use `(Refine ([x : i32]) (s32>= x 0))` for a word predicate.
-An old signed equality of an i32 cursor `x` to a Nat `n` is
-`(and (s32>= x 0) (= (u32->nat x) n))`, not `(i32= x n)`.
-The sign check matters for high-half words. This does not add general
-dependent value types or a new word arithmetic
-fragment. Public linked libraries still accept only monomorphic
-i32 interfaces or their exact unary `(Box i32) → (Box i32)` witness; a library
-implementation's private scalar refinement does not cross that boundary.
-The index demonstrates this honest boundary and the rejected opaque nominal
-counterpart separately.
+`(Refine [x : i32] P)` spelling is rejected. Public linked libraries
+still accept only monomorphic i32 interfaces or their exact unary
+`(Box i32) → (Box i32)` witness.
 
-### Explicit unsigned Nat projection
+### Bounded Index and exact static arithmetic
 
-In a refinement, `(u32->nat word)` observes the unsigned value of an i32
-word; it is not an instruction, runtime conversion, or Nat-index constructor.
-For example an ordinary signature under `∀ ([n : Nat])` can use a parameter
-type `(Refine ([len : i32]) (= (u32->nat len) n))`. Here `len` is the
-local binder and `n` is static; each input remains just one machine word.
-Plain `= < <= > >=` in this predicate fragment compare Nat terms; use
-explicit i32 equality or s32/u32 comparisons for words instead.
+```racket
+(define-type Index (Refine ([x : i32]) (s32>= x 0)))
+(: witness
+   (∀ ([n : Index])
+      (→ (Refine ([len : Index]) (i32= len n)) i32)))
+(define (witness len) len)
+```
 
-In a standalone scalar refinement the projection accepts its local i32
-binder or a literal. In a fixed-arity scoped contract it can also observe
-an i32 input or result snapshot. Scoped machine expressions follow the
-existing conservative rule: closed expressions wrap before projection;
-open affine arithmetic is usable only when its translation is proved safe.
-For example the all-ones word projects to 4294967295, and adding 1 to that
-word wraps to 0 before projection. Adding 1 to 2147483647 instead gives
-unsigned 2147483648; this does not prove absence of signed overflow.
-Unknown proofs do not pass. No proof, bound check, or change in ownership
-is emitted at runtime.
+The alias is not built in; a renamed or inline nonnegative i32 refinement
+works as well. `∀` binds an erased value in 0..2147483647; it may be
+used in annotations or predicates, never as a runtime operand. A normal
+parameter of that type is an existing single i32 slot. An observation in
+a scoped `Π` clause is a snapshot, not a re-read of a reassigned variable.
+In a monomorphic direct `Π` signature, a later input may use a bare earlier
+Index parameter in a `Vectorof` filled or empty count, or an
+`Empty-Vectorof` capacity, with or without one `View` wrapper.
+In [runtime-index.rkt](../pre-racket-test/examples/runtime-index.rkt),
+the resource's existing shape determines an erased witness. The checker
+proves it equals the signed word captured when evaluating the earlier
+argument, after checking arguments in their original order. Rebinding the
+callee's local variable does not change the resource shape. The witness
+is not an `inst-at` argument and adds no slot, check, or allocation.
 
-A fixed-arity scoped contract may combine this bridge with `∀` when its
-static parameters are only `Nat` or `Prov` and a clause explicitly uses
-the bridge. This is not general layout polymorphism or a new ABI. The
-existing signed cursor, capacity, layout and origin requirements for
-Vector and Slice still apply independently of the projection.
+The example borrows an existing vector. An owning input remains linear;
+`drop-empty-vector!` still needs a compile-time constant capacity. This
+feature does not extend to computed runtime indices in types, resource
+type-alias applications such as `(Buffer n)`, arbitrary type constructors,
+or dependent result shapes. An alias for the ordinary nonnegative i32
+domain itself is fine. Use explicit erased Index and Prov parameters for
+the broader existing static cases without layout polymorphism.
+
+For bounded static variables and machine literals/observations, prefer
+`i32=` and signed comparisons such as `s32<`. Proof-only `= < <= > >=`
+compare exact affine integer terms: an already evaluated i32 observation
+is read as its signed representative; exact `+` does not wrap. By contrast
+`i32+` always wraps, and the proof engine cannot replace it by exact
+addition unless that equivalence is proved. In particular, signed
+`2147483647 + 1` as a machine operation is negative and cannot certify an
+Index. Unknown obligations reject and no runtime checks are emitted.
+
+Neither source `Nat` binders nor `u32->nat` are supported. Non-resource
+contracts using unsigned projections above the signed maximum are
+intentionally retired; existing i32 words and unsigned machine operators
+are unchanged. Allocation capacity must still be compile-time known and
+pass independent exact byte/address checks. A zero-sized object does not
+remove the signed cursor limit. Type alias applications accept a bounded
+literal or an erased Index variable for an Index parameter; use exact
+arithmetic directly in resource type positions for expressions whose range
+depends on a live resource.
 
 ## Resource checks and direct module boundaries
 
@@ -207,13 +229,13 @@ Output relations count logical result positions, including unobservable
 owners; they do not change layout or make resources copyable.
 
 In [vector-slices.rkt], the static witness for `(vector-split-at v (i32+ ki 1))`
-can now be inferred from the established `u32->nat` relation on `ki` and the
+can now be inferred from the established signed equality on `ki` and the
 existing bound on the source slice. Its previous explicit spelling,
 `((inst-at vector-split-at 0 (+ i 1)) v (i32+ ki 1))`, is still valid.
 Both supply the same signed cursor to the same checked operation. Inference
 does not choose a branch of an unknown conditional, reinterpret a high-half
 word as a valid cursor, or relax slice range, layout or provenance checks.
-Static Nat inference emits no runtime conversion, guard, or allocation.
+Static Index inference emits no runtime conversion, guard, or allocation.
 
 Public direct library signatures remain bare monomorphic `i32` inputs
 and results, or exactly `(→ (Box i32) (Box i32))`. A library can check a

@@ -86,7 +86,7 @@
     [(inst-at . _) #t]
     [_ #f]))
 
-(define (collect-sig-erased-ids forms)
+(define (collect-sig-erased-ids forms aliases)
   (define table (make-hasheq))
   (for ([form (in-list forms)])
     (syntax-parse form
@@ -95,25 +95,23 @@
        (let loop ([s #'scheme])
          (syntax-parse s
            [((~or (~datum ∀) (~datum All)) (binder ...) body)
-            (for ([b (in-list (syntax->list #'(binder ...)))])
-              (syntax-parse b
-                [(n:id (~datum :) (~datum Nat))
-                 (set! erased (cons (cons 'nat #'n) erased))]
-                [(p:id (~datum :) (~datum Prov))
-                 (set! erased (cons (cons 'prov #'p) erased))]
-                [_ (void)]))
+            (define parameters #'(binder ...))
+            (for ([b (in-list (syntax->list parameters))]
+                  [bn (in-list (normalize-binders parameters #:allow-nat? #t #:aliases aliases))])
+              (case (caddr bn)
+                [(Nat) (set! erased (cons (cons 'nat (car (syntax->list b))) erased))]
+                [(Prov) (set! erased (cons (cons 'prov (car (syntax->list b))) erased))]))
             (loop #'body)]
            [_ (void)]))
        (hash-set! table (syntax-e #'name) (reverse erased))]
       [_ (void)]))
   table)
 
-(define (collect-struct-bang-ops forms tier)
+(define (collect-struct-bang-ops forms tier aliases)
   (cond
     [(ormap nominal-declaration? forms)
      ;; Declarations themselves are not macro-expanded. Use the same nominal
      ;; registry as the parser so aliases and Copy/kind checks cannot drift.
-     (define aliases (parse-type-aliases forms #:tier tier))
      (define-values (_nominals ops) (parse-nominals forms aliases #:tier tier))
      (for/hasheq ([(name op) (in-hash ops)] #:when (nominal-bang-operation? op))
        (define-values (_ arrow) (scheme-parts (nominal-operation-scheme op)))
@@ -121,7 +119,7 @@
        (values name (length inputs)))]
     [else (hasheq)]))
 
-(define (expand-definition def top-level-names sig-erased-ids struct-bang-ops tier)
+(define (expand-definition def top-level-names sig-erased-ids struct-bang-ops tier aliases)
   ;; Keep the actual source of each pattern argument through substitution.
   ;; A form constructed by a template inherits the nearest invoking site.
   (define source-key (gensym 'source))
@@ -872,8 +870,11 @@
                   (for/list ([ns (in-list (syntax->list #'(nat-spec ...)))])
                     (define nsite (or (syntax-property ns source-key) call ns))
                     (syntax-parse ns
-                      [(nid:id (~datum :) (~datum Nat)) #'nid]
-                      [_ (raise-syntax-error 'pre-racket "expected [n : Nat] in named-let" nsite)])))
+                      [(nid:id (~datum :) domain)
+                       (unless (eq? (normalize-erased-domain #'domain aliases) 'Nat)
+                         (raise-syntax-error 'pre-racket "named-let requires an erased Index binder" nsite))
+                       (cons #'nid #'domain)]
+                      [_ (raise-syntax-error 'pre-racket "expected [n : Index] in named-let" nsite)])))
                 (define bind-specs
                   (for/list ([bs (in-list (syntax->list #'(bind-spec ...)))])
                     (define bsite (or (syntax-property bs source-key) call bs))
@@ -886,18 +887,19 @@
                 (define nat-child (syntax-local-make-definition-context ctx))
                 (define seen-nats '())
                 (define nat-specs*
-                  (for/list ([nid (in-list nat-specs)])
+                  (for/list ([spec (in-list nat-specs)])
+                    (define nid (car spec))
                     (define nid-in (internal-definition-context-add-scopes nat-child nid))
                     (define nbinder (syntax-local-identifier-as-binding nid-in nat-child))
                     (when (ormap (λ (prev) (bound-identifier=? prev nbinder)) seen-nats)
                       (raise-syntax-error 'pre-racket
-                                          (format "duplicate Nat parameter in named-let: ~a" (syntax-e nid))
+                                          (format "duplicate erased Index parameter in named-let: ~a" (syntax-e nid))
                                           (or (syntax-property nid source-key) call nid)))
                     (set! seen-nats (cons nbinder seen-nats))
                     (define nsym (fresh-name! (syntax-e nid)))
                     (syntax-local-bind-syntaxes (list nbinder) #`(quote (nat . #,nsym)) nat-child)
                     (define nid* (datum->syntax nid nsym (or (syntax-property nid source-key) call nid)))
-                    (datum->syntax nid (list nid* #': #'Nat) (or (syntax-property nid source-key) call nid))))
+                    (datum->syntax nid (list nid* #': (cdr spec)) (or (syntax-property nid source-key) call nid))))
                 ;; Rewrite parameter types and return type in nat-child (seeing local Nat params + outer vars).
                 (define param-types*
                   (for/list ([bs (in-list bind-specs)])
@@ -935,7 +937,7 @@
                 (rebuild (list #'named-let name* nat-specs* binds* #': ret-type*
                                (walk-body bodies-in body-ctx call)))]
                [_ (raise-syntax-error 'pre-racket
-                                      "expected (named-let name ([n : Nat] ...) ([x : Type init] ...) : ReturnType body ...+)"
+                                      "expected (named-let name ([n : Index] ...) ([x : Type init] ...) : ReturnType body ...+)"
                                       site)])]
             [(set! target rhs)
              (unless (identifier? #'target)
@@ -1266,9 +1268,10 @@
   (define top-level-names (collect-top-level-names forms*))
   (for ([sym (in-list imported-names)])
     (hash-set! top-level-names sym #t))
-  (define sig-erased-ids (collect-sig-erased-ids forms*))
-  (define struct-bang-ops (collect-struct-bang-ops forms* tier))
+  (define aliases (parse-type-aliases forms* #:tier tier))
+  (define sig-erased-ids (collect-sig-erased-ids forms* aliases))
+  (define struct-bang-ops (collect-struct-bang-ops forms* tier aliases))
   (for/list ([form (in-list forms*)])
     (syntax-parse form
-      [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids struct-bang-ops tier)]
+      [((~datum define) . _) (expand-definition form top-level-names sig-erased-ids struct-bang-ops tier aliases)]
       [_ form])))
