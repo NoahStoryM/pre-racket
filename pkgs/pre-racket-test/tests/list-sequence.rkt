@@ -235,7 +235,7 @@
       (check-exn #rx"dotted type sequence binders"
                  (λ ()
                    (compile-tier tier
-                                 '((: mixed (All ([a : Word] B ...) (-> a (List a))))
+                                 '((: mixed (All ([a : Reg] B ...) (-> a (List a))))
                                    (define (mixed x) (list x))))))
       (check-exn #rx"dotted type sequence binders"
                  (λ ()
@@ -247,7 +247,7 @@
   (check-syntax-error-rx
    "Nested ∀ rejects inner dotted type sequence binder"
    #rx"dotted type sequence binders"
-   (λ () (normalize-scheme (datum->syntax #f '(∀ ([a : Word]) (∀ (B ...) (→ a (List a))))))))
+   (λ () (normalize-scheme (datum->syntax #f '(∀ ([a : Reg]) (∀ (B ...) (→ a (List a))))))))
 
   (test-case "Zero return values (Values) and one empty tuple (List) are strictly distinct"
     (check-exn exn:fail:syntax?

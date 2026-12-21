@@ -131,16 +131,16 @@
   (compile-pre-racket-checked (read-demo-forms)))
 
 (define polymorphic-program
-  '((: box (∀ ([t : Word]) (→ t (Box t))))
+  '((: box (∀ ([t : Reg]) (→ t (Box t))))
     (define (box v) (put (ebox) v))
 
-    (: unbox (∀ ([t : Word]) (→ (Box t) t)))
+    (: unbox (∀ ([t : Reg]) (→ (Box t) t)))
     (define (unbox b)
       (let*-values ([(eb v) (take b)])
         (debox eb)
         v))
 
-    (: flip (∀ ([a : Word] [b : Word]) (→ a b (Values b a))))
+    (: flip (∀ ([a : Reg] [b : Reg]) (→ a b (Values b a))))
     (define (flip a b) (values b a))
 
     (: new-slot (∀ ([t : Type]) (→ (EBox t))))
@@ -154,12 +154,12 @@
 
 ;; Polymorphic recursion fixture from the review in issue #3.
 (define climb-program
-  '((: box (∀ ([t : Word]) (→ t (Box t))))
+  '((: box (∀ ([t : Reg]) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ ([t : Word]) (→ (Box t) t)))
+    (: unbox (∀ ([t : Reg]) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
-    (: climb (∀ ([t : Word]) (→ i32 t t)))
+    (: climb (∀ ([t : Reg]) (→ i32 t t)))
     (define (climb n x)
       (if (i32!= n 0) (unbox (climb (i32- n 1) (box x))) (ann x t)))
 
@@ -183,12 +183,12 @@
 (define copy-kind-program
   (append
    copy-operations
-   '((: box (∀ ([t : Word]) (→ t (Box t))))
+   '((: box (∀ ([t : Reg]) (→ t (Box t))))
      (define (box v) (put (ebox) v))
-     (: unbox (∀ ([t : Word]) (→ (Box t) t)))
+     (: unbox (∀ ([t : Reg]) (→ (Box t) t)))
      (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
-     (: word-id (∀ ([t : Word]) (→ t t)))
+     (: word-id (∀ ([t : Reg]) (→ t t)))
      (define (word-id x) x)
      (: copy-round-trip (∀ ([t : Copy]) (→ t t)))
      (define (copy-round-trip x) (word-id (unbox (box x))))
@@ -207,12 +207,12 @@
 
 (define structure-program
   `((struct point ([x : i32] [y : i32]) #:type-name Point)
-    (struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+    (struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
     (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
-    (: box (∀ ([t : Word]) (→ t (Box t))))
+    (: box (∀ ([t : Reg]) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ ([t : Word]) (→ (Box t) t)))
+    (: unbox (∀ ([t : Reg]) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     ;; Run first so the small block and guard start next to each other. Reusing
@@ -281,12 +281,12 @@
 
 (define struct-match-program
   '((struct point ([x : i32] [y : i32]) #:type-name Point)
-    (struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+    (struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
     (struct node ([val : i32] [next : (EBox Node)]) #:type-name Node)
 
-    (: box (∀ ([t : Word]) (→ t (Box t))))
+    (: box (∀ ([t : Reg]) (→ t (Box t))))
     (define (box v) (put (ebox) v))
-    (: unbox (∀ ([t : Word]) (→ (Box t) t)))
+    (: unbox (∀ ([t : Reg]) (→ (Box t) t)))
     (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
 
     (: point-match-probe (→ (Values i32 i32 i32 i32)))
@@ -300,7 +300,7 @@
                 (debox eb2)
                 (values x y new-x new-y)]))])))
 
-    (: flip-fields (∀ ([a : Word] [b : Word]) (→ (Box (Pair a b)) (Values (EBox (Pair a b)) b a))))
+    (: flip-fields (∀ ([a : Reg] [b : Reg]) (→ (Box (Pair a b)) (Values (EBox (Pair a b)) b a))))
     (define (flip-fields p)
       (let-values ([(eb v) (take p)])
         (match v [(pair x y) (values eb y x)])))

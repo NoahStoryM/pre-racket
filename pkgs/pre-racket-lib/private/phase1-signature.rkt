@@ -33,7 +33,7 @@
 ;; One sorted grammar for modern Refine. Binding resolution belongs to the
 ;; surrounding value or signature, not to logical operators. The narrower
 ;; value profile intentionally does not admit open machine arithmetic or
-;; unsigned machine comparisons (the legacy affine spelling is separate).
+;; unsigned machine comparisons.
 (define (parse-refine-predicate source observe observation-bound? parse-static-nat
                                 #:signature? [signature? #f]
                                 #:check-projection [check-projection void])

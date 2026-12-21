@@ -245,8 +245,8 @@
           (define filled
             (let fill #:forall ([f : Nat] [e : Nat]) : (Vectorof i32 (+ f e) 0)
               ([v : (Vectorof i32 f e) v0]
-               [i : (Refine [k : i32] (= k f)) 0]
-               [rem : (Refine [k : i32] (= k e)) 6])
+               [i : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 0]
+               [rem : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) e))) 6])
               (if (i32= rem 0)
                   v
                   (begin
@@ -258,7 +258,7 @@
           (define doubled
             (let upd : (Vectorof i32 6 0)
               ([v : (Vectorof i32 6 0) filled]
-               [i : (Refine [k : i32] (and (>= k 0) (<= k 6))) 0])
+               [i : (Refine ([k : i32]) (and (s32>= k 0) (s32<= k 6))) 0])
               (if (i32= i 6)
                   v
                   (begin
@@ -270,7 +270,7 @@
           (define-values (empty-v total)
             (let drain #:forall ([f : Nat] [e : Nat]) : (Values (Vectorof i32 0 (+ f e)) i32)
               ([v : (Vectorof i32 f e) doubled]
-               [len : (Refine [k : i32] (= k f)) 6]
+               [len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 6]
                [acc : i32 0])
               (if (i32= len 0)
                   (values v acc)
@@ -292,13 +292,13 @@
           (define eb (ann (ebox) (EBox i32)))
           (if flag
               (begin
-                (set! x (ann 10 (Refine [k : i32] (> k 0))))
+                (set! x (ann 10 (Refine ([k : i32]) (s32> k 0))))
                 (put! eb 100))
               (begin
-                (set! x (ann 20 (Refine [k : i32] (> k 0))))
+                (set! x (ann 20 (Refine ([k : i32]) (s32> k 0))))
                 (put! eb 200)))
           ;; Joined Refine (> k 0) is preserved!
-          (define pos (ann x (Refine [k : i32] (> k 0))))
+          (define pos (ann x (Refine ([k : i32]) (s32> k 0))))
           (define v (take! eb))
           (debox! eb)
           (i32+ pos v))
@@ -518,7 +518,7 @@
               (define p (s32< x 10))
               (set! x 20)
               (if p
-                  (ann x (Refine [k : i32] (< k 10)))
+                  (ann x (Refine ([k : i32]) (s32< k 10)))
                   0))))
 
   (reject "stale snapshot equality on x is not valid after (set! x ...)"
@@ -528,7 +528,7 @@
               (define x a)
               (define y x)
               (set! x 20)
-              (ann x (Refine [k : i32] (= k y))))))
+              (ann x (Refine ([k : i32]) (i32= k y))))))
 
   (reject "stale vector-push! index after set! is rejected"
           #rx"refinement|cannot prove"
@@ -687,10 +687,10 @@
       '((: test-refine-ssa (→ i32))
         (define (test-refine-ssa)
           (define x 0)
-          (define y (ann 0 (Refine [r : i32] (= r x))))
+          (define y (ann 0 (Refine ([r : i32]) (i32= r x))))
           (set! x 1)
-          (define z (ann 1 (Refine [r : i32] (= r x))))
-          (define y0 (ann y (Refine [r : i32] (= r 0))))
+          (define z (ann 1 (Refine ([r : i32]) (i32= r x))))
+          (define y0 (ann y (Refine ([r : i32]) (i32= r 0))))
           (i32+ y0 z))))
     (check-path-a-and-c! prog `(("test-refine-ssa" . ,(eval-ok '(1))))))
 
@@ -700,7 +700,7 @@
             (define (probe)
               (define x 0)
               (set! x 1)
-              (ann 0 (Refine [r : i32] (= r x))))))
+              (ann 0 (Refine ([r : i32]) (i32= r x))))))
 
   (reject "P1: Refine annotation rejects binding whose type was mutated to non-scalar"
           #rx"must have type i32 or Refine"
@@ -708,7 +708,7 @@
             (define (probe)
               (define x 0)
               (set! x (list 1 2))
-              (ann 0 (Refine [r : i32] (= r x))))))
+              (ann 0 (Refine ([r : i32]) (i32= r x))))))
 
   (test-case "P2: branches inside ! operand preserve acquired owner across join"
     (define prog
@@ -786,9 +786,9 @@
         (define (join-ref flag)
           (define x 0)
           (if flag
-              (set! x (ann 1 (Refine [r : i32] (and (>= r 0) (<= r 5)))))
-              (set! x (ann 2 (Refine [r : i32] (and (>= r 0) (<= r 8))))))
-          (ann x (Refine [r : i32] (and (>= r 0) (<= r 8)))))
+              (set! x (ann 1 (Refine ([r : i32]) (and (s32>= r 0) (s32<= r 5)))))
+              (set! x (ann 2 (Refine ([r : i32]) (and (s32>= r 0) (s32<= r 8))))))
+          (ann x (Refine ([r : i32]) (and (s32>= r 0) (s32<= r 8)))))
         (: test-join-ref (→ i32))
         (define (test-join-ref)
           (i32+ (join-ref #t) (join-ref #f)))))
@@ -800,9 +800,9 @@
             (define (bad flag)
               (define x 0)
               (if flag
-                  (set! x (ann 1 (Refine [r : i32] (and (>= r 0) (<= r 5)))))
-                  (set! x (ann 2 (Refine [r : i32] (and (>= r 0) (<= r 8))))))
-              (ann x (Refine [r : i32] (<= r 5))))))
+                  (set! x (ann 1 (Refine ([r : i32]) (and (s32>= r 0) (s32<= r 5)))))
+                  (set! x (ann 2 (Refine ([r : i32]) (and (s32>= r 0) (s32<= r 8))))))
+              (ann x (Refine ([r : i32]) (s32<= r 5))))))
 
   (test-case "P3: straight-line put! emits zero extra locals and zero handle moves"
     (for ([opt? (in-list '(#f #t))])
@@ -885,8 +885,8 @@
        (: set-values-refine (→ i32))
        (define (set-values-refine)
          (define x 1)
-         (set!-values (x) (ann 42 (Refine [k : i32] (> k 0))))
-         (ann x (Refine [k : i32] (> k 0)))))
+         (set!-values (x) (ann 42 (Refine ([k : i32]) (s32> k 0))))
+         (ann x (Refine ([k : i32]) (s32> k 0)))))
      `(("swap-copy" . ,(eval-ok '(20 10)))
        ("swap-linear-boxes" . ,(eval-ok '(22 11)))
        ("zero-targets" . ,(eval-ok '(12)))
@@ -990,7 +990,7 @@
        (struct Wrapper ([val : i32]))
        (struct Tag ())
        (struct Rect ([tl : Point] [br : Point]))
-       (struct ([a : Word]) Cell ([item : a]))
+       (struct ([a : Reg]) Cell ([item : a]))
 
        (: point-demo (→ (Values i32 i32 i32)))
        (define (point-demo)
@@ -1105,7 +1105,7 @@
 
   (reject "set-<ctor>-<field>! rejects non-Copy instantiation of polymorphic field"
           #rx"Copy"
-          '((struct ([a : Word]) Cell ([item : a]))
+          '((struct ([a : Reg]) Cell ([item : a]))
             (: bad (→ (Box (Cell (Box i32))) (Box i32) (Box (Cell (Box i32)))))
             (define (bad c nb)
               (set-Cell-item! c nb)
@@ -1166,7 +1166,7 @@
       (check-exn #rx"item-put!: use a direct ! operation"
                  (λ ()
                    (compile-datums-checked
-                    `((struct ([a : Word]) item ([val : a]) #:type-name Item)
+                    `((struct ([a : Reg]) item ([val : a]) #:type-name Item)
                       (: diverge (→ 0))
                       (define (diverge) (diverge))
                       (: demo (→ i32))

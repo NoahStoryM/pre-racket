@@ -615,7 +615,7 @@ SOURCE
   (unless (list? (identifier-binding ge 0))
     (error 'test "expected host phase-0 binding for >="))
   (syntax-parse stx
-    [(_ e) #`(ann e (Refine [y : i32] (#,ge y 0)))]))
+    [(_ e) #`(ann e (Refine ([y : i32]) (#,ge y 0)))]))
 (: run (-> i32))
 (define (run) (emit-host-refine 5))
 SOURCE
@@ -695,7 +695,7 @@ SOURCE
                         [(list a b) (i32+ a b)])]
                    [q (match (box 10 20)
                         [(box h _) h])]
-                   [r (ann #,phase1-sum (Refine [y : i32] (>= y 0)))])
+                   [r (ann #,phase1-sum (Refine ([y : i32]) (s32>= y 0)))])
                (i32+ (i32+ p q) r)))))]))
 
 ;; Declarative syntax-rules emitting for/fold + in-range and match + list

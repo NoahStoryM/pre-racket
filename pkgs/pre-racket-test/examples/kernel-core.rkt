@@ -14,7 +14,7 @@
 
 (struct pair-box ([left : (Box i32)] [right : (Box i32)]) #:type-name PairBox)
 
-(: id-word (∀ ([a : Word]) (→ a a)))
+(: id-word (∀ ([a : Reg]) (→ a a)))
 (define (id-word x) x)
 
 (: read-twice (→ (View (Box i32)) i32))

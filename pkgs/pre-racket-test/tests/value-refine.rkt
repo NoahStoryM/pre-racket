@@ -44,6 +44,14 @@
             (provide run))))
 
 (module+ test
+  (test-case "old unwrapped Refine is rejected in aliases, signatures and annotations"
+    (for ([forms (in-list
+                  '(((define-type Old (Refine [x : i32] (>= x 0))))
+                    ((: f (-> (Refine [x : i32] (>= x 0)))) (define (f) 1))
+                    ((: f (-> (Refine [x : i32] (>= x 0)) i32)) (define (f x) x))
+                    ((: f (-> i32)) (define (f) (ann 1 (Refine [x : i32] (>= x 0)))))))])
+      (reject #rx"expected .*Scalar" forms)))
+
   (test-case "local value formulas share alpha-normalization without creating a contract"
     (define ordinary
       (normalize-type #'(Refine ([r : (Refine ([previous : i32]) (s32>= previous 0))])
@@ -87,7 +95,7 @@
     (check-false (refine-alpha-equal? yes no))
     (check-false (refine-alpha-equal? (normalize-type #'(Refine ([x : Boolean]) #t))
                                      (normalize-type #'(Refine ([x : i32]) #t))))
-    (check-true (refine-alpha-equal? word (normalize-type #'(Refine [v : i32] (>= v 0))))))
+    (check-true (refine-alpha-equal? word (normalize-type #'(Refine ([v : i32]) (s32>= v 0))))))
 
   (test-case "Standalone aliases, annotation and inline ordinary/Π signatures erase"
     (define example (program))

@@ -86,23 +86,24 @@
                     (∀ () (→ () (List))))))
 
   (test-case "Scheme normalization expands shorthand and preserves canonical schemes"
+    ;; The source qualifier Reg selects the unchanged internal Word class.
     (define expected '(∀ ([t : Word] [u : Type]) (→ ((EBox t) u) (Values (Box t) u))))
-    (check-equal? (normalize-scheme #'(∀ ([t : Word] [u : Type]) (→ (EBox t) u (Values (Box t) u))))
+    (check-equal? (normalize-scheme #'(∀ ([t : Reg] [u : Type]) (→ (EBox t) u (Values (Box t) u))))
                   expected)
-    (check-equal? (normalize-scheme #'(∀ ([t : Word] [u : Type]) (→ (EBox t) u (⊗ (Box t) u))))
+    (check-equal? (normalize-scheme #'(∀ ([t : Reg] [u : Type]) (→ (EBox t) u (⊗ (Box t) u))))
                   '(∀ ([t : Word] [u : Type]) (→ ((EBox t) u) (List (Box t) u))))
     (check-equal? (normalize-scheme #'(→ i32 i32 i32))
                   '(∀ () (→ (i32 i32) i32))))
 
   (test-case "Scheme normalization rejects invalid declarations before instantiation"
-    (for ([malformed (in-list (list #'(∀ ([t : Word] [t : Type]) (→ (EBox t)))
+    (for ([malformed (in-list (list #'(∀ ([t : Reg] [t : Type]) (→ (EBox t)))
                                     #'(∀ ([t : Unrestricted]) (→ (EBox t)))
-                                    #'(∀ ([t : Word]) (→ (EBox u)))
-                                    #'(∀ ([t : Word]) (→ (EBox t t)))))])
+                                    #'(∀ ([t : Reg]) (→ (EBox u)))
+                                    #'(∀ ([t : Reg]) (→ (EBox t t)))))])
       (check-exn exn:fail:syntax? (λ () (normalize-scheme malformed)))))
 
   (test-case "Schemes preserve explicit kinds and reject bare parameters"
-    (define scheme (normalize-scheme #'(∀ ([a : Word] [b : Type] [c : Copy])
+    (define scheme (normalize-scheme #'(∀ ([a : Reg] [b : Type] [c : Copy])
                                          (→ a b c (⊗ a b c)))))
     (define-values (bindings arrow) (scheme-parts scheme))
     (check-equal? bindings '([a : Word] [b : Type] [c : Copy]))
@@ -143,7 +144,7 @@
     (define-values (nominals _ops)
       (parse-nominals
        (list (datum->syntax #f aggregate-declaration)
-             #'(struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+             #'(struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
              #'(struct triple ([x : i32] [y : (Box Aggregate)] [z : i32])))))
     (define object (list (hash-ref nominals aggregate)))
     (check-equal? (type-layout object) (layout 8 4 '(0 4)))
@@ -175,7 +176,7 @@
 
   (test-case "Explicit structure kinds are preserved and sizes stay independent of type arguments"
     (define-values (types ops)
-      (parse-nominals (list #'(struct ([a : Copy] [b : Word]) tagged
+      (parse-nominals (list #'(struct ([a : Copy] [b : Reg]) tagged
                                   ([etag : a] [val : b] [salt : i32]) #:type-name Tagged))))
     (define-values (read-binders _) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged-val))))
     (define-values (ctor-binders _arrow) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged))))
@@ -187,7 +188,7 @@
   (test-case "All type keywords are reserved as quantifier names"
     (for ([name (in-list '(i32 Boolean Box Boxof EBox Empty-Boxof Struct Values U ⊎ Void Nothing struct match values let-values let*-values ⊗ → -> ⊸ ∀ All Type Word Copy))])
       (check-exn #rx"reserved type name"
-                 (λ () (normalize-scheme #`(∀ ([#,name : Word]) (→ i32)))))))
+                 (λ () (normalize-scheme #`(∀ ([#,name : Reg]) (→ i32)))))))
 
   (test-case "Direct signature instantiation checks the arrow and variable scope"
     (check-exn exn:fail:contract?
@@ -205,7 +206,7 @@
     (define wat
       (compile-datums
        `(,aggregate-declaration
-         (: identity (∀ ([t : Word]) (→ t t)))
+         (: identity (∀ ([t : Reg]) (→ t t)))
          (define (identity x) x)
          (: relay (→ (Box Aggregate) (EBox Aggregate)
                      (Values (Box Aggregate) (EBox Aggregate))))
@@ -341,7 +342,7 @@
           (define (ok) (begin 42 (values 1 2) 3)))))))
   (reject "Let* rejects a linear value in a non-final body position"
           #rx"unused linear binding: _"
-          '((: box (∀ ([t : Word]) (→ t (Box t))))
+          '((: box (∀ ([t : Reg]) (→ t (Box t))))
             (define (box v) (put (ebox) v))
             (: bad (→ i32))
             (define (bad) (let* ([b (box 1)]) b 42))))
@@ -356,17 +357,17 @@
   (reject-aggregate "A zero-argument nominal type is written without parentheses" #rx"without parentheses"
                     '((: bad (→ (Box (Aggregate)) i32)) (define (bad b) 0)))
   (reject "A polymorphic nominal type requires the declared arity" #rx"Pair expects 2 type argument"
-          '((struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+          '((struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
             (: bad (→ (Box Pair) (Box Pair))) (define (bad b) b)))
   (reject "Nominal type application checks kind bounds" #rx"Tagged requires a Copy type argument"
-          '((struct ([a : Copy] [b : Word]) tagged ([etag : a] [val : b]) #:type-name Tagged)
+          '((struct ([a : Copy] [b : Reg]) tagged ([etag : a] [val : b]) #:type-name Tagged)
             (: bad (→ (Box (Tagged (Box i32) i32)) i32)) (define (bad b) 0)))
   (reject "Only the selected polymorphic field must be Copy for a read" #rx"pair-snd: type parameter requires a Copy type"
-          '((struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+          '((struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
             (: bad (→ (Box (Pair i32 (Box i32))) (Values (Box (Pair i32 (Box i32))) (Box i32))))
             (define (bad p) (pair-snd p))))
   (reject "Copy field overwrites cannot discard a linear payload" #rx"pair-set-snd: type parameter requires a Copy type"
-          '((struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+          '((struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
             (: bad (→ (Box (Pair i32 (Box i32))) (Box i32) (Box (Pair i32 (Box i32)))))
             (define (bad p b) (pair-set-snd p b))))
   (for ([name (in-list '(aggregate-handle aggregate-set-handle))])
@@ -380,7 +381,7 @@
   (reject "Field names are unique" #rx"duplicate structure field: x"
           '((struct p ([x : i32] [x : i32]))))
   (reject "Type parameter names are unique" #rx"duplicate type variable: t"
-          '((struct ([t : Word] [t : Word]) p ([x : t]))))
+          '((struct ([t : Reg] [t : Reg]) p ([x : t]))))
   (for ([declaration (in-list '((struct ebox ([x : i32]))
                                 (struct p ([x : i32]) #:type-name Box)
                                 (struct p ([x : i32]) #:type-name EBox)
@@ -406,14 +407,14 @@
   (reject-aggregate "An aggregate empty-box handle cannot be dropped" #rx"unused linear binding: eb"
           `((: bad (→ (EBox ,aggregate) (Values))) (define (bad eb) (values))))
   (reject-aggregate "A Word parameter cannot stand for an aggregate under a handle" #rx"keep: type parameter requires a Word"
-          `((: keep (∀ ([t : Word]) (→ (Box t) (Box t))))
+          `((: keep (∀ ([t : Reg]) (→ (Box t) (Box t))))
             (define (keep b) b)
             (: bad (→ (Box ,aggregate) (Box ,aggregate)))
             (define (bad b) (keep b))))
   (reject-aggregate "Deferred instantiation errors follow source order" #rx"keep-first: type parameter requires a Word"
-          `((: keep-first (∀ ([t : Word]) (→ (Box t) (Box t))))
+          `((: keep-first (∀ ([t : Reg]) (→ (Box t) (Box t))))
             (define (keep-first b) b)
-            (: keep-second (∀ ([t : Word]) (→ (Box t) (Box t))))
+            (: keep-second (∀ ([t : Reg]) (→ (Box t) (Box t))))
             (define (keep-second b) b)
             (: bad (→ (Box ,aggregate) (Box ,aggregate) (Values (Box ,aggregate) (Box ,aggregate))))
             (define (bad a b) (values (keep-first a) (keep-second b)))))
@@ -437,28 +438,28 @@
             (define (bad b) (let-values ([(next payload) (swap b 0)]) next))))
 
   (reject "A polymorphic parameter must be consumed" #rx"unused linear binding: x"
-          '((: bad (∀ ([t : Word]) (→ t (Values))))
+          '((: bad (∀ ([t : Reg]) (→ t (Values))))
             (define (bad x) (values))))
   (reject "A polymorphic parameter cannot be duplicated" #rx"linear binding already consumed: x"
-          '((: bad (∀ ([t : Word]) (→ t (Values t t))))
+          '((: bad (∀ ([t : Reg]) (→ t (Values t t))))
             (define (bad x) (values x x))))
   (reject "An abstract type cannot be used in scalar arithmetic" #rx"expected i32, got t"
-          '((: bad (∀ ([t : Word]) (→ t i32)))
+          '((: bad (∀ ([t : Reg]) (→ t i32)))
             (define (bad x) (i32+ x 1))))
   (reject "An abstract type cannot serve as a condition" #rx"if condition: expected Boolean, got t"
-          '((: bad (∀ ([t : Word]) (→ t i32)))
+          '((: bad (∀ ([t : Reg]) (→ t i32)))
             (define (bad x) (if x 1 0))))
   (reject "An abstract payload cannot be copied out of a box" #rx"peek: type parameter requires a Copy type, got t"
-          '((: bad (∀ ([t : Word]) (→ (Box t) (Values (Box t) t))))
+          '((: bad (∀ ([t : Reg]) (→ (Box t) (Values (Box t) t))))
             (define (bad b) (peek b))))
   (reject "An abstract type cannot be treated as an empty box" #rx"debox argument 1: expected [(]EBox [?][)], got t"
-          '((: bad (∀ ([t : Word]) (→ t Void)))
+          '((: bad (∀ ([t : Reg]) (→ t Void)))
             (define (bad x) (debox x))))
   (reject "Distinct quantified parameters cannot be unified" #rx"bad return: expected b, got a"
-          '((: bad (∀ ([a : Word] [b : Word]) (→ a b)))
+          '((: bad (∀ ([a : Reg] [b : Reg]) (→ a b)))
             (define (bad x) x)))
   (reject "Type parameter scope ends with its function" #rx"bound type variable"
-          '((: identity (∀ ([t : Word]) (→ t t)))
+          '((: identity (∀ ([t : Reg]) (→ t t)))
             (define (identity x) x)
             (: bad (→ (EBox i32)))
             (define (bad) (ann (ebox) (EBox t)))))
@@ -482,10 +483,10 @@
           `((: bad (→ (Box ,aggregate) (Box ,aggregate)))
             (define (bad b) (let-values ([(b payload) (peek b)]) b))))
   (reject "A Word binding cannot be duplicated" #rx"linear binding already consumed: x"
-          '((: bad (∀ ([t : Word]) (→ t (Values t t))))
+          '((: bad (∀ ([t : Reg]) (→ t (Values t t))))
             (define (bad x) (values x x))))
   (reject "A Word binding cannot be dropped" #rx"unused linear binding: x"
-          '((: bad (∀ ([t : Word]) (→ t (Values))))
+          '((: bad (∀ ([t : Reg]) (→ t (Values))))
             (define (bad x) (values))))
   (reject "A box stays linear even with a Copy payload" #rx"linear binding already consumed: b"
           '((: bad (∀ ([t : Copy]) (→ (Box t) (Values (Box t) (Box t)))))
@@ -495,7 +496,7 @@
             (define (bad x) x)))
 
   (for ([payload (in-list (list '(Box i32) '(EBox i32) `(Box ,aggregate) 't 't))]
-        [binders (in-list '(() () () ([t : Type]) ([t : Word])))])
+        [binders (in-list '(() () () ([t : Type]) ([t : Reg])))])
     (for ([case (in-list
                  `((dup (→ ,payload (Values ,payload ,payload)) (x) (dup x))
                    (drop (→ ,payload Void) (x) (drop x))
@@ -617,9 +618,9 @@
   (test-case "Unboxed sums support bidirectional inference, nested tags, linear payloads, and 1-ary match/values-at"
     (define wat
       (compile-datums
-       '((: box (∀ ([t : Word]) (→ t (Box t))))
+       '((: box (∀ ([t : Reg]) (→ t (Box t))))
          (define (box v) (put (ebox) v))
-         (: unbox (∀ ([t : Word]) (→ (Box t) t)))
+         (: unbox (∀ ([t : Reg]) (→ (Box t) t)))
          (define (unbox b) (let*-values ([(eb v) (take b)]) (debox eb) v))
          (: make-nested (→ Boolean (⊕ (⊕ i32 (List)) i32)))
          (define (make-nested flag)
@@ -773,9 +774,9 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: nothing (∀ ([t : Word]) (→ (⊕ t (List)))))
+        '((: nothing (∀ ([t : Reg]) (→ (⊕ t (List)))))
           (define (nothing) (variant 1 (list)))
-          (: id (∀ ([t : Word]) (→ t t)))
+          (: id (∀ ([t : Reg]) (→ t t)))
           (define (id x) x)
           (: choose-if (→ Boolean (⊕ i32 (List))))
           (define (choose-if flag)
@@ -909,14 +910,14 @@
 
   (reject "Polymorphic box : ∀(t) still rejects non-Word (⊕ i32 (List))"
           #rx"box: type parameter requires a Word"
-          '((: box (∀ ([t : Word]) (→ t (Box t))))
+          '((: box (∀ ([t : Reg]) (→ t (Box t))))
             (define (box v) (put (ebox) v))
             (: bad (→ (⊕ i32 (List)) (Box (⊕ i32 (List)))))
             (define (bad x) (box x))))
   (for ([non-word (in-list '(1 (⊗ i32 i32) (⊕ i32 (List))))])
     (reject (format "Polymorphic keep : ∀(t) rejects non-Word ~s under Box" non-word)
             #rx"keep: type parameter requires a Word"
-            `((: keep (∀ ([t : Word]) (→ (Box t) (Box t))))
+            `((: keep (∀ ([t : Reg]) (→ (Box t) (Box t))))
               (define (keep b) b)
               (: bad (→ (Box ,non-word) (Box ,non-word)))
               (define (bad b) (keep b)))))
@@ -925,7 +926,7 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: none-box (∀ ([t : Word]) (→ (Box (⊕ t (List))))))
+        '((: none-box (∀ ([t : Reg]) (→ (Box (⊕ t (List))))))
           (define (none-box) (put (ebox) (variant 1 (list))))
           (: inspect (→ (Values (Box (⊕ i32 (List))) (⊕ i32 (List)))))
           (define (inspect) (peek (none-box)))
@@ -940,7 +941,7 @@
 
   (reject "Deferred peek copyability still rejects aggregate element resolved to linear handle"
           #rx"peek: type parameter requires a Copy type"
-          '((: none-box (∀ ([t : Word]) (→ (Box (⊕ t (List))))))
+          '((: none-box (∀ ([t : Reg]) (→ (Box (⊕ t (List))))))
             (define (none-box) (put (ebox) (variant 1 (list))))
             (: bad (→ (Values (Box (⊕ (Box i32) (List))) (⊕ (Box i32) (List)))))
             (define (bad) (peek (none-box)))))
@@ -949,7 +950,7 @@
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: empty (∀ ([t : Word]) (→ (EBox (⊕ t (List))))))
+        '((: empty (∀ ([t : Reg]) (→ (EBox (⊕ t (List))))))
           (define (empty) (ebox))
           (: wrap (→ (Box (⊕ i32 (List)))))
           (define (wrap) (put (empty) (variant 0 42)))))))
@@ -1045,16 +1046,16 @@
   ;; --- variant/match/values-at, nested ∀ flattening, SOP signatures, inst-at, define-type ---
 
   (test-case "Nested ∀ schemes flatten into a single binder list and reject duplicate binders"
-    (check-equal? (normalize-scheme #'(∀ ([a : Word]) (∀ ([b : Word]) (→ a b (Values a b)))))
+    (check-equal? (normalize-scheme #'(∀ ([a : Reg]) (∀ ([b : Reg]) (→ a b (Values a b)))))
                   '(∀ ([a : Word] [b : Word]) (→ (a b) (Values a b))))
     (check-equal? (normalize-scheme #'(∀ () (∀ ([a : Copy]) (∀ () (→ a a)))))
                   '(∀ ([a : Copy]) (→ (a) a)))
     (check-exn #rx"duplicate type variable: a"
-               (λ () (normalize-scheme #'(∀ ([a : Word]) (∀ ([a : Copy]) (→ a a))))))
+               (λ () (normalize-scheme #'(∀ ([a : Reg]) (∀ ([a : Copy]) (→ a a))))))
     (check-not-exn
      (λ ()
        (compile-datums
-        '((: swap-pair (∀ ([a : Word]) (∀ ([b : Word]) (→ a b (Values b a)))))
+        '((: swap-pair (∀ ([a : Reg]) (∀ ([b : Reg]) (→ a b (Values b a)))))
           (define (swap-pair x y) (values y x))
           (: probe (→ (Values i32 i32)))
           (define (probe) (swap-pair 1 2)))))))
@@ -1078,13 +1079,13 @@
       (compile-datums
        `(,aggregate-declaration
          (struct nil () #:type-name Nil)
-         (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct ([a : Reg]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
-         (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
+         (: mk-nil (∀ ([a : Reg]) (→ (Listof a))))
          (define (mk-nil) (put (ebox) (variant 0 (nil))))
-         (: id (∀ ([t : Word]) (→ t t)))
+         (: id (∀ ([t : Reg]) (→ t t)))
          (define (id x) x)
-         (: pair-flip (∀ ([a : Word]) (∀ ([b : Word]) (→ a b (Values b a)))))
+         (: pair-flip (∀ ([a : Reg]) (∀ ([b : Reg]) (→ a b (Values b a)))))
          (define (pair-flip x y) (values y x))
          (: free-list (→ (Listof i32) Void))
          (define (free-list xs)
@@ -1120,13 +1121,13 @@
 
   (reject "inst-at outside call-head position is rejected"
           #rx"inst-at is only allowed in call-head position"
-          '((: id (∀ ([t : Word]) (→ t t)))
+          '((: id (∀ ([t : Reg]) (→ t t)))
             (define (id x) x)
             (: bad (→ i32))
             (define (bad) (let ([g (inst-at id 0 i32)]) 0))))
   (reject "inst-at rejects out-of-range index"
           #rx"inst-at: type parameter index 1 out of range for id"
-          '((: id (∀ ([t : Word]) (→ t t)))
+          '((: id (∀ ([t : Reg]) (→ t t)))
             (define (id x) x)
             (: bad (→ i32))
             (define (bad) ((inst-at id 1 i32) 42))))
@@ -1136,7 +1137,7 @@
             (define (bad) ((inst-at i32+ 0 i32) 1 2))))
   (reject "inst-at rejects over-instantiation"
           #rx"inst-at: id has no remaining type parameters"
-          '((: id (∀ ([t : Word]) (→ t t)))
+          '((: id (∀ ([t : Reg]) (→ t t)))
             (define (id x) x)
             (: bad (→ i32))
             (define (bad) ((inst-at (inst-at id 0 i32) 0 i32) 42))))
@@ -1147,7 +1148,7 @@
                     (define (bad b) ((inst-at dup 0 (Box i32)) b)))))
   (reject "inst-at enforces Word on user ∀ functions"
           #rx"id: type parameter requires a Word"
-          '((: id (∀ ([t : Word]) (→ t t)))
+          '((: id (∀ ([t : Reg]) (→ t t)))
             (define (id x) x)
             (: bad (→ (⊕ i32 (List)) (⊕ i32 (List))))
             (define (bad x) ((inst-at id 0 (⊕ i32 (List))) x))))
@@ -1168,13 +1169,13 @@
          (define-type (Option a) (⊕ a Unit))
          (define-type (Opt2 a) (Option (Option a)))
          (struct nil () #:type-name Nil)
-         (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct ([a : Reg]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
-         (: mk-nil (∀ ([a : Word]) (→ (Listof a))))
+         (: mk-nil (∀ ([a : Reg]) (→ (Listof a))))
          (define (mk-nil) (put (ebox) (variant 0 (nil))))
 
-         (: mk-cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
+         (: mk-cons (∀ ([a : Reg]) (→ a (Listof a) (Listof a))))
          (define (mk-cons x xs) (put (ebox) (variant 1 (lcons x xs))))
 
          (: unwrap-opt (→ (Option Int) Int))
@@ -1187,7 +1188,7 @@
              [(variant 0 inner) (unwrap-opt inner)]
              [(variant 1 _u) -1]))
 
-         (: rev-onto (∀ ([a : Word]) (→ (Listof a) (Listof a) (Listof a))))
+         (: rev-onto (∀ ([a : Reg]) (→ (Listof a) (Listof a) (Listof a))))
          (define (rev-onto xs acc)
            (let-values ([(eb v) (take xs)])
              (match+ v
@@ -1246,7 +1247,7 @@
       (compile-datums
        '((struct point ([x : i32] [y : i32]) #:type-name Point)
          (define-type P Point)
-         (: alloc (∀ ([Point : Word]) (→ (EBox P))))
+         (: alloc (∀ ([Point : Reg]) (→ (EBox P))))
          (define (alloc) (ebox))
          (: probe (→ i32))
          (define (probe) (begin (debox ((inst-at alloc 0 i32))) 42)))))
@@ -1397,9 +1398,9 @@
           '((: bad (→ (⊕ 0 i32) i32))
             (define (bad s) (match s [(variant 0 x) (absurd x)]))))
 
-  (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Word])"
+  (reject "Single-inhabited sum (⊕ 0 i32) cannot instantiate ∀ ([t : Reg])"
           #rx"id-word: type parameter requires a Word"
-          '((: id-word (∀ ([t : Word]) (→ t t)))
+          '((: id-word (∀ ([t : Reg]) (→ t t)))
             (define (id-word x) x)
             (: bad (→ (⊕ 0 i32) (⊕ 0 i32)))
             (define (bad s) (id-word s))))
@@ -1440,14 +1441,14 @@
 
   (reject "Word polymorphism rejects (⊕ 0 0) in (→ i32 (⊕ a i32)) via inference (prevents 2-slot vs 1-slot ABI mismatch)"
           #rx"right: type parameter requires a Word, got [(]⊕ 0 0[)]"
-          '((: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))
+          '((: right (∀ ([a : Reg]) (→ i32 (⊕ a i32))))
             (define (right n) (variant 1 n))
             (: bad (→ i32 (⊕ (⊕ 0 0) i32)))
             (define (bad n) (right n))))
 
   (reject "Word polymorphism rejects (⊕ 0 0) in (→ i32 (⊕ a i32)) via explicit inst-at"
           #rx"right: type parameter requires a Word, got [(]⊕ 0 0[)]"
-          '((: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))
+          '((: right (∀ ([a : Reg]) (→ i32 (⊕ a i32))))
             (define (right n) (variant 1 n))
             (: bad (→ i32 (⊕ (⊕ 0 0) i32)))
             (define (bad n) ((inst-at right 0 (⊕ 0 0)) n))))
@@ -1609,7 +1610,7 @@
       (check-equal? (scalar-export-scheme? `(∀ () (→ () ,ty))) export?)))
 
   (test-case "Scalar Refine preserves Word/Copy erasure, ABI red line (never uninhabited), and non-exportability"
-    (define false-ref (normalize-stack-type #'(Refine [x : i32] #f)))
+    (define false-ref (normalize-stack-type #'(Refine ([x : i32]) #f)))
     (check-false (uninhabited-type? false-ref))
     (check-false (zero-factor? false-ref))
     (check-equal? (type-slots false-ref) 1)
@@ -1619,4 +1620,4 @@
     (check-equal? (view-project false-ref) false-ref)
     (check-false (scalar-export-scheme? `(∀ () (→ (,false-ref) i32))))
     (check-exn #rx"reserved type name"
-               (λ () (normalize-scheme #'(∀ ([Refine : Word]) (→ i32)))))))
+               (λ () (normalize-scheme #'(∀ ([Refine : Reg]) (→ i32)))))))

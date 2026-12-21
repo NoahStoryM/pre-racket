@@ -278,9 +278,7 @@
               [(list (? identifier? kw) bspec pred)
                #:when (eq? (syntax-e kw) 'Refine)
                (define bparts (syntax->list bspec))
-               (define wrapped?
-                 (and bparts (= (length bparts) 1) (syntax->list (car bparts))))
-               (match (if wrapped? (syntax->list (car bparts)) bparts)
+               (match (and bparts (= (length bparts) 1) (syntax->list (car bparts)))
                  [(list (? identifier? x-stx) colon ty)
                   #:when (not (reserved-name? (syntax-e x-stx)))
                   (define refine-ctx (syntax-local-make-definition-context ctx))
@@ -293,7 +291,7 @@
                                    (or (syntax-property bspec source-key) call bspec)))
                   (datum->syntax type-stx
                                  (list kw
-                                       (if wrapped? (datum->syntax bspec (list bspec*) bspec) bspec*)
+                                       (datum->syntax bspec (list bspec*) bspec)
                                        (rewrite-pred pred-in refine-ctx))
                                  site)]
                  [_ type-stx])]

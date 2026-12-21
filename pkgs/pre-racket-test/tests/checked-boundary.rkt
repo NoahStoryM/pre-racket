@@ -28,7 +28,7 @@
     (define c
       (compile-datums-checked
        '((: dispose (∀ ([f : Nat])
-                      (→ (Vectorof i32 f 3) (Refine [k : i32] (and (= k f) (= k 0))) Void)))
+                      (→ (Vectorof i32 f 3) (Refine ([k : i32]) (and (and (s32>= k 0) (= (u32->nat k) f)) (i32= k 0))) Void)))
          (define (dispose v k) (drop-empty-vector! v))
          (: run (→ i32))
          (define (run)

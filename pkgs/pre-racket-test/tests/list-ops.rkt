@@ -230,7 +230,7 @@
          (debox eb)
          v)
        ;; Parametric flatten: must NOT recurse into abstract type variable `a`.
-       (: flat-poly (∀ ([a : Word]) (→ (List a (List a)) (List a a))))
+       (: flat-poly (∀ ([a : Reg]) (→ (List a (List a)) (List a a))))
        (define (flat-poly xs)
          (flatten xs))
        (: t-flatten-nested (→ (Values i32 i32 i32 i32)))

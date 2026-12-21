@@ -328,7 +328,7 @@
             '((define-type (At [n : Nat]) (Refine ([v : i32]) (i32= v n)))
               (: f (→ (At 3) i32))
               (define (f x) x)))
-    (checked '((: f (∀ ([n : Nat]) (→ (Refine [r : i32] (= r n)) i32)))
+    (checked '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (and (s32>= r 0) (= (u32->nat r) n))) i32)))
                (define (f x) 0))))
 
   (test-case "transparent i32 mothers normalize identically in either declaration order"

@@ -245,12 +245,12 @@
 
   (test-case "Field refinements are preserved across vector and list->values"
     (define prog
-      '((: require-pos (→ (Refine [n : i32] (< 0 n)) i32))
+      '((: require-pos (→ (Refine ([n : i32]) (s32< 0 n)) i32))
         (define (require-pos n) n)
         (: pack-and-unpack (→ i32 i32))
         (define (pack-and-unpack x)
           (if (s32< 0 x)
-              (let-values ([(p) (ann (list x 10) (List (Refine [n : i32] (< 0 n)) i32))])
+              (let-values ([(p) (ann (list x 10) (List (Refine ([n : i32]) (s32< 0 n)) i32))])
                 (let-values ([(pos tag) (list->values p)])
                   (i32+ (require-pos pos) tag)))
               0))
@@ -454,7 +454,7 @@
        (compile-datums
         '((: stop (→ 0))
           (define (stop) (stop))
-          (: keep (∀ ([a : Word]) (→ (EBox a) (⊕ a 1) (⊕ a 1))))
+          (: keep (∀ ([a : Reg]) (→ (EBox a) (⊕ a 1) (⊕ a 1))))
           (define (keep eb s) (debox eb) s)
           (: f (→ i32))
           (define (f)
