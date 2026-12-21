@@ -45,10 +45,12 @@ result channel and the checked `list->values` or generated structure
 unpacker to unpack a product. A nested `Values` is not a value type.
 
 `Void` is a zero-slot **value**, and the empty product `(List)` is another
-zero-slot value, distinct from `Void`. A finite type literal such as `1`
-is not a spelling for either of these types or for a result channel. They each count as one
-logical result when returned as a value. To obtain zero results from
-a Void value, use `void->values`. Do not infer source arity from Wasm slots.
+zero-slot value, distinct from `Void`. Numeric type `1` is a finite
+type with one inhabitant (`(tag 0)` where the form is available), not
+`Void`, `(List)` or the zero-result channel. Each of the three value types
+counts as one logical result when returned as a value. To obtain zero
+results from a Void value, use `void->values`. Do not infer source arity
+from Wasm slots.
 
 ## CHAN-2 · Sums, variants and emptiness
 

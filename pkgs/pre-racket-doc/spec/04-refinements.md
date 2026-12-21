@@ -37,8 +37,11 @@ entry names. A jointly refined result with owners requires at least two
 logical results; an owner may occupy a position but is not a proof
 observation. An ordinary arrow can relate result positions without naming
 inputs. Joint result refinements are not value-alias types or first-class
-dependent products. A single non-scalar result cannot carry this contract,
-even if the predicate only mentions an input.
+dependent products. A single non-scalar result cannot carry this contract:
+for example, a result `(Refine ([b : (Box i32)]) (i32= input 0))`
+is rejected even though it observes only the entry input, not the Box.
+A mixed result requires at least two logical results even if the
+predicate observes only one scalar.
 
 ## SIG-2 · Entry snapshots
 
@@ -55,11 +58,12 @@ multi-result cases.
 fixed-arity signatures; a dotted body binder only groups fixed inputs.
 Direct positional contracts are ordinarily monomorphic. The explicit
 Nat-bridge subset admits static Nat/Prov binders; this does not enable
-general dependent polymorphism or shape-dependent ABI. In the pinned
-implementation, a Π input clause containing a pure Nat comparison can
-still take the scoped-clause path even if it mentions no earlier input.
-Do not infer acceptance of that spelling from an ordinary-arrow test;
-this classification boundary is not a change of calling convention.
+general dependent polymorphism or shape-dependent ABI. A monomorphic
+Π can use a well-sorted pure Nat comparison in an input predicate.
+Under `∀` with a static Nat binder, a Π input predicate such as
+`(= n 0)` can be rejected without an explicit projection, although the
+corresponding ordinary-arrow input type is accepted. This is a limit
+of the pinned implementation, not a difference in calling convention.
 
 ## PRED-1 · Sorted, pure and bounded
 
@@ -72,8 +76,9 @@ of unknown are three different things. `boolean=?` has a separate
 executable Base operation with the same truth table; it is not
 cross-type equality.
 
-Ordinary value predicates admit plain word comparisons and eligible
-lexical captures. Scoped signature predicates additionally admit
+Ordinary value predicates admit plain word comparisons, pure Nat
+comparisons, `(u32->nat w)` on their local `i32` binder or a word literal,
+and eligible lexical captures. Scoped signature predicates additionally admit
 the supported unsigned comparisons and restricted modular `i32+`/
 `i32-` terms. No predicate executes user code, reads a resource as a
 word, or treats an aggregate position as its contained scalar. The
