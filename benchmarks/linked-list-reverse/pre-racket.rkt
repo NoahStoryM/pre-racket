@@ -19,7 +19,7 @@
 ;;     returns (independently checked by Path A leak detection and Wasm harness).
 
 (struct nil () #:type-name Nil)
-(struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Reg]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Box (⊕ Nil (Cons a))))
 
 ;; Hygienic user macro: internal `val` never captures caller's bindings.
@@ -28,11 +28,11 @@
     (match+ val
       [pat body0 body ...] ...)))
 
-(: mk_nil (∀ ([a : Word]) (→ (Listof a))))
+(: mk_nil (∀ ([a : Reg]) (→ (Listof a))))
 (define (mk_nil)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 0 (nil))))
 
-(: mk_cons (∀ ([a : Word]) (→ a (Listof a) (Listof a))))
+(: mk_cons (∀ ([a : Reg]) (→ a (Listof a) (Listof a))))
 (define (mk_cons h t)
   (put (ann (ebox) (Empty-Boxof (⊕ Nil (Cons a)))) (variant 1 (lcons h t))))
 

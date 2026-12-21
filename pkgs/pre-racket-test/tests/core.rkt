@@ -86,11 +86,12 @@
                     (∀ () (→ () (List))))))
 
   (test-case "Scheme normalization expands shorthand and preserves canonical schemes"
-    (define expected '(∀ ([t : Reg] [u : Type]) (→ ((EBox t) u) (Values (Box t) u))))
+    ;; The source qualifier Reg selects the unchanged internal Word class.
+    (define expected '(∀ ([t : Word] [u : Type]) (→ ((EBox t) u) (Values (Box t) u))))
     (check-equal? (normalize-scheme #'(∀ ([t : Reg] [u : Type]) (→ (EBox t) u (Values (Box t) u))))
                   expected)
     (check-equal? (normalize-scheme #'(∀ ([t : Reg] [u : Type]) (→ (EBox t) u (⊗ (Box t) u))))
-                  '(∀ ([t : Reg] [u : Type]) (→ ((EBox t) u) (List (Box t) u))))
+                  '(∀ ([t : Word] [u : Type]) (→ ((EBox t) u) (List (Box t) u))))
     (check-equal? (normalize-scheme #'(→ i32 i32 i32))
                   '(∀ () (→ (i32 i32) i32))))
 
@@ -105,7 +106,7 @@
     (define scheme (normalize-scheme #'(∀ ([a : Reg] [b : Type] [c : Copy])
                                          (→ a b c (⊗ a b c)))))
     (define-values (bindings arrow) (scheme-parts scheme))
-    (check-equal? bindings '([a : Reg] [b : Type] [c : Copy]))
+    (check-equal? bindings '([a : Word] [b : Type] [c : Copy]))
     (check-equal? arrow '(→ (a b c) (List a b c)))
     (check-equal? (instantiate-signature scheme values)
                   '(→ (Word Type Copy) (List Word Type Copy)))
@@ -180,7 +181,7 @@
     (define-values (read-binders _) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged-val))))
     (define-values (ctor-binders _arrow) (scheme-parts (nominal-operation-scheme (hash-ref ops 'tagged))))
     (check-equal? read-binders '([a : Copy] [b : Copy]))
-    (check-equal? ctor-binders '([a : Copy] [b : Reg]))
+    (check-equal? ctor-binders '([a : Copy] [b : Word]))
     (check-equal? (type-layout (cadr (normalize-type #'(Box (Tagged i32 (Box i32))) '() types)))
                   (layout 12 4 '(0 4 8))))
 
@@ -1046,7 +1047,7 @@
 
   (test-case "Nested ∀ schemes flatten into a single binder list and reject duplicate binders"
     (check-equal? (normalize-scheme #'(∀ ([a : Reg]) (∀ ([b : Reg]) (→ a b (Values a b)))))
-                  '(∀ ([a : Reg] [b : Reg]) (→ (a b) (Values a b))))
+                  '(∀ ([a : Word] [b : Word]) (→ (a b) (Values a b))))
     (check-equal? (normalize-scheme #'(∀ () (∀ ([a : Copy]) (∀ () (→ a a)))))
                   '(∀ ([a : Copy]) (→ (a) a)))
     (check-exn #rx"duplicate type variable: a"
