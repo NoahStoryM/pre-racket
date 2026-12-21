@@ -1298,7 +1298,7 @@
        (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic, except for explicit Nat projection contracts with only Nat or Prov parameters" source))
      (call-contract arrow in-clauses out-clauses labels)]))
 
-(define (normalize-direct-qualification source)
+(define (normalize-qualification source)
   ;; Fold all well-sorted operands before choosing the existing calling
   ;; convention. Bit 0 records Reg; bit 1 records Copy; Type is the unit.
   (define (normalize stx)
@@ -1322,8 +1322,8 @@
   (case (normalize source)
     [(0) 'Type]
     [(1) 'Word]
-    ;; Copy and Reg ∩ Copy remain distinct logically, but the existing
-    ;; direct-call register transport is independently required for both.
+    ;; The static predicates remain distinct, but the current one-word
+    ;; representation is independently required in both binding contexts.
     [(2 3) 'Copy]))
 
 (define (normalize-binders parameters #:allow-nat? [allow-nat? #f])
@@ -1337,7 +1337,6 @@
            "dotted type sequence binders (A ...) are reserved for builtin list and list->values signatures and are not supported in user-defined schemes"
            "dotted type sequence binders (A ...) are not supported in user-defined struct type parameters")
        parameters)))
-  (define valid-kind? (if allow-nat? binder-kind? kind?))
   (define bindings
     (for/list ([binder (in-list binders)])
       (match (syntax->datum binder)
@@ -1350,9 +1349,12 @@
               (format "missing kind annotation on type parameter ~a; write [~a : Word] or [~a : Copy]"
                       name name name))
           binder)]
-        [(and binding `(,(? symbol?) : ,(? valid-kind?))) binding]
-        [`(,(? symbol? name) : ,(or 'Reg (cons '∩ _))) #:when allow-nat?
-         `(,name : ,(normalize-direct-qualification (caddr (syntax->list binder))))]
+        ;; Word is the existing standalone spelling; Nat and Prov are
+        ;; separate sorts available only on function schemes.
+        [(and binding `(,(? symbol?) : Word)) binding]
+        [(and binding `(,(? symbol?) : ,(or 'Nat 'Prov))) #:when allow-nat? binding]
+        [`(,(? symbol? name) : ,(or 'Type 'Reg 'Copy (cons '∩ _)))
+         `(,name : ,(normalize-qualification (caddr (syntax->list binder))))]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
                                    "expected an explicit kind binding [a : Word], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"
