@@ -23,18 +23,18 @@
 
 (define-type (Full-Slice [p : Prov] a [n : Nat]) (Slice p a n 0))
 
-;; The Nat/i32 witnesses retain the legacy spelling; see README.md.
+;; The Nat/i32 witnesses project the already evaluated word.
 ;; Linear `(Box i32)` in-place checkout at dynamic index `0 <= i < f`:
 ;; splits at `i + 1` (valid because live `Slice` bounds guarantee `f + e <= S32-MAX`),
 ;; pops the target box from the left slice, adds `delta`, pushes it back, and rejoins.
 (: add-to-box-at
    (∀ ([p : Prov] [f : Nat] [e : Nat] [i : Nat])
       (→ (Slice p (Box i32) f e)
-         (Refine [ki : i32] (and (= ki i) (< i f)))
+         (Refine ([ki : i32]) (and (= (u32->nat ki) i) (< i f)))
          i32
          (Slice p (Box i32) f e))))
 (define (add-to-box-at v ki delta)
-  (define-values (l r) (vector-split-at v (i32+ ki 1)))
+  (define-values (l r) ((inst-at vector-split-at 0 (+ i 1)) v (i32+ ki 1)))
   (define b (vector-pop! l (i32+ ki 1)))
   (define x (take! b))
   (put! b (i32+ x delta))
@@ -46,7 +46,7 @@
 (: bump-all
    (∀ ([p : Prov] [n : Nat])
       (→ (Full-Slice p i32 n)
-         (Refine [len : i32] (= len n))
+         (Refine ([len : i32]) (= (u32->nat len) n))
          i32
          (Full-Slice p i32 n))))
 (define (bump-all s len delta)

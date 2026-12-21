@@ -204,21 +204,13 @@
      ex-views-and-borrowing
      (list (cons "views-demo" (eval-ok '(60 60 50 60 3 77 14))))))
 
-  (test-case "the indexed explicit Nat bridge and a Copy/Reg confusion are rejected"
+  (test-case "an owner is not Copy"
     (define (rejected rx datums)
       (check-exn (lambda (e)
                    (and (exn:fail:syntax? e) (regexp-match? rx (exn-message e))))
                  (lambda ()
                    (compile-pre-racket-checked
                     (map (lambda (d) (datum->syntax #f d)) datums) #:tier 'base))))
-    (rejected
-     #rx"Refine predicate: unsupported Phase 1 machine predicate"
-     '((: read-first
-          (∀ ([n : Nat])
-             (Π ([len : (Refine ([k : i32]) (= (u32->nat k) n))]
-                 [items : (View (Vectorof i32 n 0))])
-                i32)))
-       (define (read-first len items) 0)))
     (rejected
      #rx"Copy"
      '((: duplicate (∀ ([A : (∩ Reg Copy)]) (→ A (Values A A))))

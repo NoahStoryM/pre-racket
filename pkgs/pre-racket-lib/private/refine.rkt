@@ -164,6 +164,12 @@
       [(? refine-nat? rn) (k (lin-var (nat-var (refine-nat-name rn))))]
       [(? refine-idx? ri) (k (resolve-idx (refine-idx-expr ri)))]
       [(? lin-expr? le) (k (resolve-idx le))]
+      [`(u32->nat ,word)
+       (conv-term word
+                  (λ (w)
+                    (split-refine-guard (pred-cmp '< w (lin-const 0))
+                                        (λ () (k (lin-add w (lin-const (expt 2 32)))))
+                                        (λ () (k w)))))]
       [`(if ,c ,a ,b)
        (split-refine-guard (conv-p c) (λ () (conv-term a k)) (λ () (conv-term b k)))]
       [`(+ ,a ,b) (bin a b lin-add)]

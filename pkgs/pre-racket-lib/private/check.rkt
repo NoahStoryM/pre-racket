@@ -652,7 +652,8 @@
                                              (contract-label (format "~a input" name)
                                                              (call-contract-labels signature) actuals args)
                                              #:site source
-                                             #:input-labels (call-contract-labels signature))))
+                                             #:input-labels (call-contract-labels signature)
+                                             #:resolve-nat (λ (e) (resolve-nat ctx e)))))
                (when (and reachable? tuple-vals
                           (or (call-contract? signature)
                               (ormap (λ (t) (refine-type? (walk-norm ctx t))) outputs)))
@@ -666,7 +667,8 @@
                  (when (call-contract? signature)
                    (define available (current-gamma ctx gamma))
                    (for ([q (in-list (call-contract-outputs signature))])
-                     (define fact (observation-clause-fact (clause-term q) (reverse snapshots) returned available))
+                     (define fact (observation-clause-fact (clause-term q) (reverse snapshots) returned available
+                                                           #:resolve-nat (λ (e) (resolve-nat ctx e))))
                      (when fact
                        (set-box! extra-gamma-cell (cons (car fact) (unbox extra-gamma-cell)))))))
                ;; Record overflow-guarded arithmetic values and signed comparison facts.
@@ -1448,7 +1450,8 @@
   (define init-gamma
     (if (call-contract? arrow)
         (for/fold ([facts initial-facts]) ([p (in-list (call-contract-inputs arrow))])
-          (define fact (observation-clause-fact (clause-term p) entry-values '() facts))
+          (define fact (observation-clause-fact (clause-term p) entry-values '() facts
+                                                #:resolve-nat (λ (e) (resolve-nat ctx e))))
           ;; Assume only the part expressible in the sound affine abstraction.
           ;; An unrepresentable modular premise is not false; callers still
           ;; check the original word predicate at each call site.
@@ -1502,7 +1505,8 @@
                          facts))
                    local))
              (for ([q (in-list (call-contract-outputs arrow))])
-               (prove-observation-clause q entry-values returned return-facts (format "~a return" name)))])))))
+               (prove-observation-clause q entry-values returned return-facts (format "~a return" name)
+                                         #:resolve-nat (λ (e) (resolve-nat ctx e))))])))))
   ;; Apply dead-path contextual layout fallbacks only to holes left unresolved by live constraints,
   ;; leaving any hole with conflicting dead-path hints unresolved so an explicit annotation is required.
   (define fallback-candidates (make-hasheq))

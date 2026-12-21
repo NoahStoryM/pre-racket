@@ -805,6 +805,27 @@
        (values name base)]
       [_ (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]))
   (define var-scope (current-refine-var-scope))
+  (define (norm-nat-term t)
+    (match t
+      [`(u32->nat ,word)
+       (unless (or (symbol? word)
+                   (and (exact-integer? word) (<= (- (expt 2 31)) word (sub1 (expt 2 32)))))
+         (raise-syntax-error 'pre-racket
+                             "u32->nat: expected an already evaluated i32 observation or literal"
+                             source))
+       (when (and (symbol? word) (not (eq? word x)))
+         (raise-syntax-error 'pre-racket
+                             "u32->nat: expected the local i32 binder, not a static Nat or other variable"
+                             source))
+       `(u32->nat ,(norm-term (if (exact-integer? word) (signed-word word) word)))]
+      [`(+ ,a ,b ,rest ...)
+       (for/fold ([acc `(+ ,(norm-nat-term a) ,(norm-nat-term b))]) ([e (in-list rest)])
+         `(+ ,acc ,(norm-nat-term e)))]
+      [(? symbol? id) #:when (or (eq? id x) (and var-scope (hash-has-key? var-scope id)))
+       (raise-syntax-error 'pre-racket
+                           "Refine predicate: runtime observations in Nat comparisons require u32->nat"
+                           source)]
+      [_ (refine-idx (normalize-nat-datum t nat-env source))]))
   (define (norm-term t)
     (match t
       [(? exact-integer? n) n]
@@ -816,7 +837,7 @@
           (refine-self)]
          [(and var-scope (hash-has-key? var-scope s))
           (refine-var s (hash-ref var-scope s))]
-         [(hash-has-key? nat-env s)
+         [(and (not modern?) (hash-has-key? nat-env s))
           (refine-idx (hash-ref nat-env s))]
          [else
           (raise-syntax-error 'pre-racket (format "Refine predicate: unbound variable ~a" s) source)])]
@@ -856,6 +877,8 @@
        `(if ,(norm-pred c) ,(norm-pred a) ,(norm-pred b))]
       [`(boolean=? ,a ,b) #:when modern?
        `(boolean=? ,(norm-pred a) ,(norm-pred b))]
+      [`(nat-cmp ,op ,a ,b) #:when (and modern? (memq op '(= < <= > >=)))
+       `(,op ,(norm-nat-term a) ,(norm-nat-term b))]
       [`(not ,sub) `(not ,(norm-pred sub))]
       [`(and ,subs ...) `(and ,@(map norm-pred subs))]
       [`(or ,subs ...) `(or ,@(map norm-pred subs))]
@@ -933,7 +956,7 @@
      (define local
        (normalize-refine-datum `(,name : ,base)
                                (normalize-closed-word-predicate pred-datum source)
-                               (hasheq) source #:modern? #t))
+                               nat-env source #:modern? #t))
      (match* (parent local)
        [(`(Refine ,_ ,_ ,inherited) `(Refine ,_ ,_ ,outer))
         ;; Each local binder was already abstracted to the same refine-self.
@@ -1120,6 +1143,8 @@
   (define type-env (bindings->type-env bindings))
   (define nat-env (bindings->nat-env bindings))
   (define prov-env (bindings->prov-env bindings))
+  (define (parse-static-nat stx)
+    (normalize-nat-datum (syntax->datum stx) nat-env stx))
   (define (norm-val stx)
     (normalize-value-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
   (define (norm-ch stx)
@@ -1147,7 +1172,8 @@
     (define sort (phase1-observation-sort parent))
     (unless sort
       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 or Boolean observation" mother))
-    (values parent (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env))))
+    (values parent (parse-phase1-clause pred (cons (cons local (position 'in i sort)) env)
+                                       #:nat parse-static-nat)))
   ;; A pure local scalar clause uses the ordinary tagged value
   ;; representation. Relations that bind other signature positions or
   ;; use the direct clause's modular word dialect stay as scoped clauses.
@@ -1198,10 +1224,9 @@
        ;; count every logical result (not just scalars, nor physical slots).
        (define out-env
          (for/list ([output (in-list outputs)] [i (in-naturals)]
-                    #:do [(define sort (phase1-observation-sort (cdr output)))]
-                    #:when sort)
-           (cons (car output) (position 'out i sort))))
-       (define c (parse-phase1-clause pred (append out-env env)))
+                    #:do [(define sort (phase1-observation-sort (cdr output)))])
+           (cons (car output) (and sort (position 'out i sort)))))
+       (define c (parse-phase1-clause pred (append out-env env) #:nat parse-static-nat))
        (cond
          [(and (= (length outputs) 1)
                (local-value-clause? (clause-term c)
@@ -1243,7 +1268,7 @@
            (values (cons type types)
                    (if predicate (cons predicate predicates) predicates)
                    (cons id ids)
-                   (if sort (cons (cons id (position 'in i sort)) env) env))))
+                    (cons (cons id (and sort (position 'in i sort))) env))))
        (check-distinct ids)
        (define-values (channel result-predicates) (normalized-result result env))
        (values (reverse types) (reverse predicates) (map syntax-e (reverse ids))
@@ -1258,11 +1283,19 @@
                                   (type-datum arg-type))
                           source)))
   (define arrow `(→ ,inputs ,out))
+  (define (has-bridge? term)
+    (match term
+      [`(u32->nat ,_) #t]
+      [(cons a b) (or (has-bridge? a) (has-bridge? b))]
+      [_ #f]))
   (cond
     [(and (null? in-clauses) (null? out-clauses)) arrow]
     [else
-     (unless (null? bindings)
-       (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic" source))
+     (unless (or (null? bindings)
+                 (and (andmap (λ (b) (memq (caddr b) '(Nat Prov))) bindings)
+                      (ormap (λ (c) (has-bridge? (clause-term c)))
+                             (append in-clauses out-clauses))))
+       (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic, except for explicit Nat projection contracts with only Nat or Prov parameters" source))
      (call-contract arrow in-clauses out-clauses labels)]))
 
 (define (normalize-direct-qualification source)
@@ -1408,12 +1441,22 @@
     [(prov-right id parent) (prov-right id (substitute-prov parent substitutions))]))
 
 (define (substitute-type type substitutions)
+  (define (rewrite-clause c)
+    (define (rewrite term)
+      (match term
+        [`(static-nat ,e) `(static-nat ,(substitute-nat-expr e substitutions))]
+        [(cons a b) (cons (rewrite a) (rewrite b))]
+        [_ term]))
+    (struct-copy clause c [term (rewrite (clause-term c))]))
   (let substitute ([type type])
     (match type
       [(? call-contract?)
-       ;; Contract positions are not static scheme binders. Phase 1 contracts
-       ;; are monomorphic, so only the underlying arrow uses this operation.
-       (struct-copy call-contract type [arrow (substitute (call-contract-arrow type))])]
+       ;; Position observations remain positional; only static Nat terms and
+       ;; types see scheme substitutions.
+       (struct-copy call-contract type
+                    [arrow (substitute (call-contract-arrow type))]
+                    [inputs (map rewrite-clause (call-contract-inputs type))]
+                    [outputs (map rewrite-clause (call-contract-outputs type))])]
       [(or 'i32 'Boolean (? exact-nonnegative-integer?) (? unknown?) (? nat-unknown?) (? prov-unknown?) (? rigid?)) type]
       [(? lin-expr? le) (substitute-nat-expr le substitutions)]
       [(? prov-expr? p) (substitute-prov p substitutions)]

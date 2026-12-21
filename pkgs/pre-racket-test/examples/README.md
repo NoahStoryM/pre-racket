@@ -11,12 +11,12 @@
 | 3 | [Box 的所有权生命周期](demo.rkt) | 新建、填入、借用、取出、释放；对比函数返回 `(Box i32)` 和返回 `(Values …)`。`Reg` 本身不赋予复制权。 |
 | 4 | [批次检测与报告](batch-report.rkt) | 综合程序：两组固定三条读数，各自消费一只 Vector，共同借用一个装阈值的 Box。状态码的 Boolean 精化不参与搬运或释放资源。 |
 | 5 | [宏与直接模块](module-quickstart/app.rkt) · [阈值校准库](module-sensor/app.rkt) | 前者在展开期读二进制常数、运行期调用另一个 Base 模块；后者跨模块转移一只 Box，库内部保留毫伏范围精化，入口只看到真实支持的 `(Box i32) → (Box i32)` 接口。 |
-| 6 | [分片和窗口](slices-and-ranges.rkt) · [借用与遍历](views-and-borrowing.rkt) | 固定容量分片、借用中只读访问、遍历后释放；进阶阅读再看下面带 Nat 旧写法的几个例子。 |
+| 6 | [分片和窗口](slices-and-ranges.rkt) · [借用与遍历](views-and-borrowing.rkt) | 固定容量分片、借用中只读访问、遍历后释放；进阶阅读再看下面用 Nat 投影的几个例子。 |
 
 ### 按需继续读
 
 - **结构、匹配与布局**：[结构体字段](struct-fields.rkt)、[订单定价](pattern-and-defines.rkt)、[有限状态](finite-types.rkt)、[空值与底层布局](niche-and-zst.rkt)、[异构列表与 apply](list-ops.rkt)。
-- **就地更新与循环**：[列表反转和宏](in-place-reuse-and-macros.rkt)、[加权线性流水线](linear-pipeline.rkt)、[跨 sibling slice 更新](vector-slices.rkt)、[有固定容量的 TLV 缓冲区](vectors-and-tlv.rkt)。最后三个仍有下文标明的旧 Nat 桥写法。
+- **就地更新与循环**：[列表反转和宏](in-place-reuse-and-macros.rkt)、[加权线性流水线](linear-pipeline.rkt)、[跨 sibling slice 更新](vector-slices.rkt)、[有固定容量的 TLV 缓冲区](vectors-and-tlv.rkt)。后三个用显式的 Nat 投影表达长度和下标见证。
 - **数据解析**：[TLV 消费式与只读版本](tlv-decoder.rkt)、[拆成两个直接依赖的 TLV 解码器](module-tlv/app.rkt)。
 - **只看核心或编译期模块**：[Kernel 对照例](kernel-core.rkt)刻意使用显式核心形式，不是 Base 推荐写法；[Racket 编译期 helper](for-syntax-helper/program.rkt)展示 `for-syntax` 的简化版本。
 
@@ -36,6 +36,16 @@ wasm-interp "$out/app.wasm" --run-all-exports
 该例应输出 `batch-report-demo() => i32:24, i32:1, i32:0, i32:9`：总值 24 通过阈值，另一组未通过且返回 0。改跑 `function-contracts.rkt` 应得到 `70, 70, 1, 9`，改跑 `module-sensor/app.rkt` 应得到 `0, 1200, 3300`。后者需要与 `reading.rkt` 保持目录关系。
 
 `raco pre-racket-examples --check` 校验 [wat/](wat/) 中的独立文件 WAT 快照。带相对 `require` 的目录例不进入该快照集合，由 [真实模块入口测试](../tests/public-two-file-modules.rkt)编译、链接并执行；[例子对照测试](../tests/examples.rkt)另比对 Path A 与 WABT。
+
+## 静态长度与运行下标
+
+`Nat` 索引与运行期 `i32` 不同。普通箭头可以用
+`(Refine ([len : i32]) (= (u32->nat len) n))` 把已有的运行长度
+与静态 `n : Nat` 联系起来，其本身不需要 `Π`。要在其他参数或结果
+引用入口快照时才用 `Π`，本片只支持带显式桥、静态形参为 Nat/Prov 的量化关系。
+没有反向运行转换；机器运算继续回绕。现有有符号下标和容量检查仍适用。
+在 [向量切片](vector-slices.rkt) 中用已有 `inst-at` 指明 `i + 1` 这个
+静态分割下标，检查器仍核对其真实运行字与边界。
 
 ## 想写但还跑不了
 
@@ -58,26 +68,6 @@ wasm-interp "$out/app.wasm" --run-all-exports
 2. 像 [单文件 TLV](tlv-decoder.rkt) 那样把名义类型和使用者留在同一 Base 模块；若要拆分计算，可像 [模块化 TLV](module-tlv/app.rkt) 那样只拆分标量操作。
 
 以后值得审阅的是：允许库公开类型名、隐藏构造器，并用真实跨文件身份区分同表示的类型；不要把上述两种布局当成已有的不透明类型支持。
-
-### 在新版关系中连接向量静态长度和运行下标
-
-`Nat` 的静态索引和运行期 `i32` 不是同一种值。下面想把现行长度见证改为冻结规范里的显式桥，但桥尚未实现：
-
-```racket
-;; 设计对照，不是可执行示例。
-(: read-first
-   (∀ ([n : Nat])
-      (Π ([len : (Refine ([k : i32]) (= (u32->nat k) n))]
-          [items : (View (Vectorof i32 n 0))])
-         i32)))
-```
-
-当前诊断片段：`Refine predicate: unsupported Phase 1 machine predicate`。先用下面任一办法：
-
-1. 容量和范围固定时，写固定 `Vectorof` 或让迭代器提供合法下标，如 [分片和窗口](slices-and-ranges.rkt)，不用另传长度见证。
-2. 确实需要抽象 Nat 时，暂保留旧写法 `(Refine [len : i32] (= len n))`，或复用带旧见证的内部 helper。[加权线性流水线](linear-pipeline.rkt)、[向量切片](vector-slices.rkt)和[基于向量的 TLV](vectors-and-tlv.rkt)上的旧谓词都是为 Nat 见证保留的，不推荐把它带进新的普通标量代码。
-
-显式桥只是第一个缺口；当前依赖签名进入运行期关联时仍限单态，不能假设补桥等于能把 `∀` 与一般 `Π` 任意组合。机器字范围、下标和运行时检查边界保持不变。
 
 ### 其他阅读时容易混淆的地方
 
