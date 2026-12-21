@@ -287,7 +287,7 @@
     (check-rejected
      '((: bad (→ (Refine ([x : i32]) (i32= (* x x) 4)) i32))
        (define (bad x) x))
-     #rx"only plain i32 observations"))
+     #rx"expected an i32 literal, snapshot, if, or i32[+]/i32- expression"))
 
   (test-case "Immutability: swap does not carry stale facts from before mutation"
     (check-rejected

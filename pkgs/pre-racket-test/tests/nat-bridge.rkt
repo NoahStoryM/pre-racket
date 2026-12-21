@@ -132,7 +132,7 @@
             '((define-type Bad (Refine ([flag : Boolean]) (= (u32->nat flag) 0)))))
     (reject #rx"Nat comparisons require u32->nat"
             '((define-type Bad (Refine ([word : i32]) (= word 0)))))
-    (reject #rx"u32->nat: expected the local i32 binder"
+    (reject #rx"Refine predicate: unbound or non-i32 observation n"
             '((: bad (∀ ([n : Nat]) (→ (Refine ([x : i32]) (= (u32->nat n) 0)) i32)))
               (define (bad x) x)))
     (reject #rx"refinement failed"

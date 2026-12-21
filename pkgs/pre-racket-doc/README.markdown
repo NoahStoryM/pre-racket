@@ -122,7 +122,12 @@ A binder scopes only its own predicate, not its mother or any neighboring
 type. In a direct signature, a **scoped clause** with positional references
 keeps the component's ordinary requirements and the separate relation.
 Multi-result clauses retain declared order and ownership; use a `Π`
-parameter to name an entry observation.
+parameter to name an entry observation. An arrow and a `Π` signature check
+argument types the same way; a plain arrow does not give the positions
+names. Both `(→ R)` and `(Π () R)` take no arguments.
+A result binder can shadow a same-named input inside the result predicate;
+repeating a binder within either group is an error. An unobservable
+result still shadows the input and cannot be used as a scalar observation.
 
 The common predicate grammar does not make the contexts interchangeable:
 a plain `→` cannot name an input, and a local refinement binder is not

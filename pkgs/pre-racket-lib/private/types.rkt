@@ -1099,12 +1099,13 @@
     (normalize-value-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
   (define (norm-ch stx)
     (normalize-channel-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
-  (define (named-slot stx)
+  (define (named-slot stx #:local? [local? #f])
     (match (syntax->list stx)
       [(list id colon type)
        #:when (and (identifier? id)
                    (eq? (syntax-e colon) ':)
-                   (not (or (reserved-name? (syntax-e id)) (eq? (syntax-e id) '_))))
+                   (not (reserved-name? (syntax-e id)))
+                   (or local? (not (eq? (syntax-e id) '_))))
        (values id type)]
       [_ (raise-syntax-error 'pre-racket "expected [name : Type]" stx)]))
   (define (check-distinct ids)
@@ -1117,7 +1118,7 @@
       (raise-syntax-error 'pre-racket
                           "function parameter: exactly one value is required, not a result-channel Refine"
                           stx))
-    (define-values (local mother) (named-slot (car slots)))
+    (define-values (local mother) (named-slot (car slots) #:local? #t))
     (define parent (norm-val mother))
     (define sort (phase1-observation-sort parent))
     (unless sort
@@ -1129,6 +1130,12 @@
   ;; representation. Relations that bind other signature positions or
   ;; use the direct clause's modular word dialect stay as scoped clauses.
   (define (local-value-clause? term self)
+    (define (local-nat? n)
+      (match n
+        [`(static-nat ,_) #t]
+        [`(u32->nat ,w) (or (exact-integer? w) (and (eq? (position-sort self) 'i32) (equal? w self)))]
+        [`(+ ,a ,b) (and (local-nat? a) (local-nat? b))]
+        [_ #f]))
     (define (plain-word? x)
       (match x
         [`(if ,c ,a ,b) (and (loop c) (plain-word? a) (plain-word? b))]
@@ -1138,18 +1145,36 @@
         [(? boolean?) #t]
         [(? position?) (and (eq? (position-sort self) 'Boolean) (equal? p self))]
         [`(not ,q) (loop q)]
+        [`(nat-cmp ,_ ,a ,b)
+         (and (not (eq? (current-pre-racket-tier) 'kernel)) (local-nat? a) (local-nat? b))]
         [`(,(or 'and 'or 'boolean=? 'if) ,qs ...) (andmap loop qs)]
         [`(,(or 'i32= 'i32!= 's32< 's32<= 's32> 's32>=) ,x ,y)
          (and (plain-word? x) (plain-word? y))]
         [_ #f]))
     (loop term))
+  (define (has-bridge? term)
+    (match term
+      [`(u32->nat ,_) #t]
+      [(cons a b) (or (has-bridge? a) (has-bridge? b))]
+      [_ #f]))
   (define (signature-input arg i env)
-    (if (phase1-result-refine? arg)
-        (let-values ([(parent name self c) (input-refinement arg i env)])
-          (if (local-value-clause? (clause-term c) self)
-              (values (refine-value parent name (parsed->value-predicate (clause-term c) self)) #f)
-              (values parent c)))
-        (values (norm-val arg) #f)))
+    (cond
+      ;; Kernel keeps its existing value-type input grammar; Π surface
+      ;; syntax and the richer scoped domain grammar belong to Base/Main.
+      [(or (eq? (current-pre-racket-tier) 'kernel) (not (phase1-result-refine? arg)))
+       (values (norm-val arg) #f #f)]
+      [else
+       (define-values (parent name self c) (input-refinement arg i env))
+       (define term (clause-term c))
+       ;; Count a direct bridge for the existing quantified-contract gate
+       ;; even if its own clause now lowers to a local value refinement.
+       (define bridge? (has-bridge? term))
+       (cond
+         [(local-value-clause? term self)
+          (values (refine-value parent name (parsed->value-predicate term self)) #f bridge?)]
+         [(eq? name '_)
+          (raise-syntax-error 'pre-racket "expected a named binder in a scoped input refinement" arg)]
+         [else (values parent c bridge?)])]))
   (define (normalized-result stx env)
     (cond
       [(phase1-result-refine? stx)
@@ -1167,12 +1192,9 @@
                              stx))
        (define output-names (map car outputs))
        (check-distinct output-names)
-       (for ([out (in-list output-names)])
-         (when (assoc out env bound-identifier=?)
-           (raise-syntax-error 'pre-racket "duplicate signature binder" out)))
        ;; Layout and ownership are handled by the ordinary result channel.
-       ;; Bind proof names only for observable results; their indices still
-       ;; count every logical result (not just scalars, nor physical slots).
+       ;; Every result shadows a matching input name, even if it has no
+       ;; observation. Count logical result positions, not physical slots.
        (define out-env
          (for/list ([output (in-list outputs)] [i (in-naturals)]
                     #:do [(define sort (phase1-observation-sort (cdr output)))])
@@ -1184,51 +1206,43 @@
                (local-value-clause? (clause-term c) self))
           (values (refine-value (cdar outputs) (syntax-e (caar outputs))
                                 (parsed->value-predicate (clause-term c) self))
-                  '())]
+                  '() (has-bridge? (clause-term c)))]
          ;; A positional result clause may constrain an already refined
          ;; channel independently. Positional references cannot be absorbed
          ;; into the ordinary component type.
-         [else (values (types->channel-type (map cdr outputs)) (list c))])]
-      [else (values (norm-ch stx) '())]))
-  (define-values (inputs in-clauses labels out out-clauses)
+         [else (values (types->channel-type (map cdr outputs)) (list c) (has-bridge? (clause-term c)))])]
+      [else (values (norm-ch stx) '() #f)]))
+  ;; Both spellings elaborate the same telescope. Anonymous arrow slots
+  ;; have no source identifier, so their positions can never be captured.
+  (define-values (ids params result)
     (match (syntax->list source)
       [(list head args ... result) #:when (memq (syntax-e head) '(→ ->))
-       (define-values (channel predicates)
-         (if (phase1-result-refine? result)
-             ;; The original one-binder scalar result of an ordinary arrow is
-             ;; still a single value; flat multi-result refinement needs no Π
-             ;; names if it refers only to outputs.
-             (normalized-result result '())
-             (values (norm-ch result) '())))
-       (define-values (types in-predicates)
-         (for/lists (types contracts) ([arg (in-list args)] [i (in-naturals)])
-           ;; Do not widen ordinary-arrow input syntax to the dependent
-           ;; word dialect: it historically accepts local value types only.
-           (values (norm-val arg) #f)))
-       (values types (filter values in-predicates) (build-list (length args) add1) channel predicates)]
+       (values (make-list (length args) #f) args result)]
       [(list head inputs-stx result) #:when (eq? (syntax-e head) 'Π)
        (when (eq? (current-pre-racket-tier) 'kernel)
          (raise-syntax-error 'pre-racket "Π surface signatures require pre-racket/base" source))
        (define rows (syntax->list inputs-stx))
-       (unless (pair? rows)
-         (raise-syntax-error 'pre-racket "Π requires one or more named inputs; use (→ R) for zero inputs" inputs-stx))
-       (define-values (types predicates ids env)
-         (for/fold ([types '()] [predicates '()] [ids '()] [env '()])
-                   ([row (in-list rows)] [i (in-naturals)])
-           (define-values (id ty) (named-slot row))
-           (define-values (type predicate) (signature-input ty i env))
-           (define sort (phase1-observation-sort type))
-           (values (cons type types)
-                   (if predicate (cons predicate predicates) predicates)
-                   (cons id ids)
-                    (cons (cons id (and sort (position 'in i sort))) env))))
+       (unless rows
+         (raise-syntax-error 'pre-racket "expected a list of Π input binders" inputs-stx))
+       (define-values (ids params) (for/lists (names types) ([row (in-list rows)]) (named-slot row)))
        (check-distinct ids)
-       (define-values (channel result-predicates) (normalized-result result env))
-       (values (reverse types) (reverse predicates) (map syntax-e (reverse ids))
-               channel result-predicates)]
+       (values ids params result)]
       [(cons head _) #:when (eq? (syntax-e head) 'Π)
        (raise-syntax-error 'pre-racket "expected (Π ([id : Type] ...) Ret)" source)]
       [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (-> Arg ... Ret)" source)]))
+  (define-values (reversed-inputs reversed-clauses env input-bridge?)
+    (for/fold ([types '()] [predicates '()] [env '()] [bridge? #f])
+              ([arg (in-list params)] [id (in-list ids)] [i (in-naturals)])
+      (define-values (type predicate contains-bridge?) (signature-input arg i env))
+      (define sort (phase1-observation-sort type))
+      (values (cons type types)
+              (if predicate (cons predicate predicates) predicates)
+              (if id (cons (cons id (and sort (position 'in i sort))) env) env)
+              (or bridge? contains-bridge?))))
+  (define inputs (reverse reversed-inputs))
+  (define in-clauses (reverse reversed-clauses))
+  (define labels (for/list ([id (in-list ids)] [i (in-naturals 1)]) (if id (syntax-e id) i)))
+  (define-values (out out-clauses output-bridge?) (normalized-result result env))
   (for ([arg-type (in-list inputs)])
     (when (zero-factor? arg-type)
       (raise-syntax-error 'pre-racket
@@ -1236,18 +1250,12 @@
                                   (type-datum arg-type))
                           source)))
   (define arrow `(→ ,inputs ,out))
-  (define (has-bridge? term)
-    (match term
-      [`(u32->nat ,_) #t]
-      [(cons a b) (or (has-bridge? a) (has-bridge? b))]
-      [_ #f]))
   (cond
     [(and (null? in-clauses) (null? out-clauses)) arrow]
     [else
      (unless (or (null? bindings)
                  (and (andmap (λ (b) (memq (caddr b) '(Nat Prov))) bindings)
-                      (ormap (λ (c) (has-bridge? (clause-term c)))
-                             (append in-clauses out-clauses))))
+                      (or input-bridge? output-bridge?)))
        (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic, except for explicit Nat projection contracts with only Nat or Prov parameters" source))
      (call-contract arrow in-clauses out-clauses labels)]))
 
