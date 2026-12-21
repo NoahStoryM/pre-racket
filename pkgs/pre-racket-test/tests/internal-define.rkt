@@ -430,7 +430,7 @@
     (define prog
       '((define-type OptI32 (⊕ Void i32))
 
-        (: test-local-colon-and-inline (→ (Refine [n : i32] (and (>= n 0) (<= n 100))) i32))
+        (: test-local-colon-and-inline (→ (Refine ([n : i32]) (and (s32>= n 0) (s32<= n 100))) i32))
         (define (test-local-colon-and-inline base)
           (: eb (EBox i32))
           (define eb (ebox))
@@ -448,7 +448,7 @@
           (drop-empty-vector! empty-vec)
 
           (define bound : i32 (i32+ base 5))
-          (: refined (Refine [r : i32] (< r bound)))
+          (: refined (Refine ([r : i32]) (s32< r bound)))
           (define refined (i32+ base 2))
 
           (: opt OptI32)

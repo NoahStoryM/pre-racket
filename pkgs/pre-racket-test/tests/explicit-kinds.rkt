@@ -30,42 +30,42 @@
 
   (check-syntax-error-rx
    "∀ rejects single bare type parameter with actionable diagnostic"
-   #rx"missing kind annotation on type parameter a; write \\[a : Word\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(∀ (a) (→ a a)))))
 
   (check-syntax-error-rx
    "All rejects single bare type parameter with actionable diagnostic"
-   #rx"missing kind annotation on type parameter a; write \\[a : Word\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(All (a) (-> a a)))))
 
   (check-syntax-error-rx
    "∀ rejects bare parameter mixed after explicit Copy binder"
-   #rx"missing kind annotation on type parameter b; write \\[b : Word\\], \\[b : Copy\\], \\[b : Nat\\], or \\[b : Prov\\]"
+   #rx"missing kind annotation on type parameter b; write \\[b : Reg\\], \\[b : Copy\\], \\[b : Nat\\], or \\[b : Prov\\]"
    (λ () (normalize-scheme #'(∀ ([a : Copy] b) (→ a b (Values a b))))))
 
   (check-syntax-error-rx
-   "All rejects bare parameter mixed before explicit Word binder"
-   #rx"missing kind annotation on type parameter a; write \\[a : Word\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
-   (λ () (normalize-scheme #'(All (a [b : Word]) (-> a b (Values a b))))))
+   "All rejects bare parameter mixed before explicit Reg binder"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   (λ () (normalize-scheme #'(All (a [b : Reg]) (-> a b (Values a b))))))
 
   (check-syntax-error-rx
    "Nested ∀ rejects bare inner binder"
-   #rx"missing kind annotation on type parameter b; write \\[b : Word\\], \\[b : Copy\\], \\[b : Nat\\], or \\[b : Prov\\]"
-   (λ () (normalize-scheme #'(∀ ([a : Word]) (∀ (b) (→ a b (Values b a)))))))
+   #rx"missing kind annotation on type parameter b; write \\[b : Reg\\], \\[b : Copy\\], \\[b : Nat\\], or \\[b : Prov\\]"
+   (λ () (normalize-scheme #'(∀ ([a : Reg]) (∀ (b) (→ a b (Values b a)))))))
 
   (check-syntax-error-rx
    "Nested All rejects bare outer binder"
-   #rx"missing kind annotation on type parameter a; write \\[a : Word\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(All (a) (All ([b : Copy]) (-> a b (Values b a)))))))
 
   (check-syntax-error-rx
    "∀ rejects bare parameter alongside Nat binder"
-   #rx"missing kind annotation on type parameter a; write \\[a : Word\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(∀ ([n : Nat] a) (→ (Vectorof a 0 n) (Vectorof a 0 n))))))
 
   (check-syntax-error-rx
    "Parameterized struct rejects single bare type parameter with struct-specific diagnostic"
-   #rx"missing kind annotation on type parameter a; write \\[a : Word\\] or \\[a : Copy\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\] or \\[a : Copy\\]"
    (λ () (parse-nominals (list #'(struct (a) wrap ([x : a]) #:type-name Wrap)))))
 
   (test-case "Parameterized struct bare-binder diagnostic does not suggest Nat or Prov"
@@ -79,12 +79,12 @@
 
   (check-syntax-error-rx
    "Malformed non-symbol binder in ∀ gives explicit-kind diagnostic without bare-variable wording"
-   #rx"expected an explicit kind binding \\[a : Word\\], \\[a : Copy\\], \\[a : Type\\], \\[n : Nat\\], or \\[p : Prov\\]"
+   #rx"expected an explicit kind binding \\[a : Reg\\], \\[a : Copy\\], \\[a : Type\\], \\[n : Nat\\], or \\[p : Prov\\]"
    (λ () (normalize-scheme #'(∀ (123) (→ i32)))))
 
   (check-syntax-error-rx
    "Malformed non-symbol binder in struct gives explicit-kind diagnostic without bare-variable wording"
-   #rx"expected an explicit kind binding \\[a : Word\\], \\[a : Copy\\], or \\[a : Type\\]"
+   #rx"expected an explicit kind binding \\[a : Reg\\], \\[a : Copy\\], or \\[a : Type\\]"
    (λ () (parse-nominals (list #'(struct (123) bad ([x : i32]))))))
 
   (test-case "All three language tiers reject bare binders in ∀, All, and struct"
@@ -143,8 +143,14 @@
           (check-true (output-has-exact-line? output "main() => i32:8, i32:8"))))))
 
   (define top-quals '(Type (∩) (∩ Type) (∩ Type (∩))))
-  (define register-quals '(Reg Word (∩ Reg) (∩ Reg Reg) (∩ Type (∩ Reg) (∩))))
+  (define register-quals '(Reg (∩ Reg) (∩ Reg Reg) (∩ Type (∩ Reg) (∩))))
   (define copy-quals '(Copy (∩ Copy) (∩ Type Copy) (∩ Reg Copy)))
+  (test-case "legacy standalone Word directs both binder contexts to Reg"
+    (for ([forms (in-list '(((: keep (All ([a : Word]) (-> a a)))
+                             (define (keep x) x))
+                            ((struct ([a : Word]) wrap ([item : a])))))])
+      (check-exn #rx"Word is no longer a source qualification; use"
+                 (λ () (compile-tier 'base forms)))))
   (define (qual-id bound)
     `((: keep (∀ ([A : ,bound]) (→ A A))) (define (keep x) x)))
 
@@ -230,7 +236,7 @@
             (let-values ([(label owner) (packet->values (packet left (put (ebox) right)))])
               (let-values ([(shell value) (take owner)])
                 (begin (debox shell) (values label value))))))))
-    (define baseline (program 'Copy 'Word))
+    (define baseline (program 'Copy 'Reg))
     (define candidate (program '(∩ Copy (∩ Reg Type Copy) (∩)) '(∩ Type (∩ Reg) Reg)))
     (define top-only (program 'Copy '(∩)))
     (for ([forms (in-list (list baseline candidate top-only))])
@@ -241,7 +247,7 @@
                             #:tier 'base #:opt? opt?))
       (define oracle-wat (compile baseline))
       (define-values (oracle-wasm _oracle-output)
-        (assemble-wat-with-wabt oracle-wat #:suite-label "legacy generic struct bounds"))
+        (assemble-wat-with-wabt oracle-wat #:suite-label "bare generic struct bounds"))
       (for ([forms (in-list (list candidate top-only))])
         (define candidate-wat (compile forms))
         (check-equal? candidate-wat oracle-wat)
@@ -272,15 +278,15 @@
                                  (define (f) (holder (put (ebox) 1))))))))
 
   ;; ------------------------------------------------------------------
-  ;; Positive tests: explicit Word, Type (compat alias), Copy, Nat, Prov
+  ;; Positive tests: explicit Reg, Type, Copy, Nat, Prov
   ;; ------------------------------------------------------------------
 
-  (test-case "Type compatibility alias produces byte-identical WAT to explicit Word"
+  (test-case "Type and Reg keep the same current fixed-word protocol"
     (define word-prog
-      '((struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
-        (: mk-box (All ([t : Word]) (-> t (Boxof t))))
+      '((struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
+        (: mk-box (All ([t : Reg]) (-> t (Boxof t))))
         (define (mk-box x) (put (ebox) x))
-        (: swap-nested (∀ ([a : Word]) (∀ ([b : Word]) (→ a b (Values b a)))))
+        (: swap-nested (∀ ([a : Reg]) (∀ ([b : Reg]) (→ a b (Values b a)))))
         (define (swap-nested x y) (values y x))
         (: probe (→ i32))
         (define (probe)
@@ -311,13 +317,13 @@
     (check-equal? (eval-datums word-prog 'probe) (eval-ok '(42)))
     (check-equal? (eval-datums type-prog 'probe) (eval-ok '(42))))
 
-  (test-case "Explicit Word, Type, Copy, Nat, and Prov binders typecheck, eval, and pass WABT"
+  (test-case "Explicit Reg, Type, Copy, Nat, and Prov binders typecheck, eval, and pass WABT"
     (define prog
-      '((struct ([a : Copy] [b : Word] [c : Type]) triple ([x : a] [y : b] [z : c]) #:type-name Triple)
+      '((struct ([a : Copy] [b : Reg] [c : Type]) triple ([x : a] [y : b] [z : c]) #:type-name Triple)
         (: dup-copy (All ([a : Copy]) (-> a (Values a a))))
         (define (dup-copy x) (values x x))
-        (: push-one (∀ ([p : Prov] [t : Word] [f : Nat] [e : Nat])
-                      (→ (Slice p t f (+ e 1)) (Refine [k : i32] (= k f)) t (Slice p t (+ f 1) e))))
+        (: push-one (∀ ([p : Prov] [t : Reg] [f : Nat] [e : Nat])
+                      (→ (Slice p t f (+ e 1)) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) t (Slice p t (+ f 1) e))))
         (define (push-one s k v)
           (vector-push s k v))
         (: main (→ i32))

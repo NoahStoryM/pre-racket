@@ -214,8 +214,8 @@
 
   (test-case "Linear ownership, View borrowing, inst-at polymorphism, and Refine through dotted . rest"
     (define prog
-      '((define-type Pos (Refine [x : i32] (> x 0)))
-        (define-type NonNeg (Refine [x : i32] (>= x 0)))
+      '((define-type Pos (Refine ([x : i32]) (s32> x 0)))
+        (define-type NonNeg (Refine ([x : i32]) (s32>= x 0)))
 
         ;; Owned linear Box and EBox in rest, plus borrowing via view before consumption
         (: borrow-and-consume (-> i32 (Box i32) (EBox i32) i32))
@@ -231,7 +231,7 @@
           (i32+ base (i32+ peeked v)))
 
         ;; Polymorphic dotted function with explicit inst-at and apply (literal + general)
-        (: poly-rest (∀ ([a : Word] [b : Copy]) (→ a b i32 (Values a b))))
+        (: poly-rest (∀ ([a : Reg] [b : Copy]) (→ a b i32 (Values a b))))
         (define (poly-rest x . rest)
           (match-define (list y _n) rest)
           (values x y))

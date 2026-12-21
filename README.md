@@ -174,7 +174,7 @@ representation across all tiers (including `pre-racket/kernel`):
 | Typed Racket–Aligned | Mathematical / Canonical | Meaning |
 | :--- | :--- | :--- |
 | `(-> Arg ... Ret)` | `(→ Arg ... Ret)` | Reusable top-level function arrow (`⊸` is reserved for future one-shot linear closures) |
-| `(All ([t : Word] ...) T)` | `(∀ ([t : Word] ...) T)` | Word-polymorphic type scheme |
+| `(All ([t : Reg] ...) T)` | `(∀ ([t : Reg] ...) T)` | Word-polymorphic type scheme |
 | `(Boxof T)` | `(Box T)` | Linear initialized heap box handle |
 | `(Empty-Boxof T)` | `(EBox T)` | Linear empty write-once heap box handle |
 | `(Values A B ...)` | `(⊗ A B ...)` | Multi-value channel (`(Values)` ≡ `1`, `(Values T)` ≡ `T`) |
@@ -209,9 +209,9 @@ parameters cannot have uninhabited `zero-factor?` types (`0` / `Nothing`,
 same SOP convention.
 
 The checker stores callable signatures as `∀` schemes with explicit kinds, for example
-`(∀ ([t : Word]) (→ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀`/`All` schemes such as
-`(∀ ([a : Word]) (∀ ([b : Word]) (→ a b (⊗ b a))))` automatically flatten into a single binder list
-`(∀ ([a : Word] [b : Word]) ...)`. A monomorphic entry uses an empty binder list, as in
+`(∀ ([t : Reg]) (→ (⊕ (⊗)) (⊕ (⊗ (EBox t)))))` for `ebox`. Nested `∀`/`All` schemes such as
+`(∀ ([a : Reg]) (∀ ([b : Reg]) (→ a b (⊗ b a))))` automatically flatten into a single binder list
+`(∀ ([a : Reg] [b : Reg]) ...)`. A monomorphic entry uses an empty binder list, as in
 `(∀ () (→ (⊕ (⊗ i32 i32)) (⊕ (⊗ i32))))` for `i32+`.
 
 The two compiler-owned tuple builtins are described with builtin-only dotted type-sequence
@@ -233,14 +233,14 @@ and `apply` (statically resolved eligible callee `f` with prefix pack `A` and tr
 
 | Kind | Allowed instances | Use inside a polymorphic body |
 | :--- | :--- | :--- |
-| `Word` | `i32`, `Boolean`, `(Refine [x : i32] P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
-| `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine [x : i32] P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
-| `Type` (alias for `Word`) | Compatibility alias for `Word`; does **not** quantify over all types (excludes `0`, `1`/`Void`, `2`, `⊗`, `⊕`, multi-slot/0-field structs, and `View`) | Exactly once |
+| `Reg` | `i32`, `Boolean`, `(Refine ([x : i32]) P)`, `Box`/`EBox`, `(Vectorof A f e)` / `(Slice P A f e)`, and 1-field nominal `struct`s whose single instantiated field is a `Word` (implies `slots(T) = 1` and excludes `View` borrows) | Exactly once |
+| `Copy` | Copyable **Word** types (`Word(T) ∧ copyable(T)`: `i32`, `Boolean`, `(Refine ([x : i32]) P)`, 1-field `Copy` structs, `[t : Copy]`) | May be used more than once or dropped |
+| `Type` | No added qualification; the current struct storage and direct-call restrictions still apply | Exactly once unless another bound grants `Copy` |
 
-In v0.5 direct function signatures, prefer `Reg` to the legacy `Word` spelling.
+Use `Reg` in function and generic-struct binders. The retired source spelling `Word` named the same internal word class.
 `Type` is the identity in qualifier intersections; the existing direct-call
 one-register transport is a separate condition, not a claim about all types.
-Nominal declarations still use the legacy binder grammar.
+`Type`, `Reg`, and `Copy` compose with `∩` in either binder context.
 
 Five predicates remain strictly distinct across the type system and host boundary—slot
 width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
@@ -255,7 +255,7 @@ width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
   `slots((⊕ (⊕ 0 0) i32)) = 1` while `slots((⊕ i32 i32)) = 2` (by contrast,
   `Box (⊕ 0 0)` satisfies `Word` because `uninhabited-type?` stops at a box
   handle). Allowing `a = (⊕ 0 0)` to instantiate
-  `(: right (∀ ([a : Word]) (→ i32 (⊕ a i32))))` would cause a 2-slot polymorphic
+  `(: right (∀ ([a : Reg]) (→ i32 (⊕ a i32))))` would cause a 2-slot polymorphic
   body to disagree with a 1-slot concrete caller ABI.
 - **Zero-slot logical arities**: `0` (`Nothing`), `1` (`Void`), and 0-field nominal
   `struct`s (such as `Unit`) all occupy `0` Wasm stack slots, yet differ in
@@ -276,7 +276,7 @@ width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
   auto-exported as a bare host `i32`.
 
 Every polymorphic binder in `∀`/`All` and parameterized `struct` declarations
-requires an explicit kind annotation (such as `[t : Word]`, `[t : Copy]`,
+requires an explicit kind annotation (such as `[t : Reg]`, `[t : Copy]`,
 `[n : Nat]`, or `[p : Prov]`); bare binders are rejected. `Type` remains a
 compatibility alias for `Word`. `Copy` satisfies `Word` (and `Type`),
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
@@ -287,7 +287,7 @@ distinct abstract type and can appear in annotations such as
 polymorphically recursive calls.
 
 Primitive declarations use the same compact arrow syntax as user signatures.
-When the primitive table is built, `(∀ ([t : Word]) (→ (EBox t)))` expands to the
+When the primitive table is built, `(∀ ([t : Reg]) (→ (EBox t)))` expands to the
 `ebox` scheme above, and plain arrows are wrapped in an empty `∀`.
 
 | Primitive | Type | Wasm Lowering |
@@ -457,11 +457,11 @@ mother `i32` or `Boolean`. For example, `(Refine ([x : i32]) (s32>= x 0))` uses 
 signed word interpretation. See the [v0.5 examples](pkgs/pre-racket-test/examples/README.md)
 for nested aliases, conditional predicates, and dependent result clauses.
 
-The following describes the existing legacy i32 fragment, which remains necessary
-for Nat/word index witnesses pending the explicit Nat bridge:
+The early unwrapped refinement syntax and its implicit signed-word/Nat predicates have been retired.
+Numeric predicates now distinguish the source word and Nat sorts explicitly:
 
-- **Predicate grammar**: exact integer literals, `x`, immutable in-scope `i32`/`Refine` local variables (in `ann`), `+`, `-`, constant-factor `*`, comparisons (`=`, `!=`, `<`, `<=`, `>`, `>=`), and boolean connectives (`and`, `or`, `not`, `#t`, `#f`).
-- **Erased representation & ABI red line**: `(Refine [x : i32] P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine [x : i32] #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine [x : i32] #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
+- **Predicate grammar**: Boolean atoms, `and`/`or`/`not`, `boolean=?`, sorted `if`, and explicit machine comparisons such as `s32<` and `i32=`. Nat comparisons use a static Nat expression or an explicit `u32->nat` observation; no implicit conversion or general static arithmetic over words.
+- **Erased representation & ABI red line**: `(Refine ([x : i32]) P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine ([x : i32]) #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine ([x : i32]) #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
 - **Sound 3-valued solver (`private/refine.rkt`)**: checks obligations using intervals, difference constraints (`x - y <= c`), and known-equality substitution, returning `'proved`, `'refuted`, or `'unknown`. Only `'proved` passes statically; both `'refuted` and `'unknown` are rejected with distinct diagnostics.
 - **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `variant`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
 
@@ -484,10 +484,10 @@ PreRacket provides erased compile-time non-negative integer indices (`Nat`), era
 - **8 kernel primitives**:
   - `empty-vector` : `(→ (Empty-Vectorof A cap))` (contextually typed; `cap` must be a compile-time constant with `cap * stride(A) <= 65532` for `stride(A) > 0`, or `cap <= 2147483647` for ZST elements)
   - `drop-empty-vector` : `(→ (Empty-Vectorof A cap) Void)` (strictly requires `P = Root` and `f = 0`; child slices cannot be freed directly)
-  - `vector-push` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f (+ e 1)) (Refine [k : i32] (= k f)) A (Slice p A (+ f 1) e)))`
-  - `vector-pop` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A (+ f 1) e) (Refine [k : i32] (= k (+ f 1))) (Values (Slice p A f (+ e 1)) A)))`
-  - `vector-swap` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f e) (Refine [i : i32] (and (>= i 0) (< i f))) A (Values (Slice p A f e) A)))`
-  - `vector-ref` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (View (Slice p A f e)) (Refine [i : i32] (and (>= i 0) (< i f))) (View A)))`
+  - `vector-push` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f (+ e 1)) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) A (Slice p A (+ f 1) e)))`
+  - `vector-pop` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A (+ f 1) e) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) (+ f 1)))) (Values (Slice p A f (+ e 1)) A)))`
+  - `vector-swap` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f e) (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f))) A (Values (Slice p A f e) A)))`
+  - `vector-ref` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (View (Slice p A f e)) (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f))) (View A)))`
   - `vector-split-at` : splits a `(Slice P A f e)` at refined index `m` (`0 <= M <= f` prefix split or `f <= M <= f + e` suffix split) into disjoint `(Slice (Left κ P) ...)` and `(Slice (Right κ P) ...)` handles
   - `vector-append` : rejoins matching `(Slice (Left κ P) A fL eL)` and `(Slice (Right κ P) A fR eR)` back into `(Slice P A (+ fL fR) (+ eL eR))` when `Γ ⊢ (or (= eL 0) (= fR 0))`
 - **Zero-header, zero-copy Wasm layout**: lowers to a contiguous `cap * stride(A)`-byte allocation with zero header words, zero runtime bounds checks, constant-folded offsets for literal indices, zero `i32.store` instructions on `vector-ref`, zero loads/stores/allocations for `vector-split-at` (`left = v`, `right = v + m * stride`) and `vector-append` (drops `right`, returns `left`), and zero allocator calls/memory traffic for ZST or `cap = 0` vectors. See `pkgs/pre-racket-test/examples/vectors-and-tlv.rkt` and `pkgs/pre-racket-test/examples/vector-slices.rkt`.
@@ -577,10 +577,10 @@ traversals without lifetime annotations:
     [(on)  1]))
 
 (struct nil () #:type-name Nil)
-(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Reg]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Boxof (U Nil (Cons a))))
 
-(: rev-onto (All ([a : Word]) (-> (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All ([a : Reg]) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (let-values ([(eb v) (take xs)])
     (match v
@@ -598,7 +598,7 @@ parameterized type aliases usable anywhere a type appears (`:`, `ann`,
 - Parameterized: `(struct false () #:type-name False)` with `(define-type (Option a) (U a False))`
 - Aliases may reference each other in any order and mutually reference nominal
   `struct` types (e.g., `(define-type (Listof a) (Boxof (U Nil (Cons a))))`
-  with `(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)`), while direct or
+  with `(struct ([a : Reg]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)`), while direct or
   indirect alias-only cycles are rejected.
 
 ### Hygienic Macros (`define-syntax` / `define-syntax-rule` / `syntax-rules` / `syntax-parse`)
@@ -777,7 +777,7 @@ such as `(⊕ 0 (List))` or `(⊕ 0 Unit)`) have a zero-byte heap payload and re
 allocation and zero memory traffic**: in Path C, `ebox` emits the 1-Word
 sentinel `(i32.const 1)`, `debox` emits `(drop)`, and `put`/`take`/`swap`/`peek` pass
 the sentinel handle through with zero loads or stores—supporting unlimited live ZST
-handles while remaining strictly linear 1-Word values compatible with `∀ ([t : Word])`.
+handles while remaining strictly linear 1-Word values compatible with `∀ ([t : Reg])`.
 **ZST observational boundary**: Path A tracks distinct generation-stamped ZST handle
 identities while Path C shares the backend sentinel `1`; observational equivalence
 holds because source programs cannot compare, inspect, or host-export handle
@@ -797,7 +797,7 @@ Heap allocation is always explicit (`(put (ebox) (s ...))` or `(s-put (ebox) ...
 A `Box S` created via either path shares the exact same heap cell and layout
 across generic `put`/`take`/`swap`/`peek` and `s-put`/`s-take`/field ops.
 `peek` requires concrete
-`copyable-type?`. User polymorphism `∀ ([t : Word])` remains single-Word.
+`copyable-type?`. User polymorphism `∀ ([t : Reg])` remains single-Word.
 The allocator shares one bump pointer in a
 fixed Wasm page and emits a separate free list for each size used by the
 module. A free block stores its next pointer in its first word. Live blocks
@@ -823,10 +823,10 @@ collapsing to a zero-allocation ZST when `A` has 0 slots, such as `(Box (⊕ 0 (
 #lang pre-racket
 
 (struct nil () #:type-name Nil)
-(struct ([a : Word]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+(struct ([a : Reg]) cons ([head : a] [tail : (Listof a)]) #:type-name Cons)
 (define-type (Listof a) (Boxof (U Nil (Cons a))))
 
-(: rev-onto (All ([a : Word]) (-> (Listof a) (Listof a) (Listof a))))
+(: rev-onto (All ([a : Reg]) (-> (Listof a) (Listof a) (Listof a))))
 (define (rev-onto xs acc)
   (let-values ([(eb v) (take xs)])
     (match v
@@ -850,7 +850,7 @@ and freeing the input's `Nil` shell.
 #lang pre-racket
 
 (struct point ([x : i32] [y : i32]) #:type-name Point)
-(struct ([a : Word] [b : Word]) pair ([fst : a] [snd : b]) #:type-name Pair)
+(struct ([a : Reg] [b : Reg]) pair ([fst : a] [snd : b]) #:type-name Pair)
 (struct node ([val : i32] [next : (Empty-Boxof Node)]) #:type-name Node)
 
 (: point-sum (-> (Boxof Point) i32))
@@ -869,10 +869,10 @@ and freeing the input's `Nil` shell.
   (debox! eb)
   (values x final-x))
 
-(: box (All ([t : Word]) (-> t (Boxof t))))
+(: box (All ([t : Reg]) (-> t (Boxof t))))
 (define (box v) (put (ebox) v))
 
-(: unbox (All ([t : Word]) (-> (Boxof t) t)))
+(: unbox (All ([t : Reg]) (-> (Boxof t) t)))
 (define (unbox b)
   (define v (take! b))
   (debox! b)

@@ -159,8 +159,8 @@
     ;; $f1: tail-recursive sum-vec over (View (Vectorof i32 n e))
     (: sum-vec (∀ ([n : Nat] [e : Nat])
                   (→ (View (Vectorof i32 n e))
-                     (Refine [i : i32] (and (>= i 0) (<= i n)))
-                     (Refine [len : i32] (= len n))
+                     (Refine ([i : i32]) (and (s32>= i 0) (<= (u32->nat i) n)))
+                     (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
                      i32 i32)))
     (define (sum-vec v i len acc)
       (if (s32< i len)
@@ -171,9 +171,9 @@
     (: decode-vec-payload
        (∀ ([n : Nat] [e : Nat])
           (→ (View (Vectorof i32 n e))
-             (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
-             (Refine [len : i32] (= len n))
-             (Refine [rem : i32] (>= rem 0))
+             (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
+             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
+             (Refine ([rem : i32]) (s32>= rem 0))
              i32 i32 i32
              (Values i32 i32 i32))))
     (define (decode-vec-payload buf pos len rem acc recs total)
@@ -187,8 +187,8 @@
     (: decode-vec-tlv
        (∀ ([n : Nat] [e : Nat])
           (→ (View (Vectorof i32 n e))
-             (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
-             (Refine [len : i32] (= len n))
+             (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
+             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
              i32 i32
              (Values i32 i32 i32))))
     (define (decode-vec-tlv buf pos len recs total)
@@ -214,7 +214,7 @@
     (: bump-all
        (∀ ([p : Prov] [n : Nat])
           (→ (Slice p i32 n 0)
-             (Refine [len : i32] (= len n))
+             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
              i32
              (Slice p i32 n 0))))
     (define (bump-all s len delta)

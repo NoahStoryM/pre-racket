@@ -171,7 +171,7 @@
             [(list r1 r2) (i32+ (i32+ px py) (i32+ (i32+ a b) (i32+ r1 r2)))]))
 
         ;; apply with prefix args and polymorphic inst-at
-        (: poly-pair (∀ ([a : Word] [b : Word]) (→ a b (List a b))))
+        (: poly-pair (∀ ([a : Reg] [b : Reg]) (→ a b (List a b))))
         (define (poly-pair x y) (list x y))
 
         (: probe (→ (Values i32 i32 i32 i32 i32 i32 i32 i32 i32)))
@@ -330,7 +330,7 @@
     (define prog
       '((: pick (→ 2 i32))
         (define (pick t) (match t [(tag 0) 10] [(tag 1) 20]))
-        (: positive (→ (Refine [n : i32] (> n 0)) i32))
+        (: positive (→ (Refine ([n : i32]) (s32> n 0)) i32))
         (define (positive n) n)
         (: run (→ (Values i32 i32 i32 i32)))
         (define (run)
@@ -491,8 +491,8 @@
         (: classify (→ i32 i32))
         (define (classify x)
           (match (s32< x 0)
-            [#t (i32- 0 (ann x (Refine [r : i32] (< r 0))))]
-            [#f (ann x (Refine [r : i32] (>= r 0)))]))
+            [#t (i32- 0 (ann x (Refine ([r : i32]) (s32< r 0))))]
+            [#f (ann x (Refine ([r : i32]) (s32>= r 0)))]))
         (: proof (→ (Values i32 i32)))
         (define (proof) (values (classify -9) (classify 7)))
         (: stop (→ 0))

@@ -349,9 +349,9 @@
   `((: decode-vec-payload
        (∀ ([n : Nat] [e : Nat])
           (→ (View (Vectorof i32 n e))
-             (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
-             (Refine [len : i32] (= len n))
-             (Refine [rem : i32] (>= rem 0))
+             (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
+             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
+             (Refine ([rem : i32]) (s32>= rem 0))
              i32 i32 i32
              (Values i32 i32 i32))))
     (define (decode-vec-payload buf pos len rem acc recs total)
@@ -365,8 +365,8 @@
     (: decode-vec-records
        (∀ ([n : Nat] [e : Nat])
           (→ (View (Vectorof i32 n e))
-             (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
-             (Refine [len : i32] (= len n))
+             (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
+             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
              i32 i32
              (Values i32 i32 i32))))
     (define (decode-vec-records buf pos len recs total)

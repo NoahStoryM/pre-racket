@@ -47,7 +47,7 @@
                   'refuted)
     ;; End-to-end: refinement proof on arg 1 before arg 2 resolves inferred Nat must NOT assume n <= S32-MAX
     (check-rejects '((: need-small-nat (∀ ([n : Nat])
-                                          (→ (Refine [x : i32] (<= n 2147483647))
+                                          (→ (Refine ([x : i32]) (<= n 2147483647))
                                              (Vectorof i32 n 0)
                                              (Vectorof i32 n 0))))
                      (define (need-small-nat x v) v)
@@ -74,7 +74,7 @@
                      (: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
                      (define (bad v) ((inst-at id-nat 0 i32) v)))
                    #rx"Nat index")
-    (check-rejects '((: id-word (∀ ([t : Word]) (→ t t)))
+    (check-rejects '((: id-word (∀ ([t : Reg]) (→ t t)))
                      (define (id-word x) x)
                      (: bad (∀ ([n : Nat]) (→ i32 i32)))
                      (define (bad x) ((inst-at id-word 0 n) x)))
@@ -88,7 +88,7 @@
       '((define-type (Buf [n : Nat]) (Vectorof i32 n 0))
         (: push-two (∀ ([f : Nat] [e : Nat])
                        (→ (Vectorof i32 f (+ e 2))
-                          (Refine [k : i32] (and (= k f) (< k 2147483647)))
+                          (Refine ([k : i32]) (and (and (s32>= k 0) (= (u32->nat k) f)) (s32< k 2147483647)))
                           i32 i32
                           (Vectorof i32 (+ f 2) e))))
         (define (push-two v k a b)
@@ -96,7 +96,7 @@
             (vector-push v1 (i32+ k 1) b)))
         ;; Branch-narrowed Vectorof return: n = 2 proved locally in then-branch
         (: expect-two (∀ ([n : Nat])
-                         (→ (Buf n) (Refine [k : i32] (= k n))
+                         (→ (Buf n) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n)))
                             (⊕ (Buf 2) (Buf n)))))
         (define (expect-two v k)
           (if (i32= k 2)
@@ -124,7 +124,7 @@
 
   (test-case "local branch entailment does not leak to sibling branch"
     (check-rejects '((: bad (∀ ([n : Nat])
-                               (→ (Vectorof i32 n 0) (Refine [k : i32] (= k n))
+                               (→ (Vectorof i32 n 0) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n)))
                                   (Vectorof i32 2 0))))
                      (define (bad v k)
                        (if (i32= k 2)
@@ -373,7 +373,7 @@
                      (define (run) ((inst-at witness 0 (⊕ 1 1)))))
                    #rx"Nat")
     ;; 4. Type binder still rejects Nat expressions (including on box-ref / put)
-    (check-rejects '((: id (∀ ([t : Word]) (→ t t)))
+    (check-rejects '((: id (∀ ([t : Reg]) (→ t t)))
                      (define (id x) x)
                      (: f (∀ ([n : Nat]) (→ i32 i32)))
                      (define (f x) ((inst-at id 0 n) x)))
@@ -391,8 +391,8 @@
     (define forwarded-src
       #<<SOURCE
 (define-syntax-rule (as expression type) (ann expression type))
-(: witness (∀ ([n : Nat]) (→ (Refine [k : i32] (= k n)) i32)))
-(define (witness x) (as x (Refine [v : i32] (= v n))))
+(: witness (∀ ([n : Nat]) (→ (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n))) i32)))
+(define (witness x) (as x (Refine ([v : i32]) (and (s32>= v 0) (= (u32->nat v) n)))))
 (: run (→ i32))
 (define (run) ((inst-at witness 0 2) 2))
 SOURCE
@@ -403,8 +403,8 @@ SOURCE
     ;; Negative: macro template introduces a free n (must NOT capture caller's [n : Nat])
     (define unhygienic-src
       #<<SOURCE
-(define-syntax-rule (bad-as expression) (ann expression (Refine [v : i32] (= v n))))
-(: witness (∀ ([n : Nat]) (→ (Refine [k : i32] (= k n)) i32)))
+(define-syntax-rule (bad-as expression) (ann expression (Refine ([v : i32]) (and (s32>= v 0) (= (u32->nat v) n)))))
+(: witness (∀ ([n : Nat]) (→ (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n))) i32)))
 (define (witness x) (bad-as x))
 SOURCE
       )
@@ -415,9 +415,9 @@ SOURCE
       #<<SOURCE
 (define-syntax-rule (with-local-n value type)
   (let ([n 7]) (ann value type)))
-(: witness (∀ ([n : Nat]) (→ (Refine [k : i32] (= k n)) i32)))
+(: witness (∀ ([n : Nat]) (→ (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n))) i32)))
 (define (witness x)
-  (with-local-n x (Refine [v : i32] (= v n))))
+  (with-local-n x (Refine ([v : i32]) (and (s32>= v 0) (= (u32->nat v) n)))))
 (: probe (→ i32))
 (define (probe) ((inst-at witness 0 2) 2))
 SOURCE
@@ -545,11 +545,11 @@ SOURCE
     ;; Positive: `+` operator in macro template works when caller has a `[+ : Nat]` binder
     (define plus-binder-ok-src
       #<<SOURCE
-(: witness (∀ ([n : Nat]) (→ (Refine [x : i32] (= x n)) i32)))
+(: witness (∀ ([n : Nat]) (→ (Refine ([x : i32]) (and (s32>= x 0) (= (u32->nat x) n))) i32)))
 (define (witness x) x)
 (define-syntax-rule (check-next idx x)
   ((inst-at witness 0 (+ idx 1)) x))
-(: call (∀ ([+ : Nat]) (→ (Refine [x : i32] (= x (+ + 1))) i32)))
+(: call (∀ ([+ : Nat]) (→ (Refine ([x : i32]) (and (s32>= x 0) (= (u32->nat x) (+ + 1)))) i32)))
 (define (call x) (check-next + x))
 (: probe (→ i32))
 (define (probe) ((inst-at call 0 2) 3))
@@ -561,11 +561,11 @@ SOURCE
     ;; Negative: macro-introduced free `+` in operand position stays unbound even with `[+ : Nat]`
     (define plus-binder-free-src
       #<<SOURCE
-(: witness (∀ ([n : Nat]) (→ (Refine [x : i32] (= x n)) i32)))
+(: witness (∀ ([n : Nat]) (→ (Refine ([x : i32]) (and (s32>= x 0) (= (u32->nat x) n))) i32)))
 (define (witness x) x)
 (define-syntax-rule (check-free-plus x)
   ((inst-at witness 0 (+ + 1)) x))
-(: call (∀ ([+ : Nat]) (→ (Refine [x : i32] (= x (+ + 1))) i32)))
+(: call (∀ ([+ : Nat]) (→ (Refine ([x : i32]) (and (s32>= x 0) (= (u32->nat x) (+ + 1)))) i32)))
 (define (call x) (check-free-plus x))
 (: probe (→ i32))
 (define (probe) ((inst-at call 0 2) 3))
@@ -579,12 +579,12 @@ SOURCE
   ;; =========================================================================
   (test-case "branch-local Nat evidence cannot leak to outer nat-unknown, while guarded inner inference works"
     ;; Negative 1: outer `seed` before `(if (s32> k 0) ...)` must NOT solve m = n - 1 from then-branch
-    (check-rejects '((define-type Positive (Refine [z : i32] (> z 0)))
+    (check-rejects '((define-type Positive (Refine ([z : i32]) (s32> z 0)))
                      (: seed (All ([m : Nat])
                                (-> (Values (EBox (Vectorof i32 (+ m 1) 0))
-                                           (Refine [z : i32] (or (>= m 0) (> z 0)))))))
+                                           (Refine ([z : i32]) (or (>= m 0) (s32> z 0)))))))
                      (define (seed) (values (ebox) 0))
-                     (: bad (All ([n : Nat]) (-> (Refine [k : i32] (= k n)) Positive)))
+                     (: bad (All ([n : Nat]) (-> (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n))) Positive)))
                      (define (bad k)
                        (let-values ([(b x) (seed)])
                          (if (s32> k 0)
@@ -594,12 +594,12 @@ SOURCE
                      (define (probe) ((inst-at bad 0 0) 0)))
                    #rx"Nat index mismatch|cannot be proved non-negative|refinement failed")
     ;; Negative 2: outer `seed` before literal-false untaken arm + coercion after join must NOT leak
-    (check-rejects '((define-type Positive (Refine [z : i32] (> z 0)))
+    (check-rejects '((define-type Positive (Refine ([z : i32]) (s32> z 0)))
                      (: seed (All ([m : Nat])
                                (-> (Values (EBox (Vectorof i32 (+ m 1) 0))
-                                           (Refine [z : i32] (or (>= m 0) (> z 0)))))))
+                                           (Refine ([z : i32]) (or (>= m 0) (s32> z 0)))))))
                      (define (seed) (values (ebox) 0))
-                     (: bad-dead (All ([n : Nat]) (-> (Refine [k : i32] (= k n)) Positive)))
+                     (: bad-dead (All ([n : Nat]) (-> (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n))) Positive)))
                      (define (bad-dead k)
                        (let*-values ([(b x) (seed)])
                          (if #f
@@ -614,9 +614,9 @@ SOURCE
       (compile-datums-checked
        '((: seed (All ([m : Nat])
                    (-> (Values (EBox (Vectorof i32 (+ m 1) 0))
-                               (Refine [z : i32] (or (>= m 0) (> z 0)))))))
+                               (Refine ([z : i32]) (or (>= m 0) (s32> z 0)))))))
          (define (seed) (values (ebox) 0))
-         (: good (All ([n : Nat]) (-> (Refine [k : i32] (= k n)) i32)))
+         (: good (All ([n : Nat]) (-> (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n))) i32)))
          (define (good k)
            (if (s32> k 0)
                (let*-values ([(b x) (seed)])
@@ -678,7 +678,7 @@ SOURCE
                      (: bad (→ (Vectorof i32 1 0) (Vectorof i32 1 0)))
                      (define (bad v) ((inst-at f 0 i32) v)))
                    #rx"Prov")
-    (check-rejects '((: f (∀ ([t : Word]) (→ t t)))
+    (check-rejects '((: f (∀ ([t : Reg]) (→ t t)))
                      (define (f x) x)
                      (: bad (→ i32 i32))
                      (define (bad x) ((inst-at f 0 Root) x)))
@@ -707,7 +707,7 @@ SOURCE
     ;; Positive: recursive double activation of the same vector-split-at call site + nested rejoin
     (define rec-prog
       '((: rec-inc (∀ ([p : Prov] [f : Nat] [e : Nat])
-                      (→ (Slice p i32 f e) (Refine [k : i32] (= k f))
+                      (→ (Slice p i32 f e) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f)))
                          (Slice p i32 f e))))
         (define (rec-inc v k)
           (if (s32> k 1)
@@ -801,7 +801,7 @@ SOURCE
                                    0))))))))
                    #rx"cannot escape")
     ;; Negative 6: escaping slice hidden in struct field rejected
-    (check-rejects '((struct ([a : Word]) wrap ([x : a]) #:type-name Wrap)
+    (check-rejects '((struct ([a : Reg]) wrap ([x : a]) #:type-name Wrap)
                      (: bad (→ (Vectorof i32 2 0) i32))
                      (define (bad v)
                        (let ([eb (ebox)])
@@ -863,7 +863,7 @@ SOURCE
         ;; Helper using a nested split where neither eL = 0 nor fR = 0 is known individually
         (: disjunctive-join-ok (∀ ([eL : Nat] [fR : Nat])
                                   (→ (Vectorof i32 0 (+ eL 1))
-                                     (Refine [w : i32] (or (= eL 0) (= fR 0)))
+                                     (Refine ([w : i32]) (or (= eL 0) (= fR 0)))
                                      (Vectorof i32 0 (+ eL 1)))))
         (define (disjunctive-join-ok v _w) v)
         (: run (→ i32))
@@ -883,13 +883,13 @@ SOURCE
     ;; Positive: true single-call disjunctive vector-append where Gamma ONLY knows (eL = 0 \/ fR = 0)
     (define true-disj-prog
       '((: maybe-fill (∀ ([p : Prov] [f : Nat] [e : Nat])
-                         (→ (Slice p i32 f e) (Refine [k : i32] (= k f))
+                         (→ (Slice p i32 f e) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f)))
                             (Slice p i32 f e))))
         (define (maybe-fill s _k) s)
         (: disj-split-join (∀ ([f : Nat] [e : Nat] [m : Nat])
                               (→ (Vectorof i32 f e)
-                                 (Refine [km : i32] (and (= km m) (<= m f)))
-                                 (Refine [disj : i32] (or (= m m) (= f 0)))
+                                 (Refine ([km : i32]) (and (and (s32>= km 0) (= (u32->nat km) m)) (<= m f)))
+                                 (Refine ([disj : i32]) (or (= m m) (= f 0)))
                                  (Vectorof i32 f e))))
         (define (disj-split-join v km _d)
           (let*-values ([(l r) (vector-split-at v km)])
@@ -900,8 +900,8 @@ SOURCE
         ;; a symbolic split where only (or (= (- m f) 0) (= (- f m) 0)) holds via m = f:
         (: symbolic-disj (∀ ([m : Nat] [cap : Nat])
                             (→ (Empty-Vectorof i32 cap)
-                               (Refine [km : i32] (and (= km m) (<= m cap)))
-                               (Refine [guard : i32] (or (= m 0) (= cap m)))
+                               (Refine ([km : i32]) (and (and (s32>= km 0) (= (u32->nat km) m)) (<= m cap)))
+                               (Refine ([guard : i32]) (or (= m 0) (= cap m)))
                                (Empty-Vectorof i32 cap))))
         (define (symbolic-disj v km _g)
           (let*-values ([(l r) (vector-split-at v km)])
@@ -973,7 +973,7 @@ SOURCE
     ;; Negative: unprovable split (0 <= m <= f + e without knowing m <= f or m >= f) rejected
     (check-rejects '((: bad (∀ ([f : Nat] [e : Nat] [m : Nat])
                                (→ (Vectorof i32 f e)
-                                  (Refine [km : i32] (and (= km m) (<= m (+ f e))))
+                                  (Refine ([km : i32]) (and (and (s32>= km 0) (= (u32->nat km) m)) (<= m (+ f e))))
                                   (Vectorof i32 f e))))
                      (define (bad v km)
                        (let-values ([(l r) (vector-split-at v km)])

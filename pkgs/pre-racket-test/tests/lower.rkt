@@ -159,7 +159,7 @@
     (define mod
       (compile-datums-wasm
        '((struct nil () #:type-name Nil)
-         (struct ([a : Word]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
+         (struct ([a : Reg]) lcons ([head : a] [tail : (Listof a)]) #:type-name Cons)
          (define-type (Listof a) (Box (⊕ Nil (Cons a))))
          ;; $f0: sum-list (pure read-only traversal -> 0 i32.store)
          (: sum-list (→ (View (Listof i32)) i32))
@@ -477,7 +477,7 @@
       (compile-datums-wasm
        '((: dyn-ref (∀ ([f : Nat] [e : Nat])
                        (→ (View (Vectorof i32 f e))
-                          (Refine [i : i32] (and (>= i 0) (< i f)))
+                          (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f)))
                           i32)))
          (define (dyn-ref v i) (vector-ref v i))
 
@@ -537,7 +537,7 @@
              (vector-append l r)))
          (: split-and-rejoin-dyn (∀ ([p : Prov] [f : Nat] [e : Nat] [m : Nat])
                                     (→ (Slice p i32 f e)
-                                       (Refine [km : i32] (and (= km m) (<= m f)))
+                                       (Refine ([km : i32]) (and (and (s32>= km 0) (= (u32->nat km) m)) (<= m f)))
                                        (Slice p i32 f e))))
          (define (split-and-rejoin-dyn v km)
            (let-values ([(l r) (vector-split-at v km)])

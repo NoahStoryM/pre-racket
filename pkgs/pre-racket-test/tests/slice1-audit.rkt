@@ -104,7 +104,7 @@
             (define (f p)
               (match p
                 [(list 0 #t) 0]
-                [(list x _) (ann (i32+ x 1) (Refine [r : i32] (= r (+ x 1))))]))))
+                [(list x _) (ann (i32+ x 1) (Refine ([r : i32]) (s32> r x)))]))))
 
   (reject "A1: bool-facts and binder-bool-facts do not leak across match leaves"
           #rx"refinement failed"
@@ -114,7 +114,7 @@
                 [(list 0 #t) 0]
                 [(list x _)
                  (let ([ok (s32< (i32+ x 1) 10)])
-                   (if ok (ann (i32+ x 1) (Refine [r : i32] (< r 10))) 0))]))))
+                   (if ok (ann (i32+ x 1) (Refine ([r : i32]) (s32< r 10))) 0))]))))
 
   (test-case "A1: valid path-local Refine and guarded fallback pass Path A and Path C"
     (define prog
@@ -124,7 +124,7 @@
             [(list 0 #t) 0]
             [(list x _)
              (if (s32< x 2147483647)
-                 (ann (i32+ x 1) (Refine [r : i32] (= r (+ x 1))))
+                 (ann (i32+ x 1) (Refine ([r : i32]) (s32> r x)))
                  x)]))
         (: run (→ (Values i32 i32 i32)))
         (define (run)
@@ -153,7 +153,7 @@
         (: refine-unsigned (→ i32 i32))
         (define (refine-unsigned x)
           (match x
-            [4294967295 (ann (i32+ x 1) (Refine [r : i32] (= r 0)))]
+            [4294967295 (ann (i32+ x 1) (Refine ([r : i32]) (i32= r 0)))]
             [_ 99]))
         (: run (→ (Values i32 i32 i32 i32 i32 i32 i32 i32)))
         (define (run)
@@ -432,7 +432,7 @@
   ;; ------------------------------------------------------------------
   (test-case "PR2: general apply proves expected result refinement inside synthesized binder scope"
     (define prog
-      '((: f (→ (List (Refine [n : i32] (= n 2))) (Refine [r : i32] (= r 3))))
+      '((: f (→ (List (Refine ([n : i32]) (i32= n 2))) (Refine ([r : i32]) (i32= r 3))))
         (define (f xs) (apply i32+ 1 xs))
         (: probe (→ i32))
         (define (probe) (f (list 2)))))
@@ -454,7 +454,7 @@
           #rx"refinement failed"
           '((: stop (→ 0))
             (define (stop) (stop))
-            (: f (→ (Refine [n : i32] (> n 0)) i32 i32))
+            (: f (→ (Refine ([n : i32]) (s32> n 0)) i32 i32))
             (define (f _x y) y)
             (: g (→ i32))
             (define (g) (apply f -1 (ann (absurd (stop)) (List i32)))))))

@@ -205,8 +205,8 @@
       '((struct unit () #:type-name Unit)
         (struct pair ([a : i32] [b : i32]) #:type-name Pair)
 
-        ;; Polymorphic rigid-leaf flatten: does NOT recurse into rigid [a : Word]
-        (: wrap-rigid (All ([a : Word]) (-> a (List a))))
+        ;; Polymorphic rigid-leaf flatten: does NOT recurse into rigid [a : Reg]
+        (: wrap-rigid (All ([a : Reg]) (-> a (List a))))
         (define (wrap-rigid x) (flatten x))
 
         (: test-append-empty (-> i32))
@@ -278,14 +278,14 @@
 
   (test-case "End-to-end apply with 0/1/many outputs, . rest vs tuple param, inst-at, Refine, Dead, View, and * identifiers"
     (define prog
-      '((define-type Pos (Refine [x : i32] (> x 0)))
+      '((define-type Pos (Refine ([x : i32]) (s32> x 0)))
         ;; Existing `*` identifiers (function, local variable, explicit-kind type var) remain valid
         (: * (-> i32 i32 i32))
         (define (* x y)
           (define * 1)
           (i32* (i32* x y) *))
 
-        (: id-star (All ([* : Word]) (-> * *)))
+        (: id-star (All ([* : Reg]) (-> * *)))
         (define (id-star x) x)
 
         (: noop (-> (Values)))

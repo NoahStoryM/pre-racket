@@ -30,8 +30,8 @@ binder. `Type` in this position adds no predicate. `(∩)` equals `Type` and
 is flattened, order is immaterial, `Type` is the identity, and duplicates
 are redundant. Only `Type`, `Reg`, `Copy` and recursively well-formed
 intersections are valid operands. `Nat` and `Prov` remain separate sorts
-and are not new struct parameters;
-`Word` remains a legacy standalone spelling, not an intersection operand.
+and are not new struct parameters. The retired source qualifier `Word`
+was never an intersection operand; use `Reg` in both binding contexts.
 
 `∀` and `All` still normalize identically. For example,
 `(: dup (∀ ([A : (∩ Reg Copy)]) (→ A (Values A A))))` permits the body
@@ -47,10 +47,10 @@ For instance, [struct-fields.rkt][struct-fields] uses `[a : Reg]` and
 bound by `(∩ Reg Copy)` would reject that Box. Struct type arguments still
 have to satisfy the existing one-word storage and View restrictions; field
 offsets and generated operations are unchanged. A copyable two-word struct
-does not fit this representation either. `Word` remains accepted at old
-sites and is not globally renamed: `Reg` and legacy `Word` select the same
-existing representation here, while `Type` is the predicate identity, not
-a grant of Copy or permission to use arbitrary layout.
+does not fit this representation either. `Reg` selects the same internal
+word class previously selected by the legacy source qualifier. The physical
+word predicate and call transport have not changed. `Type` is the predicate
+identity, not a grant of Copy or permission to use arbitrary layout.
 See [the qualification amendment][phase1b].
 
 [struct-fields]: ../pre-racket-test/examples/struct-fields.rkt
@@ -157,9 +157,13 @@ checks at runtime. Base also provides the executable signature
 
 Word and Boolean observations remain separate. The bounded Boolean logic in
 scoped clauses is still pure and only describes already evaluated values:
-it cannot invoke user functions or read or consume resources. The existing
-legacy word spellings remain valid pending the dedicated migration. This
-does not add general dependent value types or a new word arithmetic
+it cannot invoke user functions or read or consume resources. The old
+`(Refine [x : i32] P)` and its implicit signed-word/Nat predicate spelling
+are rejected. Use `(Refine ([x : i32]) (s32>= x 0))` for a word predicate.
+An old signed equality of an i32 cursor `x` to a Nat `n` is
+`(and (s32>= x 0) (= (u32->nat x) n))`, not `(i32= x n)`.
+The sign check matters for high-half words. This does not add general
+dependent value types or a new word arithmetic
 fragment. Public linked libraries still accept only monomorphic
 i32 interfaces or their exact unary `(Box i32) → (Box i32)` witness; a library
 implementation's private scalar refinement does not cross that boundary.

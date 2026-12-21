@@ -89,9 +89,9 @@
   ;; ------------------------------------------------------------------
   (test-case "named let counting loop with Refine, parallel swap, nested loops, zero-iter, and internal define"
     (define prog
-      '((: sum-down (→ (Refine [n : i32] (>= n 0)) i32))
+      '((: sum-down (→ (Refine ([n : i32]) (s32>= n 0)) i32))
         (define (sum-down n)
-          (let loop : i32 ([i : (Refine [k : i32] (>= k 0)) n]
+          (let loop : i32 ([i : (Refine ([k : i32]) (s32>= k 0)) n]
                            [acc : i32 0])
             (if (i32= i 0)
                 acc
@@ -100,23 +100,23 @@
                   (define next-acc (i32+ acc i))
                   (loop next-i next-acc)))))
 
-        (: swap-iter (→ (Refine [k : i32] (>= k 0)) i32 i32 (Values i32 i32)))
+        (: swap-iter (→ (Refine ([k : i32]) (s32>= k 0)) i32 i32 (Values i32 i32)))
         (define (swap-iter k a b)
-          (let loop : (Values i32 i32) ([n : (Refine [m : i32] (>= m 0)) k]
+          (let loop : (Values i32 i32) ([n : (Refine ([m : i32]) (s32>= m 0)) k]
                                         [x : i32 a]
                                         [y : i32 b])
             (if (i32= n 0)
                 (values x y)
                 (loop (i32- n 1) y x))))
 
-        (: nested-mul (→ (Refine [r : i32] (>= r 0)) (Refine [c : i32] (>= c 0)) i32))
+        (: nested-mul (→ (Refine ([r : i32]) (s32>= r 0)) (Refine ([c : i32]) (s32>= c 0)) i32))
         (define (nested-mul rows cols)
-          (let outer : i32 ([i : (Refine [k : i32] (>= k 0)) rows]
+          (let outer : i32 ([i : (Refine ([k : i32]) (s32>= k 0)) rows]
                             [total : i32 0])
             (if (i32= i 0)
                 total
                 (let ([row-sum
-                       (let inner : i32 ([j : (Refine [m : i32] (>= m 0)) cols]
+                       (let inner : i32 ([j : (Refine ([m : i32]) (s32>= m 0)) cols]
                                          [acc : i32 0])
                          (if (i32= j 0)
                              acc
@@ -145,7 +145,7 @@
             (let loop #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof (Box i32) 0 (+ f e)) i32)
                       ([v : (Vectorof (Box i32) f e) v3]
-                       [len : (Refine [k : i32] (= k f)) 3]
+                       [len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 3]
                        [acc : i32 0])
               (if (i32= len 0)
                   (values v acc)
@@ -167,7 +167,7 @@
             (let loop #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof i32 0 (+ f e)) i32)
                       ([v : (Vectorof i32 f e) v0]
-                       [len : (Refine [k : i32] (= k f)) 0]
+                       [len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 0]
                        [acc : i32 42])
               (if (i32= len 0)
                   (values v acc)
@@ -188,7 +188,7 @@
           (define v3 (vector-push v2 2 9))
           (define total
             (view (v3)
-              (let loop : i32 ([i : (Refine [k : i32] (and (>= k 0) (<= k 3))) 0]
+              (let loop : i32 ([i : (Refine ([k : i32]) (and (s32>= k 0) (s32<= k 3))) 0]
                                [acc : i32 0])
                 (if (i32= i 3)
                     acc
@@ -204,7 +204,7 @@
     (define prog
       '((: count-20k (→ i32))
         (define (count-20k)
-          (let loop : i32 ([i : (Refine [k : i32] (>= k 0)) 20000]
+          (let loop : i32 ([i : (Refine ([k : i32]) (s32>= k 0)) 20000]
                            [acc : i32 0])
             (if (i32= i 0)
                 acc
@@ -332,7 +332,7 @@
                 (let loop #:forall ([f : Nat] [e : Nat])
                           : (Values (Vectorof i32 0 (+ f e)) i32)
                           ([v : (Vectorof i32 f e) v1]
-                           [len : (Refine [k : i32] (= k f)) 1])
+                           [len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 1])
                   (if (i32= len 0)
                       (values v 0)
                       (begin
@@ -347,7 +347,7 @@
           #rx"refinement failed"
           '((: bad (→ i32))
             (define (bad)
-              (let loop : i32 ([i : (Refine [k : i32] (>= k 0)) 5])
+              (let loop : i32 ([i : (Refine ([k : i32]) (s32>= k 0)) 5])
                 (if (i32= i 0)
                     0
                     (loop (i32- i 2)))))))
@@ -374,7 +374,7 @@
           (define-values (out sum)
             (let spin #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof i32 0 (+ f e)) i32)
-                      ([len : (Refine [k : i32] (= k f)) 1]
+                      ([len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 1]
                        [v : (Vectorof i32 f e) v1]
                        [acc : i32 0])
               (if (i32= len 0)
@@ -393,7 +393,7 @@
             (let spin #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof i32 0 (+ f e)) i32)
                       ([v : (Vectorof i32 f e) v1]
-                       [len : (Refine [k : i32] (= k f)) 1]
+                       [len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 1]
                        [acc : i32 0])
               (if (i32= len 0)
                   (values v acc)
@@ -441,7 +441,7 @@
           (define-values (out sum)
             (let spin #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof i32 0 (+ f e)) i32)
-                      ([len : (Refine [k : i32] (= k f)) (let ([one 1]) one)]
+                      ([len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) (let ([one 1]) one)]
                        [v : (Vectorof i32 f e) v1]
                        [acc : i32 0])
               (if (i32= len 0)
@@ -459,7 +459,7 @@
           (define-values (out sum)
             (let spin #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof i32 0 (+ f e)) i32)
-                      ([len : (Refine [k : i32] (= k f)) (if #t 1 1)]
+                      ([len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) (if #t 1 1)]
                        [v : (Vectorof i32 f e) v1]
                        [acc : i32 0])
               (if (i32= len 0)
@@ -477,7 +477,7 @@
           (define-values (out sum)
             (let spin #:forall ([f : Nat] [e : Nat])
                       : (Values (Vectorof i32 0 (+ f e)) i32)
-                      ([len : (Refine [k : i32] (= k f)) 1]
+                      ([len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 1]
                        [v : (Vectorof i32 f e) v1]
                        [acc : i32 0])
               (if (i32= len 0)
@@ -500,7 +500,7 @@
               (define-values (out sum)
                 (let spin #:forall ([f : Nat] [e : Nat])
                           : (Values (Vectorof i32 0 (+ f e)) i32)
-                          ([len : (Refine [k : i32] (= k f)) 0]
+                          ([len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 0]
                            [v : (Vectorof i32 f e) v1]
                            [acc : i32 0])
                   (if (i32= len 0)
@@ -520,7 +520,7 @@
               (define-values (out sum)
                 (let spin #:forall ([f : Nat] [e : Nat])
                           : (Values (Vectorof i32 0 (+ f e)) i32)
-                          ([len : (Refine [k : i32] (= k f)) 1]
+                          ([len : (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) 1]
                            [v : (Vectorof i32 f e) v1]
                            [acc : i32 0])
                   (if (i32= len 0)
@@ -536,7 +536,7 @@
           '((: stop (→ 0))
             (define (stop) (stop))
             (: witness (∀ ([n : Nat])
-                         (→ (Refine [k : i32] (= k n))
+                         (→ (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n)))
                             (View (Vectorof i32 n 0)) i32)))
             (define (witness len v) len)
             (: probe (→ i32))
@@ -553,7 +553,7 @@
           '((: stop (→ 0))
             (define (stop) (stop))
             (: witness (∀ ([n : Nat])
-                         (→ (Refine [k : i32] (= k n))
+                         (→ (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) n)))
                             (View (Vectorof i32 n 0)) i32)))
             (define (witness len v) len)
             (: probe (→ i32))

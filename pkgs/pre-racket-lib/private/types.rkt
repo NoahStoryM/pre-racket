@@ -497,7 +497,7 @@
 
 (define (type-datum type)
   (match type
-    [`(Refine ,base ,x ,pred) `(Refine [,x : ,base] ,(refine-pred->datum pred x))]
+    [`(Refine ,base ,x ,pred) `(Refine ([,x : ,base]) ,(refine-pred->datum pred x))]
     [`(Slice ,(prov-root) ,a ,f ,e) `(Vectorof ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
     [`(Slice ,p ,a ,f ,e) `(Slice ,(prov->datum p) ,(type-datum a) ,(lin-expr->datum f) ,(lin-expr->datum e))]
     [`(→ ,inputs ,out) `(→ ,@(map type-datum inputs) ,(type-datum out))]
@@ -738,15 +738,6 @@
 
 ;; --- Normalization ---
 
-(define (refine-term-constant? term)
-  (match term
-    [(? exact-integer?) #t]
-    [`(+ ,a ,b) (and (refine-term-constant? a) (refine-term-constant? b))]
-    [`(- ,a) (refine-term-constant? a)]
-    [`(- ,a ,b) (and (refine-term-constant? a) (refine-term-constant? b))]
-    [`(* ,a ,b) (and (refine-term-constant? a) (refine-term-constant? b))]
-    [_ #f]))
-
 (define (normalize-nat-datum datum nat-env source)
   (match datum
     [(? exact-nonnegative-integer? n) (lin-const n)]
@@ -860,71 +851,6 @@
                             #:check-projection check-projection))
   (refine-value parent name (parsed->value-predicate parsed)))
 
-;; The deprecated affine spelling remains unchanged until its migration.
-(define (normalize-legacy-refinement binder-spec pred-datum nat-env source)
-  (define-values (x base)
-    (match binder-spec
-      [`(,(? symbol? name) : ,(and base (or 'i32 'Boolean)))
-       (when (reserved-name? name)
-         (raise-syntax-error 'pre-racket (format "Refine: reserved binder name: ~a" name) source))
-       (values name base)]
-      [_ (raise-syntax-error 'pre-racket "expected (Refine [x : i32] P)" source)]))
-  (define var-scope (current-refine-var-scope))
-  (define (norm-term t)
-    (match t
-      [(? exact-integer? n) n]
-      [(? symbol? s)
-       (cond
-         [(eq? s x)
-          (unless (eq? base 'i32)
-            (raise-syntax-error 'pre-racket "Refine predicate: self is not an i32 observation" source))
-          (refine-self)]
-         [(and var-scope (hash-has-key? var-scope s))
-          (refine-var s (hash-ref var-scope s))]
-         [(hash-has-key? nat-env s)
-          (refine-idx (hash-ref nat-env s))]
-         [else
-          (raise-syntax-error 'pre-racket (format "Refine predicate: unbound variable ~a" s) source)])]
-      [`(+ ,e1 ,e2 ,rest ...)
-       (for/fold ([acc `(+ ,(norm-term e1) ,(norm-term e2))]) ([e (in-list rest)])
-         `(+ ,acc ,(norm-term e)))]
-      [`(- ,e) `(- ,(norm-term e))]
-      [`(- ,e1 ,e2) `(- ,(norm-term e1) ,(norm-term e2))]
-      [`(* ,e1 ,e2)
-       (define n1 (norm-term e1))
-       (define n2 (norm-term e2))
-       (unless (or (refine-term-constant? n1) (refine-term-constant? n2))
-         (raise-syntax-error 'pre-racket
-                             "Refine predicate: non-linear multiplication is not supported"
-                             source))
-       `(* ,n1 ,n2)]
-      [_ (raise-syntax-error 'pre-racket
-                             (format "Refine predicate: invalid linear term ~s" t)
-                             source)]))
-  (define (norm-pred p)
-    (match p
-      [#t #t]
-      [#f #f]
-      [(? symbol? name) #:when (eq? base 'Boolean)
-       (cond [(eq? name x)
-              (unless (eq? base 'Boolean)
-                (raise-syntax-error 'pre-racket "Refine predicate: self is not a Boolean observation" source))
-              `(truth ,(refine-self))]
-             [(and var-scope (hash-has-key? var-scope name))
-              `(truth ,(refine-var name (hash-ref var-scope name)))]
-             [else (raise-syntax-error 'pre-racket
-                                       (format "Refine predicate: unbound Boolean variable ~a" name)
-                                       source)])]
-      [`(not ,sub) `(not ,(norm-pred sub))]
-      [`(and ,subs ...) `(and ,@(map norm-pred subs))]
-      [`(or ,subs ...) `(or ,@(map norm-pred subs))]
-      [`(,op ,e1 ,e2) #:when (and (eq? base 'i32) (memq op '(= != < <= > >=)))
-       `(,op ,(norm-term e1) ,(norm-term e2))]
-      [_ (raise-syntax-error 'pre-racket
-                             (format "Refine predicate: invalid predicate ~s" p)
-                             source)]))
-  `(Refine ,base ,x ,(norm-pred pred-datum)))
-
 ;; Normalize a single-Value type (rejecting Values channels and return-channel sums).
 (define (normalize-value-datum datum type-env nat-env prov-env kind-env nominals aliases source [active '()]
                                #:defer-checks? [defer-checks? #f])
@@ -990,10 +916,8 @@
      (unless (memq base '(i32 Boolean))
        (raise-syntax-error 'pre-racket "Refine: expected an i32 or Boolean mother type" source))
      (normalize-modern-refinement parent name pred-datum nat-env source)]
-    [`(Refine ,(and binder-spec `(,_ : i32)) ,pred-datum)
-     (normalize-legacy-refinement binder-spec pred-datum nat-env source)]
     [`(Refine ,_ ...)
-     (raise-syntax-error 'pre-racket "expected (Refine ([x : Scalar]) P) or legacy (Refine [x : i32] P)" source)]
+     (raise-syntax-error 'pre-racket "expected (Refine ([x : Scalar]) P)" source)]
     [`(Empty-Vectorof ,element ,cap)
      `(Slice ,(prov-root)
              ,(normalize-object-datum element type-env nat-env prov-env kind-env nominals aliases source active
@@ -1373,21 +1297,24 @@
          (raise-syntax-error
           'pre-racket
           (if allow-nat?
-              (format "missing kind annotation on type parameter ~a; write [~a : Word], [~a : Copy], [~a : Nat], or [~a : Prov]"
+              (format "missing kind annotation on type parameter ~a; write [~a : Reg], [~a : Copy], [~a : Nat], or [~a : Prov]"
                       name name name name name)
-              (format "missing kind annotation on type parameter ~a; write [~a : Word] or [~a : Copy]"
+              (format "missing kind annotation on type parameter ~a; write [~a : Reg] or [~a : Copy]"
                       name name name))
           binder)]
-        ;; Word is the existing standalone spelling; Nat and Prov are
+        ;; The old Word spelling normalized exactly like Reg; Nat and Prov are
         ;; separate sorts available only on function schemes.
-        [(and binding `(,(? symbol?) : Word)) binding]
+        [`(,name : Word)
+         (raise-syntax-error 'pre-racket
+                             (format "Word is no longer a source qualification; use [~a : Reg]" name)
+                             binder)]
         [(and binding `(,(? symbol?) : ,(or 'Nat 'Prov))) #:when allow-nat? binding]
         [`(,(? symbol? name) : ,(or 'Type 'Reg 'Copy (cons '∩ _)))
          `(,name : ,(normalize-qualification (caddr (syntax->list binder))))]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
-                                   "expected an explicit kind binding [a : Word], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"
-                                   "expected an explicit kind binding [a : Word], [a : Copy], or [a : Type]")
+                                   "expected an explicit kind binding [a : Reg], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"
+                                   "expected an explicit kind binding [a : Reg], [a : Copy], or [a : Type]")
                                binder)])))
   (define names (map car bindings))
   (define duplicate (check-duplicates names))
@@ -1397,7 +1324,7 @@
     (raise-syntax-error 'pre-racket (format "reserved type name: ~a" name) parameters))
   bindings)
 
-;; Auto-flatten nested (∀ ([a : Word] ...) (∀ ([b : Word] ...) body)) schemes into a single binder list.
+;; Auto-flatten nested (∀ ([a : Reg] ...) (∀ ([b : Reg] ...) body)) schemes into a single binder list.
 (define (normalize-scheme source [nominals (hasheq)] [aliases (hasheq)])
   (let loop ([stx source] [acc '()])
     (match (syntax->list stx)
