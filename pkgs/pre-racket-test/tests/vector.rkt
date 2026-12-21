@@ -921,6 +921,43 @@ SOURCE
                                      [(r1) (vector-push r 0 99)])
                          (vector-append l r1))))
                    #rx"contiguous prefix join condition")
+    ;; A high-half u32 observation is not a valid signed slice cursor.
+    ;; Inference may reject it before layout checking, but cannot reinterpret
+    ;; 0xffffffff as an in-bounds split index or make its failed proof dead.
+    (check-rejects '((: bad (→ (Vectorof i32 2 0)
+                                (Refine ([index : i32]) (= (u32->nat index) 4294967295))
+                                (Vectorof i32 2 0)))
+                     (define (bad v index)
+                       (let-values ([(l r) (vector-split-at v index)])
+                         (vector-append l r))))
+                   #rx"cannot determine static Nat split index|refinement failed|cannot prove split index")
+    ;; An unknown condition cannot select a Nat equality for a cursor. The
+    ;; two possibilities have different valid indices; no static existential
+    ;; split result is in the v0.5 slice discipline.
+    (check-rejects '((: bad (Π ([flag : Boolean]
+                                 [v : (Vectorof i32 2 0)]
+                                 [index : (Refine ([k : i32])
+                                            (if flag (= (u32->nat k) 0) (= (u32->nat k) 1)))])
+                                (Vectorof i32 2 0)))
+                     (define (bad flag v index)
+                       (let-values ([(l r) (vector-split-at v index)])
+                         (vector-append l r))))
+                   #rx"cannot determine static Nat split index")
+    ;; An overflowing signed cursor is still rejected at the resource
+    ;; boundary, even though the machine addition itself is legal.
+    (check-rejects '((: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
+                     (define (bad v)
+                       (let-values ([(l r) (vector-split-at v (i32+ #x7fffffff 1))])
+                         (vector-append l r))))
+                   #rx"cannot determine static Nat split index|refinement failed|cannot prove split index")
+    ;; An uninhabited logical precondition is not permission to duplicate
+    ;; an owner or erase a flow-checked branch.
+    (check-rejects '((: bad (Π ([v : (Vectorof i32 2 0)]
+                                 [index : (Refine ([k : i32])
+                                            (and (= (u32->nat k) 0) (= (u32->nat k) 1)))])
+                                (Values (Vectorof i32 2 0) (Vectorof i32 2 0))))
+                     (define (bad v index) (values v v)))
+                   #rx"linear binding already consumed")
     ;; Negative: negative split point rejected
     (check-rejects '((: bad (→ (Vectorof i32 2 0) (Vectorof i32 2 0)))
                      (define (bad v)

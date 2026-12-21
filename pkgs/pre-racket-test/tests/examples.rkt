@@ -2,6 +2,7 @@
 
 (require racket/file
          racket/match
+         racket/port
          racket/runtime-path
          racket/string
          racket/system
@@ -191,6 +192,23 @@
      ex-vector-slices
      (list (cons "slice-box-demo" (eval-ok '(10 120 30)))
            (cons "slice-recursive-and-sibling-demo" (eval-ok '(11 12 24 14))))))
+
+  (test-case "inferred split uses exactly the explicit signed cursor and resource ABI"
+    (define source (file->string ex-vector-slices))
+    (define implicit "(vector-split-at v (i32+ ki 1))")
+    (check-true (string-contains? source implicit))
+    (define explicit
+      (open-input-string
+       (string-replace source implicit "((inst-at vector-split-at 0 (+ i 1)) v (i32+ ki 1))")))
+    (read-line explicit) ; Lambda-free fixture follows its existing #lang header.
+    (define explicit-forms (port->list (λ (in) (read-syntax 'explicit-split in)) explicit))
+    (define-values (tier inferred-forms) (read-example-tier-and-forms ex-vector-slices))
+    (define (path-a forms)
+      (eval-pre-racket-exports (compile-pre-racket-checked forms #:tier tier)))
+    (check-equal? (path-a inferred-forms) (path-a explicit-forms))
+    (for ([opt? '(#f #t)])
+      (define (compile forms) (compile-pre-racket forms #:tier tier #:opt? opt?))
+      (check-equal? (compile inferred-forms) (compile explicit-forms))))
 
   (test-case "examples/vectors-and-tlv.rkt (Path A ↔ WABT, opt?=#f/#t)"
     (check-example-path-a-and-c!

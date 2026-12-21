@@ -193,6 +193,36 @@ the bridge. This is not general layout polymorphism or a new ABI. The
 existing signed cursor, capacity, layout and origin requirements for
 Vector and Slice still apply independently of the projection.
 
+## Resource checks and direct module boundaries
+
+Box ownership and the empty/full transition, a View's lexical freeze,
+Vector capacity and initialized prefix, and Slice sibling provenance are
+distinct checks. An `i32` refinement or result relation does not transfer an
+owner, extend a borrow, initialize an element, or prove matching provenance.
+Output relations count logical result positions, including unobservable
+owners; they do not change layout or make resources copyable.
+
+In [vector-slices.rkt], the static witness for `(vector-split-at v (i32+ ki 1))`
+can now be inferred from the established `u32->nat` relation on `ki` and the
+existing bound on the source slice. Its previous explicit spelling,
+`((inst-at vector-split-at 0 (+ i 1)) v (i32+ ki 1))`, is still valid.
+Both supply the same signed cursor to the same checked operation. Inference
+does not choose a branch of an unknown conditional, reinterpret a high-half
+word as a valid cursor, or relax slice range, layout or provenance checks.
+Static Nat inference emits no runtime conversion, guard, or allocation.
+
+Public direct library signatures remain bare monomorphic `i32` inputs
+and results, or exactly `(→ (Box i32) (Box i32))`. A library can check a
+private scalar refinement internally, as in [module-sensor], without
+exporting that stronger guarantee. A refined Box payload is not the
+exact Box boundary even when its machine layout matches. The entry module
+only sees explicitly provided functions; linked libraries do not create
+additional Wasm exports. Library struct/nominal declarations, transitive
+runtime imports, and opaque/generic exports remain outside this boundary.
+
+[vector-slices.rkt]: ../pre-racket-test/examples/vector-slices.rkt
+[module-sensor]: ../pre-racket-test/examples/module-sensor/
+
 ## Find the installed files
 
 With `pre-racket-doc` or the `pre-racket` umbrella installed:
