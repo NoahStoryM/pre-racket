@@ -347,10 +347,10 @@
 
 (define tlv-vector-program
   `((: decode-vec-payload
-       (∀ ([n : Nat] [e : Nat])
+       (∀ ([n : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))])
           (→ (View (Vectorof i32 n e))
-             (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
-             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
+             (Refine ([pos : i32]) (and (s32>= pos 0) (s32<= pos n)))
+             (Refine ([len : i32]) (and (s32>= len 0) (i32= len n)))
              (Refine ([rem : i32]) (s32>= rem 0))
              i32 i32 i32
              (Values i32 i32 i32))))
@@ -363,10 +363,10 @@
               (values 1 recs total))))
 
     (: decode-vec-records
-       (∀ ([n : Nat] [e : Nat])
+       (∀ ([n : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))])
           (→ (View (Vectorof i32 n e))
-             (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
-             (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
+             (Refine ([pos : i32]) (and (s32>= pos 0) (s32<= pos n)))
+             (Refine ([len : i32]) (and (s32>= len 0) (i32= len n)))
              i32 i32
              (Values i32 i32 i32))))
     (define (decode-vec-records buf pos len recs total)

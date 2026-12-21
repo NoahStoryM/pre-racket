@@ -30,38 +30,38 @@
 
   (check-syntax-error-rx
    "∀ rejects single bare type parameter with actionable diagnostic"
-   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Index\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(∀ (a) (→ a a)))))
 
   (check-syntax-error-rx
    "All rejects single bare type parameter with actionable diagnostic"
-   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Index\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(All (a) (-> a a)))))
 
   (check-syntax-error-rx
    "∀ rejects bare parameter mixed after explicit Copy binder"
-   #rx"missing kind annotation on type parameter b; write \\[b : Reg\\], \\[b : Copy\\], \\[b : Nat\\], or \\[b : Prov\\]"
+   #rx"missing kind annotation on type parameter b; write \\[b : Reg\\], \\[b : Copy\\], \\[b : Index\\], or \\[b : Prov\\]"
    (λ () (normalize-scheme #'(∀ ([a : Copy] b) (→ a b (Values a b))))))
 
   (check-syntax-error-rx
    "All rejects bare parameter mixed before explicit Reg binder"
-   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Index\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(All (a [b : Reg]) (-> a b (Values a b))))))
 
   (check-syntax-error-rx
    "Nested ∀ rejects bare inner binder"
-   #rx"missing kind annotation on type parameter b; write \\[b : Reg\\], \\[b : Copy\\], \\[b : Nat\\], or \\[b : Prov\\]"
+   #rx"missing kind annotation on type parameter b; write \\[b : Reg\\], \\[b : Copy\\], \\[b : Index\\], or \\[b : Prov\\]"
    (λ () (normalize-scheme #'(∀ ([a : Reg]) (∀ (b) (→ a b (Values b a)))))))
 
   (check-syntax-error-rx
    "Nested All rejects bare outer binder"
-   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Index\\], or \\[a : Prov\\]"
    (λ () (normalize-scheme #'(All (a) (All ([b : Copy]) (-> a b (Values b a)))))))
 
   (check-syntax-error-rx
    "∀ rejects bare parameter alongside Nat binder"
-   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Nat\\], or \\[a : Prov\\]"
-   (λ () (normalize-scheme #'(∀ ([n : Nat] a) (→ (Vectorof a 0 n) (Vectorof a 0 n))))))
+   #rx"missing kind annotation on type parameter a; write \\[a : Reg\\], \\[a : Copy\\], \\[a : Index\\], or \\[a : Prov\\]"
+   (λ () (normalize-scheme #'(∀ ([n : (Refine ([i : i32]) (s32>= i 0))] a) (→ (Vectorof a 0 n) (Vectorof a 0 n))))))
 
   (check-syntax-error-rx
    "Parameterized struct rejects single bare type parameter with struct-specific diagnostic"
@@ -79,7 +79,7 @@
 
   (check-syntax-error-rx
    "Malformed non-symbol binder in ∀ gives explicit-kind diagnostic without bare-variable wording"
-   #rx"expected an explicit kind binding \\[a : Reg\\], \\[a : Copy\\], \\[a : Type\\], \\[n : Nat\\], or \\[p : Prov\\]"
+   #rx"expected an explicit kind binding \\[a : Reg\\], \\[a : Copy\\], \\[a : Type\\], \\[n : Index\\], or \\[p : Prov\\]"
    (λ () (normalize-scheme #'(∀ (123) (→ i32)))))
 
   (check-syntax-error-rx
@@ -322,8 +322,8 @@
       '((struct ([a : Copy] [b : Reg] [c : Type]) triple ([x : a] [y : b] [z : c]) #:type-name Triple)
         (: dup-copy (All ([a : Copy]) (-> a (Values a a))))
         (define (dup-copy x) (values x x))
-        (: push-one (∀ ([p : Prov] [t : Reg] [f : Nat] [e : Nat])
-                      (→ (Slice p t f (+ e 1)) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) t (Slice p t (+ f 1) e))))
+        (: push-one (∀ ([p : Prov] [t : Reg] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))])
+                      (→ (Slice p t f (+ e 1)) (Refine ([k : i32]) (and (s32>= k 0) (i32= k f))) t (Slice p t (+ f 1) e))))
         (define (push-one s k v)
           (vector-push s k v))
         (: main (→ i32))

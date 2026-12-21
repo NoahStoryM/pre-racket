@@ -3,7 +3,7 @@
 (require racket/list racket/match "phase1-signature.rkt")
 
 (provide normalize-type normalize-value-type normalize-channel-type normalize-stack-type normalize-inst-type normalize-nat-arg normalize-prov-arg normalize-signature normalize-scheme
-         phase1-observation-sort normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
+         phase1-observation-sort normalize-erased-domain normalize-binders type-alias-declaration? parse-type-aliases validate-type-aliases
          (struct-out type-alias)
          scheme-parts signature-parts erase-contract-scheme substitute-type substitute-nat-expr substitute-prov instantiate-signature
          (struct-out seq-splice) (struct-out builtin-sequence-scheme)
@@ -617,10 +617,9 @@
                           [(syntax->list p-stx)
                            => (λ (ps)
                                 (match ps
-                                  [(list (? identifier? pn) colon (? identifier? pk))
-                                   #:when (and (eq? (syntax-e colon) ':)
-                                               (memq (syntax-e pk) '(Nat Prov)))
-                                   (list (syntax-e pn) (syntax-e pk) pn)]
+                                  [(list (? identifier? pn) colon pk)
+                                   #:when (eq? (syntax-e colon) ':)
+                                   (list (syntax-e pn) pk pn)]
                                   [_ (raise-syntax-error
                                       'pre-racket
                                       "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
@@ -657,7 +656,28 @@
           'pre-racket
           "expected (define-type Name Body) or (define-type (Name param ...+) Body)"
           source)]))
+  (for ([(name alias) (in-hash aliases)])
+    (hash-set! aliases name
+               (struct-copy type-alias alias
+                            [param-kinds (resolved-alias-param-kinds alias aliases)])))
   aliases)
+
+;; Type declarations are order-independent. Follow a referenced alias's raw
+;; domains lazily while classifying an earlier declaration; guard domain
+;; cycles separately from the existing guards for cyclic alias bodies.
+(define active-alias-domains (make-parameter '()))
+(define (resolved-alias-param-kinds alias aliases)
+  (define kinds (type-alias-param-kinds alias))
+  (cond
+    [(not (ormap syntax? kinds)) kinds]
+    [else
+     (define name (type-alias-name alias))
+     (when (memq name (active-alias-domains))
+       (raise-syntax-error 'pre-racket (format "cyclic type alias binder domain: ~a" name)
+                           (type-alias-source alias)))
+     (parameterize ([active-alias-domains (cons name (active-alias-domains))])
+       (for/list ([domain (in-list kinds)])
+         (if (syntax? domain) (normalize-erased-domain domain aliases) domain)))]))
 
 (define (bindings->type-env bindings)
   (for/hasheq ([b (in-list bindings)] #:when (kind? (caddr b)))
@@ -684,7 +704,7 @@
   (when (memq name active)
     (raise-syntax-error 'pre-racket (format "cyclic type alias: ~a" name) source))
   (define params (type-alias-params alias))
-  (define param-kinds (type-alias-param-kinds alias))
+  (define param-kinds (resolved-alias-param-kinds alias aliases))
   (define body-datum (syntax->datum (type-alias-body alias)))
   (cond
     [(not args)
@@ -709,7 +729,16 @@
                  ([p (in-list params)] [pk (in-list param-kinds)] [arg (in-list args)])
          (cond
            [(eq? pk 'Nat)
-            (values te (hash-set ne p (normalize-nat-datum arg nat-env source)) pe)]
+            (define index (normalize-nat-datum arg nat-env source))
+            (unless (match index
+                      [(lin-expr n terms)
+                       (or (and (hash-empty? terms) (<= 0 n (sub1 (expt 2 31))))
+                           (and (= n 0) (= (hash-count terms) 1)
+                                (= (car (hash-values terms)) 1)))])
+              (raise-syntax-error 'pre-racket
+                                  "type-alias Index argument must be a bounded literal or an erased Index parameter"
+                                  source))
+            (values te (hash-set ne p index) pe)]
            [(eq? pk 'Prov)
             (values te ne (hash-set pe p (normalize-prov-datum arg prov-env source)))]
            [else
@@ -743,17 +772,17 @@
     [(? exact-nonnegative-integer? n) (lin-const n)]
     [(? exact-integer? n)
      (raise-syntax-error 'pre-racket
-                         (format "Nat index expression cannot be negative: ~a" n)
+                         (format "static index expression cannot be negative: ~a" n)
                          source)]
     [(unbound-nat-id s)
      (raise-syntax-error 'pre-racket
-                         (format "Nat index expression: unbound Nat variable ~a" s)
+                         (format "static index expression: unbound Index variable ~a" s)
                          source)]
     [(? symbol? s)
      (hash-ref nat-env s
                (λ ()
                  (raise-syntax-error 'pre-racket
-                                     (format "Nat index expression: unbound Nat variable ~a" s)
+                                     (format "static index expression: unbound Index variable ~a" s)
                                      source)))]
     [`(,(or '+ (unbound-nat-id '+)) ,e1 ,e2 ,rest ...)
      (for/fold ([acc (lin-add (normalize-nat-datum e1 nat-env source)
@@ -762,11 +791,11 @@
        (lin-add acc (normalize-nat-datum e nat-env source)))]
     [`(,(or '- (unbound-nat-id '-)) ,_ ...)
      (raise-syntax-error 'pre-racket
-                         "Nat index expression cannot use subtraction (-)"
+                         "static index expression cannot use subtraction (-)"
                          source)]
     [_
      (raise-syntax-error 'pre-racket
-                         (format "expected a Nat index expression (non-negative integer, Nat variable, or (+ ...)), got ~s" datum)
+                         (format "expected a static index expression (non-negative integer, Nat variable, or (+ ...)), got ~s" datum)
                          source)]))
 
 (define (normalize-prov-datum datum prov-env source)
@@ -837,18 +866,13 @@
                                      (if (eq? sort 'Boolean) "Boolean " "") id)
                              source)]))
     (if (eq? sort 'Boolean) `(truth ,ref) ref))
-  (define (check-projection stx)
-    (when (and (identifier? stx) (not (eq? (syntax-e stx) name)))
-      (raise-syntax-error 'pre-racket
-                          "u32->nat: expected the local i32 binder, not a static Nat or other variable"
-                          source)))
   (define parsed
     (parse-refine-predicate (datum->syntax source pred-datum source)
                             observe
                             (lambda (stx) (define id (syntax-e stx))
                               (or (eq? id name) (captured? id)))
                             (lambda (stx) (normalize-nat-datum (syntax->datum stx) nat-env source))
-                            #:check-projection check-projection))
+                            #:static-word? (lambda (stx) (hash-has-key? nat-env (syntax-e stx)))))
   (refine-value parent name (parsed->value-predicate parsed)))
 
 ;; Normalize a single-Value type (rejecting Values channels and return-channel sums).
@@ -1034,7 +1058,7 @@
                                            #:defer-checks? defer-checks? #:allow-channel? #f))
   (when (lin-expr? normalized)
     (raise-syntax-error 'pre-racket
-                        (format "expected a type, got Nat index expression ~s" (type-datum normalized))
+                        (format "expected a type, got static index expression ~s" (type-datum normalized))
                         source))
   (when (prov-expr? normalized)
     (raise-syntax-error 'pre-racket
@@ -1095,6 +1119,7 @@
   (define prov-env (bindings->prov-env bindings))
   (define (parse-static-nat stx)
     (normalize-nat-datum (syntax->datum stx) nat-env stx))
+  (define (static-word? stx) (hash-has-key? nat-env (syntax-e stx)))
   (define (norm-val stx)
     (normalize-value-datum (syntax->datum stx) type-env nat-env prov-env bindings nominals aliases stx))
   (define (norm-ch stx)
@@ -1125,7 +1150,8 @@
       (raise-syntax-error 'pre-racket "Phase 1 relationship requires an i32 or Boolean observation" mother))
     (define self (position 'in i sort))
     (values parent (syntax-e local) self
-            (parse-phase1-clause pred (cons (cons local self) env) #:nat parse-static-nat)))
+            (parse-phase1-clause pred (cons (cons local self) env) #:nat parse-static-nat
+                                 #:static-word? static-word?)))
   ;; A pure local scalar clause uses the ordinary tagged value
   ;; representation. Relations that bind other signature positions or
   ;; use the direct clause's modular word dialect stay as scoped clauses.
@@ -1133,11 +1159,11 @@
     (define (local-nat? n)
       (match n
         [`(static-nat ,_) #t]
-        [`(u32->nat ,w) (or (exact-integer? w) (and (eq? (position-sort self) 'i32) (equal? w self)))]
         [`(+ ,a ,b) (and (local-nat? a) (local-nat? b))]
-        [_ #f]))
+        [_ (plain-word? n)]))
     (define (plain-word? x)
       (match x
+        [`(static-nat ,_) #t]
         [`(if ,c ,a ,b) (and (loop c) (plain-word? a) (plain-word? b))]
         [_ (or (exact-integer? x) (and (eq? (position-sort self) 'i32) (equal? x self)))]))
     (define (loop p)
@@ -1152,29 +1178,23 @@
          (and (plain-word? x) (plain-word? y))]
         [_ #f]))
     (loop term))
-  (define (has-bridge? term)
-    (match term
-      [`(u32->nat ,_) #t]
-      [(cons a b) (or (has-bridge? a) (has-bridge? b))]
-      [_ #f]))
   (define (signature-input arg i env)
     (cond
       ;; Kernel keeps its existing value-type input grammar; Π surface
       ;; syntax and the richer scoped domain grammar belong to Base/Main.
       [(or (eq? (current-pre-racket-tier) 'kernel) (not (phase1-result-refine? arg)))
-       (values (norm-val arg) #f #f)]
+       (values (norm-val arg) #f)]
       [else
        (define-values (parent name self c) (input-refinement arg i env))
        (define term (clause-term c))
        ;; Count a direct bridge for the existing quantified-contract gate
        ;; even if its own clause now lowers to a local value refinement.
-       (define bridge? (has-bridge? term))
        (cond
          [(local-value-clause? term self)
-          (values (refine-value parent name (parsed->value-predicate term self)) #f bridge?)]
+          (values (refine-value parent name (parsed->value-predicate term self)) #f)]
          [(eq? name '_)
           (raise-syntax-error 'pre-racket "expected a named binder in a scoped input refinement" arg)]
-         [else (values parent c bridge?)])]))
+         [else (values parent c)])]))
   (define (normalized-result stx env)
     (cond
       [(phase1-result-refine? stx)
@@ -1199,19 +1219,20 @@
          (for/list ([output (in-list outputs)] [i (in-naturals)]
                     #:do [(define sort (phase1-observation-sort (cdr output)))])
            (cons (car output) (and sort (position 'out i sort)))))
-       (define c (parse-phase1-clause pred (append out-env env) #:nat parse-static-nat))
+       (define c (parse-phase1-clause pred (append out-env env) #:nat parse-static-nat
+                                     #:static-word? static-word?))
        (define self (cdar out-env))
        (cond
          [(and (= (length outputs) 1)
                (local-value-clause? (clause-term c) self))
           (values (refine-value (cdar outputs) (syntax-e (caar outputs))
                                 (parsed->value-predicate (clause-term c) self))
-                  '() (has-bridge? (clause-term c)))]
+                  '())]
          ;; A positional result clause may constrain an already refined
          ;; channel independently. Positional references cannot be absorbed
          ;; into the ordinary component type.
-         [else (values (types->channel-type (map cdr outputs)) (list c) (has-bridge? (clause-term c)))])]
-      [else (values (norm-ch stx) '() #f)]))
+         [else (values (types->channel-type (map cdr outputs)) (list c))])]
+      [else (values (norm-ch stx) '())]))
   ;; Both spellings elaborate the same telescope. Anonymous arrow slots
   ;; have no source identifier, so their positions can never be captured.
   (define-values (ids params result)
@@ -1230,19 +1251,18 @@
       [(cons head _) #:when (eq? (syntax-e head) 'Π)
        (raise-syntax-error 'pre-racket "expected (Π ([id : Type] ...) Ret)" source)]
       [_ (raise-syntax-error 'pre-racket "expected (→ Arg ... Ret) or (-> Arg ... Ret)" source)]))
-  (define-values (reversed-inputs reversed-clauses env input-bridge?)
-    (for/fold ([types '()] [predicates '()] [env '()] [bridge? #f])
+  (define-values (reversed-inputs reversed-clauses env)
+    (for/fold ([types '()] [predicates '()] [env '()])
               ([arg (in-list params)] [id (in-list ids)] [i (in-naturals)])
-      (define-values (type predicate contains-bridge?) (signature-input arg i env))
+      (define-values (type predicate) (signature-input arg i env))
       (define sort (phase1-observation-sort type))
       (values (cons type types)
               (if predicate (cons predicate predicates) predicates)
-              (if id (cons (cons id (and sort (position 'in i sort))) env) env)
-              (or bridge? contains-bridge?))))
+              (if id (cons (cons id (and sort (position 'in i sort))) env) env))))
   (define inputs (reverse reversed-inputs))
   (define in-clauses (reverse reversed-clauses))
   (define labels (for/list ([id (in-list ids)] [i (in-naturals 1)]) (if id (syntax-e id) i)))
-  (define-values (out out-clauses output-bridge?) (normalized-result result env))
+  (define-values (out out-clauses) (normalized-result result env))
   (for ([arg-type (in-list inputs)])
     (when (zero-factor? arg-type)
       (raise-syntax-error 'pre-racket
@@ -1254,9 +1274,8 @@
     [(and (null? in-clauses) (null? out-clauses)) arrow]
     [else
      (unless (or (null? bindings)
-                 (and (andmap (λ (b) (memq (caddr b) '(Nat Prov))) bindings)
-                      (or input-bridge? output-bridge?)))
-       (raise-syntax-error 'pre-racket "Phase 1 dependent contracts are currently monomorphic, except for explicit Nat projection contracts with only Nat or Prov parameters" source))
+                 (andmap (λ (b) (memq (caddr b) '(Nat Prov))) bindings))
+       (raise-syntax-error 'pre-racket "Phase 1 dependent contracts may quantify only erased Index and Prov parameters" source))
      (call-contract arrow in-clauses out-clauses labels)]))
 
 (define (normalize-qualification source)
@@ -1287,7 +1306,23 @@
     ;; representation is independently required in both binding contexts.
     [(2 3) 'Copy]))
 
-(define (normalize-binders parameters #:allow-nat? [allow-nat? #f])
+(define (normalize-erased-domain source aliases [nominals (hasheq)])
+  (cond
+    [(eq? (syntax-e source) 'Prov) 'Prov]
+    [(eq? (syntax-e source) 'Nat)
+     (raise-syntax-error 'pre-racket
+                         "Nat is no longer a source classification; use a nonnegative i32 refinement" source)]
+    [else
+     (define domain (normalize-value-type source '() nominals aliases))
+     (match domain
+       [(or `(Refine i32 ,_ (>= ,(? refine-self?) 0))
+            `(Refine i32 ,_ (<= 0 ,(? refine-self?)))) 'Nat]
+       [_ (raise-syntax-error 'pre-racket
+                              "erased index binder requires the nonnegative i32 refinement"
+                              source)])]))
+
+(define (normalize-binders parameters #:allow-nat? [allow-nat? #f]
+                           #:aliases [aliases (hasheq)] #:nominals [nominals (hasheq)])
   (define binders (syntax->list parameters))
   (unless binders (raise-syntax-error 'pre-racket "expected a list of type parameters" parameters))
   (for ([binder (in-list binders)])
@@ -1305,7 +1340,7 @@
          (raise-syntax-error
           'pre-racket
           (if allow-nat?
-              (format "missing kind annotation on type parameter ~a; write [~a : Reg], [~a : Copy], [~a : Nat], or [~a : Prov]"
+              (format "missing kind annotation on type parameter ~a; write [~a : Reg], [~a : Copy], [~a : Index], or [~a : Prov]"
                       name name name name name)
               (format "missing kind annotation on type parameter ~a; write [~a : Reg] or [~a : Copy]"
                       name name name))
@@ -1316,12 +1351,13 @@
          (raise-syntax-error 'pre-racket
                              (format "Word is no longer a source qualification; use [~a : Reg]" name)
                              binder)]
-        [(and binding `(,(? symbol?) : ,(or 'Nat 'Prov))) #:when allow-nat? binding]
         [`(,(? symbol? name) : ,(or 'Type 'Reg 'Copy (cons '∩ _)))
          `(,name : ,(normalize-qualification (caddr (syntax->list binder))))]
+        [`(,(? symbol? name) : ,_) #:when allow-nat?
+         `(,name : ,(normalize-erased-domain (caddr (syntax->list binder)) aliases nominals))]
         [_ (raise-syntax-error 'pre-racket
                                (if allow-nat?
-                                   "expected an explicit kind binding [a : Reg], [a : Copy], [a : Type], [n : Nat], or [p : Prov]"
+                                   "expected an explicit kind binding [a : Reg], [a : Copy], [a : Type], [n : Index], or [p : Prov]"
                                    "expected an explicit kind binding [a : Reg], [a : Copy], or [a : Type]")
                                binder)])))
   (define names (map car bindings))
@@ -1337,7 +1373,7 @@
   (let loop ([stx source] [acc '()])
     (match (syntax->list stx)
       [`(,head ,parameters ,body) #:when (memq (syntax-e head) '(∀ All))
-       (define more (normalize-binders parameters #:allow-nat? #t))
+       (define more (normalize-binders parameters #:allow-nat? #t #:aliases aliases #:nominals nominals))
        (define combined (append acc more))
        (define duplicate (check-duplicates (map car combined)))
        (when duplicate
@@ -1372,7 +1408,7 @@
       (if (symbol? v)
           (hash-ref substitutions v
                     (λ ()
-                      (raise-arguments-error 'substitute-nat-expr "unbound Nat variable"
+                      (raise-arguments-error 'substitute-nat-expr "unbound Index variable"
                                              "variable" v)))
           (lin-var v)))
     (define repl-lin

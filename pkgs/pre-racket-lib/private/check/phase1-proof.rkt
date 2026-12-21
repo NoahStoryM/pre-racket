@@ -38,6 +38,7 @@
   (define (word t gamma k)
     (match t
       [(? exact-integer? n) (k (lin-const n) gamma)]
+      [`(static-nat ,e) (k (resolve-nat e) gamma)]
       [(position _ _ 'i32)
        (define observed (lookup t))
        (and (lin-expr? observed) (k observed gamma))]
@@ -66,16 +67,7 @@
       [`(static-nat ,e) (k (resolve-nat e) gamma)]
       [`(+ ,a ,b)
        (nat a gamma (λ (x g) (nat b g (λ (y gg) (k (lin-add x y) gg)))))]
-      [`(u32->nat ,a)
-       (word a gamma
-             (λ (w g)
-               (define u (unsigned w g))
-               (if u
-                   (k u g)
-                   (let ([sign (pred-cmp '< w (lin-const 0))])
-                     (split-refine-guard sign
-                                         (λ () (k (lin-add w (lin-const word-mod)) (cons sign g)))
-                                         (λ () (k w (cons (pred-not sign) g))))))))]))
+      [_ (word t gamma k)]))
   ;; Wrap a predicate in a pair: #f itself means an unsupported proof.
   (define (loop p gamma)
     (match p

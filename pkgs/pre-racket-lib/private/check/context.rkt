@@ -220,7 +220,7 @@
   (define nu (nat-unknown))
   (define seq (add1 (check-ctx-nat-seq ctx)))
   (set-check-ctx-nat-seq! ctx seq)
-  (hash-set! (check-ctx-nat-origins ctx) nu (list gamma reachable? seq))
+  (hash-set! (check-ctx-nat-origins ctx) nu (list (current-gamma ctx gamma) reachable? seq))
   nu)
 
 (define (fresh-prov-unknown! ctx reachable?)

@@ -389,10 +389,10 @@
         (define nat-names
           (for/list ([ns (in-list (or (syntax->list raw-nats) '()))])
             (match (syntax->list ns)
-              [(list (? identifier? nid) (? identifier? c) (? identifier? k))
-               #:when (and (eq? (syntax-e c) ':) (eq? (syntax-e k) 'Nat))
+              [(list (? identifier? nid) (? identifier? c) domain)
+               #:when (and (eq? (syntax-e c) ':) (eq? (normalize-erased-domain domain aliases nominals) 'Nat))
                (syntax-e nid)]
-              [_ (raise-syntax-error 'pre-racket "expected [n : Nat] in named-let" ns)])))
+              [_ (raise-syntax-error 'pre-racket "expected [n : Index] in named-let" ns)])))
         (define nat-type-bindings
           (append (for/list ([n (in-list nat-names)]) `(,n : Nat)) type-bindings))
         (define bind-items
@@ -423,7 +423,7 @@
         (define body-expr (parse-expression body-stx body-scope nat-type-bindings nominals aliases))
         (expression `(named-let ,lb ,nat-names ,param-binders ,param-types ,inits ,ret-type ,body-expr) source)]
        [_ (raise-syntax-error 'pre-racket
-                              "expected (named-let name ([n : Nat] ...) ([x : Type init] ...) : ReturnType body ...+)"
+                              "expected (named-let name ([n : Index] ...) ([x : Type init] ...) : ReturnType body ...+)"
                               source)])]
     [`(,head ,parts ...) #:when (eq? (syntax-e head) 'set!)
      (match parts

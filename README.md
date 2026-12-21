@@ -277,7 +277,7 @@ width (`type-slots`), `Word` membership, concrete `copyable-type?`, in-scope
 
 Every polymorphic binder in `∀`/`All` and parameterized `struct` declarations
 requires an explicit kind annotation (such as `[t : Reg]`, `[t : Copy]`,
-`[n : Nat]`, or `[p : Prov]`); bare binders are rejected. `Type` remains a
+`[n : Index]`, or `[p : Prov]`); bare binders are rejected. `Type` remains a
 compatibility alias for `Word`. `Copy` satisfies `Word` (and `Type`),
 so a function can pass a `Copy` value to `box`, `unbox`, or `swap` where the
 signature permits it. Each call infers its type arguments by equality and
@@ -405,9 +405,9 @@ as hygienic `syntax-rules` prelude macros.
   rejected, bodies cannot end with a definition, and local function definitions
   `(define (f ...) ...)` are rejected.
 - `(let ([id [: T] rhs]) body ...+)` is single-value sugar for `(let-values ([(id) rhs]) (begin body ...+))` (with optional `: T` desugaring to `(ann rhs T)`).
-- **Local `Nat`-polymorphic tail loops** (`named-let` in `kernel`/`base`/`main`, and Typed Racket style named `let` in `base`/`main`):
-  - `(named-let name ([n : Nat] ...) ([x : T init] ...) : ReturnType body ...+)`
-  - `(let name : ReturnType ([x : T init] ...) body ...+)` and `(let name #:forall ([n : Nat] ...) : ReturnType ([x : T init] ...) body ...+)`
+- **Local bounded-index polymorphic tail loops** (`named-let` in `kernel`/`base`/`main`, and Typed Racket style named `let` in `base`/`main`):
+  - `(named-let name ([n : Index] ...) ([x : T init] ...) : ReturnType body ...+)`
+  - `(let name : ReturnType ([x : T init] ...) body ...+)` and `(let name #:forall ([n : Index] ...) : ReturnType ([x : T init] ...) body ...+)`
   - Evaluates `init ...` once left-to-right, enforces strict tail-position self-calls `(name arg ...)` (rejecting non-tail calls, cross-`view`/cross-loop calls, and implicit capture of outer owned linear bindings), and lowers directly to Wasm `(block $exit (loop $loop ... (br $loop)))` with $O(1)$ stack space under both `#:opt? #f` and `#:opt? #t`.
 - **Structured iteration (`for/fold`, `for/foldr`, `for/vector`)** (`base`/`main` only; type-directed elaboration onto `named-let` for $O(1)$ stack space):
   - `(for/fold ([acc-pat init] ...) [#:length len] ([seq-pat seq] ...+) body ...+)` and `(for/foldr ...)`: support `[acc-id : T init]` type annotations (desugaring to `(ann init T)`), irrefutable `match` patterns in both accumulator and sequence clauses, parallel accumulator updates, sequential internal definitions, `set!`, and `!` inside `body ...+`.
@@ -458,9 +458,9 @@ signed word interpretation. See the [v0.5 examples](pkgs/pre-racket-test/example
 for nested aliases, conditional predicates, and dependent result clauses.
 
 The early unwrapped refinement syntax and its implicit signed-word/Nat predicates have been retired.
-Numeric predicates now distinguish the source word and Nat sorts explicitly:
+Numeric predicates distinguish wrapping machine arithmetic from exact affine proof arithmetic:
 
-- **Predicate grammar**: Boolean atoms, `and`/`or`/`not`, `boolean=?`, sorted `if`, and explicit machine comparisons such as `s32<` and `i32=`. Nat comparisons use a static Nat expression or an explicit `u32->nat` observation; no implicit conversion or general static arithmetic over words.
+- **Predicate grammar**: Boolean atoms, `and`/`or`/`not`, `boolean=?`, sorted `if`, and explicit machine comparisons such as `s32<` and `i32=`. Proof-only exact comparisons use affine static terms or the signed values of already evaluated words, never implicit runtime conversion.
 - **Erased representation & ABI red line**: `(Refine ([x : i32]) P)` erases to a 1-Word `Copy` `i32` (`(View (Refine ...)) ≡ (Refine ...)`), with zero runtime overhead in Path C and Path A. `uninhabited-type?` and `zero-factor?` always return `#f` for `Refine` so an unsatisfiable predicate like `(Refine ([x : i32]) #f)` never alters Wasm layout or triggers niche tag elision in `(⊕ (Refine ([x : i32]) #f) i32)`. Like `Boolean`, `Refine` is not auto-exported at the host scalar boundary (`scalar-export-scheme? = #f`).
 - **Sound 3-valued solver (`private/refine.rkt`)**: checks obligations using intervals, difference constraints (`x - y <= c`), and known-equality substitution, returning `'proved`, `'refuted`, or `'unknown`. Only `'proved` passes statically; both `'refuted` and `'unknown` are rejected with distinct diagnostics.
 - **Subtyping, branch narrowing, & overflow-guarded arithmetic**: forgetting `Refine → i32` is free; strengthening discharges `Γ ⊢ P[x := v]` across arguments, returns, `ann`, `variant`, `put`/`swap`, and nominal `struct` constructors. `if` (and `cond`/`and`/`or`/`not`) narrows `Γ` from signed comparisons (`s32<`, `s32<=`, `s32>`, `s32>=`, `i32=`, `i32!=`, never `u32*`). Arithmetic (`i32+`, `i32-`, constant-factor `i32*`) records mathematical equality in `Γ` **only** when non-overflow within `[-2147483648, 2147483647]` is `'proved`.
@@ -475,19 +475,19 @@ Numeric predicates now distinguish the source word and Nat sorts explicitly:
       c))
 ```
 
-### Fixed-Capacity Headerless Vectors & Linear Slices (`Nat`, `Prov`, `Vectorof`, `Slice`)
+### Fixed-Capacity Headerless Vectors & Linear Slices (`Index`, `Prov`, `Vectorof`, `Slice`)
 
-PreRacket provides erased compile-time non-negative integer indices (`Nat`), erased provenance tokens (`Prov`), and fixed-capacity, headerless linear slices `(Slice P A filled empty)` in `pre-racket/kernel` (re-exported via `base` and `main`). `(Vectorof A filled empty)` is an alias for `(Slice Root A filled empty)`, and `(Empty-Vectorof A cap)` ≡ `(Vectorof A 0 cap)`:
+PreRacket provides erased bounded indices (ordinary nonnegative i32 refinement), erased provenance tokens (`Prov`), and fixed-capacity, headerless linear slices `(Slice P A filled empty)` in `pre-racket/kernel` (re-exported via `base` and `main`). `(Vectorof A filled empty)` is an alias for `(Slice Root A filled empty)`, and `(Empty-Vectorof A cap)` ≡ `(Vectorof A 0 cap)`:
 
-- **`Nat` index sort**: `[n : Nat]` in `∀`/`All` and `define-type` is strictly distinct from `Word`/`Copy`/`Type` kinds and finite value types. `Nat` index expressions permit exact non-negative integers, `[n : Nat]` variables, and `+` (subtraction `-` and negative literals are rejected in `Nat` positions). In `private/refine.rkt`, `'nat` variables are bounded `[0, +∞)` (unbounded above), distinct from `'s32` variables (`[-2147483648, 2147483647]`). Every live `(Slice P A f e)` contributes `f + e <= 2147483647` locally to `Γ`.
+- **Index domain**: Define `(define-type Index (Refine ([x : i32]) (s32>= x 0)))` in Base (or use the refinement inline). `[n : Index]` denotes a static erased index; a normal value of that type is one i32 word. Exact resource expressions permit nonnegative literals, bound index variables and `+`; a static instantiation must prove its range. Every live `(Slice P A f e)` contributes `f + e <= 2147483647`.
 - **`Prov` provenance sort**: `[p : Prov]` in `∀`/`All` and `define-type` (plus the public constant `Root`) tracks slice ancestry with zero runtime bits. Splitting a `(Slice P A f e)` inside a `let-values` (or `let*-values` / `match-let*-values`) binding opens a fresh, unforgeable rigid split identity `κ` yielding `(Left κ P)` and `(Right κ P)` child slices that cannot escape their lexical scope.
 - **8 kernel primitives**:
   - `empty-vector` : `(→ (Empty-Vectorof A cap))` (contextually typed; `cap` must be a compile-time constant with `cap * stride(A) <= 65532` for `stride(A) > 0`, or `cap <= 2147483647` for ZST elements)
   - `drop-empty-vector` : `(→ (Empty-Vectorof A cap) Void)` (strictly requires `P = Root` and `f = 0`; child slices cannot be freed directly)
-  - `vector-push` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f (+ e 1)) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f))) A (Slice p A (+ f 1) e)))`
-  - `vector-pop` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A (+ f 1) e) (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) (+ f 1)))) (Values (Slice p A f (+ e 1)) A)))`
-  - `vector-swap` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (Slice p A f e) (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f))) A (Values (Slice p A f e) A)))`
-  - `vector-ref` : `(∀ ([p : Prov] [f : Nat] [e : Nat]) (→ (View (Slice p A f e)) (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f))) (View A)))`
+  - `vector-push` : `(∀ ([p : Prov] [f : Index] [e : Index]) (→ (Slice p A f (+ e 1)) (Refine ([k : i32]) (and (s32>= k 0) (i32= k f))) A (Slice p A (+ f 1) e)))`
+  - `vector-pop` : `(∀ ([p : Prov] [f : Index] [e : Index]) (→ (Slice p A (+ f 1) e) (Refine ([k : i32]) (and (s32>= k 0) (= k (+ f 1)))) (Values (Slice p A f (+ e 1)) A)))`
+  - `vector-swap` : `(∀ ([p : Prov] [f : Index] [e : Index]) (→ (Slice p A f e) (Refine ([i : i32]) (and (s32>= i 0) (s32< i f))) A (Values (Slice p A f e) A)))`
+  - `vector-ref` : `(∀ ([p : Prov] [f : Index] [e : Index]) (→ (View (Slice p A f e)) (Refine ([i : i32]) (and (s32>= i 0) (s32< i f))) (View A)))`
   - `vector-split-at` : splits a `(Slice P A f e)` at refined index `m` (`0 <= M <= f` prefix split or `f <= M <= f + e` suffix split) into disjoint `(Slice (Left κ P) ...)` and `(Slice (Right κ P) ...)` handles
   - `vector-append` : rejoins matching `(Slice (Left κ P) A fL eL)` and `(Slice (Right κ P) A fR eR)` back into `(Slice P A (+ fL fR) (+ eL eR))` when `Γ ⊢ (or (= eL 0) (= fR 0))`
 - **Zero-header, zero-copy Wasm layout**: lowers to a contiguous `cap * stride(A)`-byte allocation with zero header words, zero runtime bounds checks, constant-folded offsets for literal indices, zero `i32.store` instructions on `vector-ref`, zero loads/stores/allocations for `vector-split-at` (`left = v`, `right = v + m * stride`) and `vector-append` (drops `right`, returns `left`), and zero allocator calls/memory traffic for ZST or `cap = 0` vectors. See `pkgs/pre-racket-test/examples/vectors-and-tlv.rkt` and `pkgs/pre-racket-test/examples/vector-slices.rkt`.
