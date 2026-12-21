@@ -220,7 +220,7 @@
      #rx"refinement failed \\(refuted\\)")
     ;; Literal INT_MAX + 1 must NOT prove (= x 2147483648)
     (check-rejected
-     '((: bad (→ (Refine ([x : i32]) (and (s32>= x 0) (= (u32->nat x) 2147483648)))))
+     '((: bad (→ (Refine ([x : i32]) (and (s32>= x 0) (i32= x #x80000000)))))
        (define (bad) (i32+ 2147483647 1)))
      #rx"refinement failed \\(refuted\\)")
     ;; Literal INT_MIN - 1 must NOT prove (< x 0)
@@ -319,17 +319,17 @@
   ;; --- 5. Sol Review Regression Tests (Operator-Named Binders, Macro Hygiene, Branch Widening) ---
 
   (test-case "Operator-named refinement binders keep operators intact during alpha-equivalence and container equality"
-    (define two-t (normalize-stack-type #'(Refine ([+ : i32]) (and (s32>= + 0) (= (+ (u32->nat +) 1) 3)))))
-    (define two-renamed (normalize-stack-type #'(Refine ([x : i32]) (and (s32>= x 0) (= (+ (u32->nat x) 1) 3)))))
-    (define four-t (normalize-stack-type #'(Refine ([- : i32]) (and (s32>= - 0) (= (+ (u32->nat -) 1) 5)))))
+    (define two-t (normalize-stack-type #'(Refine ([+ : i32]) (and (s32>= + 0) (= (+ + 1) 3)))))
+    (define two-renamed (normalize-stack-type #'(Refine ([x : i32]) (and (s32>= x 0) (= (+ x 1) 3)))))
+    (define four-t (normalize-stack-type #'(Refine ([- : i32]) (and (s32>= - 0) (= (+ - 1) 5)))))
     (check-true (refine-alpha-equal? two-t two-renamed))
     (check-false (refine-alpha-equal? two-t four-t))
-    (check-equal? (type-datum two-t) '(Refine ([+ : i32]) (and (>= + 0) (= (+ (u32->nat +) 1) 3))))
-    (check-equal? (type-datum four-t) '(Refine ([- : i32]) (and (>= - 0) (= (+ (u32->nat -) 1) 5))))
+    (check-equal? (type-datum two-t) '(Refine ([+ : i32]) (and (>= + 0) (= (+ + 1) 3))))
+    (check-equal? (type-datum four-t) '(Refine ([- : i32]) (and (>= - 0) (= (+ - 1) 5))))
     ;; Negative test across Box container (exercises invariant type equality, not just scalar implication):
     (check-rejected
-     '((define-type Two (Refine ([+ : i32]) (and (s32>= + 0) (= (+ (u32->nat +) 1) 3))))
-       (define-type Four (Refine ([- : i32]) (and (s32>= - 0) (= (+ (u32->nat -) 1) 5))))
+     '((define-type Two (Refine ([+ : i32]) (and (s32>= + 0) (= (+ + 1) 3))))
+       (define-type Four (Refine ([- : i32]) (and (s32>= - 0) (= (+ - 1) 5))))
        (: use-four (→ Four i32))
        (define (use-four x) (ann x (Refine ([v : i32]) (i32= v 4))))
        (: probe (→ i32))

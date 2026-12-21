@@ -11,12 +11,12 @@
 | 3 | [Box 的所有权生命周期](demo.rkt) | 新建、填入、借用、取出、释放；对比函数返回 `(Box i32)` 和返回 `(Values …)`。`Reg` 本身不赋予复制权。 |
 | 4 | [批次检测与报告](batch-report.rkt) | 综合程序：两组固定三条读数，各自消费一只 Vector，共同借用一个装阈值的 Box。状态码的 Boolean 精化不参与搬运或释放资源。 |
 | 5 | [宏与直接模块](module-quickstart/app.rkt) · [阈值校准库](module-sensor/app.rkt) | 前者在展开期读二进制常数、运行期调用另一个 Base 模块；后者跨模块转移一只 Box，库内部保留毫伏范围精化，入口只看到真实支持的 `(Box i32) → (Box i32)` 接口。 |
-| 6 | [分片和窗口](slices-and-ranges.rkt) · [借用与遍历](views-and-borrowing.rkt) | 固定容量分片、借用中只读访问、遍历后释放；进阶阅读再看下面用 Nat 投影的几个例子。 |
+| 6 | [分片和窗口](slices-and-ranges.rkt) · [借用与遍历](views-and-borrowing.rkt) | 固定容量分片、借用中只读访问、遍历后释放；进阶阅读再看下面用 Index的几个例子。 |
 
 ### 按需继续读
 
 - **结构、匹配与布局**：[结构体字段](struct-fields.rkt)（泛型字段用 `Reg`，不要求 `Copy`）、[订单定价](pattern-and-defines.rkt)、[有限状态](finite-types.rkt)、[空值与底层布局](niche-and-zst.rkt)、[异构列表与 apply](list-ops.rkt)。
-- **就地更新与循环**：[列表反转和宏](in-place-reuse-and-macros.rkt)、[加权线性流水线](linear-pipeline.rkt)、[跨 sibling slice 更新](vector-slices.rkt)、[有固定容量的 TLV 缓冲区](vectors-and-tlv.rkt)。后三个用显式的 Nat 投影表达长度和下标见证。
+- **就地更新与循环**：[列表反转和宏](in-place-reuse-and-macros.rkt)、[加权线性流水线](linear-pipeline.rkt)、[跨 sibling slice 更新](vector-slices.rkt)、[有固定容量的 TLV 缓冲区](vectors-and-tlv.rkt)。后三个用 Index 精化表达长度和下标见证。
 - **数据解析**：[TLV 消费式与只读版本](tlv-decoder.rkt)、[拆成两个直接依赖的 TLV 解码器](module-tlv/app.rkt)。
 - **只看核心或编译期模块**：[Kernel 对照例](kernel-core.rkt)刻意使用显式核心形式，不是 Base 推荐写法；[Racket 编译期 helper](for-syntax-helper/program.rkt)展示 `for-syntax` 的简化版本。
 
@@ -39,12 +39,12 @@ wasm-interp "$out/app.wasm" --run-all-exports
 
 ## 静态长度与运行下标
 
-`Nat` 索引与运行期 `i32` 不同。普通箭头可以用
-`(Refine ([len : i32]) (= (u32->nat len) n))` 把已有的运行长度
-与静态 `n : Nat` 联系起来，其本身不需要 `Π`。要在其他参数或结果
-引用入口快照时才用 `Π`，本片只支持带显式桥、静态形参为 Nat/Prov 的量化关系。
-没有反向运行转换；机器运算继续回绕。现有有符号下标和容量检查仍适用。
-在 [向量切片](vector-slices.rkt) 中，已证明的范围及投影等式足以推断
+例子将 `Index` 定义为非负 `i32` 的普通精化。同一个类型用于
+擦除的 `∀ ([n : Index])` 和运行期参数；普通箭头直接用
+`(Refine ([len : Index]) (i32= len n))` 把已有长度与静态
+索引联系起来。只有关系需要引用某个实参的入口快照时才用 `Π`。
+机器运算继续回绕；精确的静态算术和容量、步长及边界检查独立验证。
+在 [向量切片](vector-slices.rkt) 中，已证明的范围及精化等式足以推断
 `i + 1` 这个静态分割下标；显式 `inst-at` 仍可用。两种写法都核对真实
 运行字与边界，不能从未知条件的某一支猜测下标。
 

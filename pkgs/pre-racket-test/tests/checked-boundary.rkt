@@ -27,8 +27,8 @@
   (test-case "emptiness can follow from a refinement even with a rigid filled index"
     (define c
       (compile-datums-checked
-       '((: dispose (∀ ([f : Nat])
-                      (→ (Vectorof i32 f 3) (Refine ([k : i32]) (and (and (s32>= k 0) (= (u32->nat k) f)) (i32= k 0))) Void)))
+       '((: dispose (∀ ([f : (Refine ([i : i32]) (s32>= i 0))])
+                      (→ (Vectorof i32 f 3) (Refine ([k : i32]) (and (and (s32>= k 0) (i32= k f)) (i32= k 0))) Void)))
          (define (dispose v k) (drop-empty-vector! v))
          (: run (→ i32))
          (define (run)

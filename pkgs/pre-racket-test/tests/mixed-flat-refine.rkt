@@ -118,7 +118,7 @@
             '((: bad (→ (View (Box i32))
                          (Refine ([borrowed : (View (Box i32))] [n : i32]) (i32= borrowed n))))
               (define (bad v) (values v 0))))
-    (reject #rx"(?i:Nat)"
+    (reject #rx"unbound Index variable"
             '((: bad (→ (Refine ([status : i32] [s : (Vectorof i32 status 0)])
                                   (i32= status 0))))
               (define (bad) (values 0 0))))

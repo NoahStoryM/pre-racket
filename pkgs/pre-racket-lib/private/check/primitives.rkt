@@ -40,31 +40,31 @@
             'swap   (normalize-scheme #'(∀ ([t : Reg]) (→ (Box t) t (Values (Box t) t))))
             'peek   (normalize-scheme #'(∀ ([t : Copy]) (→ (Box t) (Values (Box t) t))))
             'box-ref (normalize-scheme #'(∀ ([t : Reg]) (→ (View (Box t)) (View t))))
-            'empty-vector (normalize-scheme #'(∀ ([t : Reg] [cap : Nat]) (→ (Vectorof t 0 cap))))
-            'drop-empty-vector (normalize-scheme #'(∀ ([t : Reg] [cap : Nat]) (→ (Vectorof t 0 cap) Void)))
-            'vector-push (normalize-scheme #'(∀ ([t : Reg] [f : Nat] [e : Nat] [p : Prov])
+            'empty-vector (normalize-scheme #'(∀ ([t : Reg] [cap : (Refine ([i : i32]) (s32>= i 0))]) (→ (Vectorof t 0 cap))))
+            'drop-empty-vector (normalize-scheme #'(∀ ([t : Reg] [cap : (Refine ([i : i32]) (s32>= i 0))]) (→ (Vectorof t 0 cap) Void)))
+            'vector-push (normalize-scheme #'(∀ ([t : Reg] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov])
                                                (→ (Slice p t f (+ e 1))
-                                                  (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) f)))
+                                                  (Refine ([k : i32]) (and (s32>= k 0) (i32= k f)))
                                                   t
                                                   (Slice p t (+ f 1) e))))
-            'vector-pop (normalize-scheme #'(∀ ([t : Reg] [f : Nat] [e : Nat] [p : Prov])
+            'vector-pop (normalize-scheme #'(∀ ([t : Reg] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov])
                                               (→ (Slice p t (+ f 1) e)
-                                                 (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) (+ f 1))))
+                                                 (Refine ([k : i32]) (and (s32>= k 0) (= k (+ f 1))))
                                                  (Values (Slice p t f (+ e 1)) t))))
-            'vector-swap (normalize-scheme #'(∀ ([t : Reg] [f : Nat] [e : Nat] [p : Prov])
+            'vector-swap (normalize-scheme #'(∀ ([t : Reg] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov])
                                                (→ (Slice p t f e)
-                                                  (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f)))
+                                                  (Refine ([i : i32]) (and (s32>= i 0) (s32< i f)))
                                                   t
                                                   (Values (Slice p t f e) t))))
-            'vector-ref (normalize-scheme #'(∀ ([t : Reg] [f : Nat] [e : Nat] [p : Prov])
+            'vector-ref (normalize-scheme #'(∀ ([t : Reg] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov])
                                               (→ (View (Slice p t f e))
-                                                 (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f)))
+                                                 (Refine ([i : i32]) (and (s32>= i 0) (s32< i f)))
                                                  (View t))))
-            'vector-split-at (normalize-scheme #'(∀ ([m : Nat] [p : Prov] [t : Reg] [f : Nat] [e : Nat])
+            'vector-split-at (normalize-scheme #'(∀ ([m : (Refine ([i : i32]) (s32>= i 0))] [p : Prov] [t : Reg] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))])
                                                    (→ (Slice p t f e)
-                                                      (Refine ([k : i32]) (and (s32>= k 0) (= (u32->nat k) m)))
+                                                      (Refine ([k : i32]) (and (s32>= k 0) (i32= k m)))
                                                       (Values (Slice p t f e) (Slice p t f e)))))
-            'vector-append (normalize-scheme #'(∀ ([p : Prov] [t : Reg] [f1 : Nat] [e1 : Nat] [f2 : Nat] [e2 : Nat])
+            'vector-append (normalize-scheme #'(∀ ([p : Prov] [t : Reg] [f1 : (Refine ([i : i32]) (s32>= i 0))] [e1 : (Refine ([i : i32]) (s32>= i 0))] [f2 : (Refine ([i : i32]) (s32>= i 0))] [e2 : (Refine ([i : i32]) (s32>= i 0))])
                                                  (→ (Slice p t f1 e1)
                                                     (Slice p t f2 e2)
                                                     (Slice p t (+ f1 f2) (+ e1 e2)))))
@@ -150,7 +150,7 @@
      (define raw-type (normalize-inst-type type-stx tbindings nominals aliases))
      (when (lin-expr? raw-type)
        (raise-syntax-error 'pre-racket
-                           (format "~a: type parameter cannot be instantiated with Nat index ~s"
+                           (format "~a: type parameter cannot be instantiated with erased Index ~s"
                                    callee (lin-expr->datum raw-type))
                            inst-source))
      (when (prov-expr? raw-type)
@@ -159,6 +159,16 @@
                                    callee (prov->datum raw-type))
                            inst-source))
      (substitute-type raw-type rigid-types)]))
+
+(define (resolve-index-inst-arg ctx raw-type name source gamma)
+  (define value (resolve-inst-arg ctx raw-type 'Nat name source))
+  (define constant (lin-constant? value))
+  (unless (if constant
+              (<= 0 constant S32-MAX)
+              (eq? (refine-prove (current-gamma ctx gamma) (index-range value)) 'proved))
+    (raise-syntax-error 'pre-racket "inst-at: erased Index is not proved in the signed nonnegative i32 range"
+                        source))
+  value)
 
 (define (check-ordinary-call! ctx name source)
   (when (nominal-bang-operation? (hash-ref (check-ctx-operations ctx) name #f))
@@ -200,7 +210,7 @@
       (define inst-val
         (cond
           [(eq? kind 'Nat)
-           (resolve-inst-arg ctx raw-type 'Nat name inst-source)]
+           (resolve-index-inst-arg ctx raw-type name inst-source gamma)]
           [(eq? kind 'Prov)
            (resolve-inst-arg ctx raw-type 'Prov name inst-source)]
           [else
@@ -358,8 +368,7 @@
      (lin-const (lin-constant? m-val))]
     [else
      ;; Prefer the existing unconditional extraction. If no witness can be
-     ;; read from it, a bounded second pass may select an arm of a Nat bridge
-     ;; (or another affine conditional) only when gamma proves its guard.
+     ;; read from it, a bounded second pass may select an arm of an affine conditional only when gamma proves its guard.
      ;; These are candidates, not new facts: the caller still checks the
      ;; signed cursor equality and the independent slice bounds/provenance.
      (define remaining-guard-queries 16)
@@ -516,7 +525,7 @@
       (define inst-val
         (cond
           [(eq? pkind 'Nat)
-           (resolve-inst-arg ctx raw-type 'Nat name inst-source)]
+           (resolve-index-inst-arg ctx raw-type name inst-source gamma)]
           [(eq? pkind 'Prov)
            (resolve-inst-arg ctx raw-type 'Prov name inst-source)]
           [else
@@ -814,7 +823,7 @@
               (if (not idx-live?)
                   (lin-const 0)
                   (raise-syntax-error 'pre-racket
-                                      "vector-split-at argument 2: cannot determine static Nat split index; use a non-negative literal, a Refine witness (= m M), or inst-at"
+                                      "vector-split-at argument 2: cannot determine static split Index; use a non-negative literal, a Refine witness (= m M), or inst-at"
                                       (expression-source idx-arg)))))
         (define idx-want `(Refine i32 k (= ,(refine-self) ,(refine-idx m-nat))))
         (check-subtype! ctx idx-want idx-type idx-arg gamma idx-live? (expression-source idx-arg) "vector-split-at argument 2")

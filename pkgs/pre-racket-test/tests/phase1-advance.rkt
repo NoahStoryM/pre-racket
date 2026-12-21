@@ -237,21 +237,21 @@
                   (forms (program '(→ (Refine ([x : i32]) (u32< x 8)) i32)))
                   #:tier 'kernel))))
 
-  (test-case "a local Nat bridge still admits an existing quantified positional clause"
+  (test-case "a signed erased index admits a quantified positional clause"
     (define program
       '((: preserve
-           (∀ ([n : Nat])
-             (Π ([x : (Refine ([w : i32]) (= (u32->nat w) n))]
+           (∀ ([n : (Refine ([i : i32]) (s32>= i 0))])
+             (Π ([x : (Refine ([w : i32]) (i32= w n))]
                  [y : (Refine ([w : i32]) (i32= x w))])
                 i32)))
         (define (preserve x y) y)
         (: run (→ i32))
-        (define (run) ((inst-at preserve 0 4294967295) -1 -1))))
-    (check-equal? (eval-pre-racket-export (checked program) 'run) (eval-ok '(-1))))
+        (define (run) ((inst-at preserve 0 2147483647) 2147483647 2147483647))))
+    (check-equal? (eval-pre-racket-export (checked program) 'run) (eval-ok '(2147483647))))
 
   (test-case "named and unnamed local Nat refinements have the same representation"
     (define (program signature)
-      `((: local (∀ ([n : Nat]) ,signature))
+      `((: local (∀ ([n : (Refine ([i : i32]) (s32>= i 0))]) ,signature))
         (define (local x) x)
         (: run (→ i32))
         (define (run) ((inst-at local 0 0) 23))))
@@ -412,16 +412,14 @@
                   (eval-ok '(11)))
     (reject #rx"probe return: refinement failed" (sample '(caar rest))))
 
-  (test-case "new scalar predicates never read Nat binders as words"
-    (reject #rx"Refine predicate: unbound or non-i32 observation n"
-            '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (i32= r n)) i32)))
-              (define (f x) 0)))
-    (reject #rx"Refine predicate:"
-            '((define-type (At [n : Nat]) (Refine ([v : i32]) (i32= v n)))
-              (: f (→ (At 3) i32))
-              (define (f x) x)))
-    (checked '((: f (∀ ([n : Nat]) (→ (Refine ([r : i32]) (and (s32>= r 0) (= (u32->nat r) n))) i32)))
-               (define (f x) 0))))
+  (test-case "signed proof predicates observe an erased Index without materializing it"
+    (checked '((: f (∀ ([n : (Refine ([i : i32]) (s32>= i 0))])
+                       (→ (Refine ([r : i32]) (i32= r n)) i32)))
+               (define (f x) 0)))
+    (checked '((define-type (At [n : (Refine ([i : i32]) (s32>= i 0))])
+                 (Refine ([v : i32]) (i32= v n)))
+               (: f (→ (At 3) i32))
+               (define (f x) x))))
 
   (test-case "transparent i32 mothers normalize identically in either declaration order"
     (define aliases '((define-type WordAlias i32)

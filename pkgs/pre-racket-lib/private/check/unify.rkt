@@ -224,7 +224,7 @@
           (cond
             [(nat-occurs? ctx u rhs)
              (raise-syntax-error 'pre-racket
-                                 (format "~a: infinite Nat index constraint (~s = ~s)"
+                                 (format "~a: infinite Index constraint (~s = ~s)"
                                          context (lin-expr->datum l) (lin-expr->datum r))
                                  source)]
             [(lin-syntactically-nonneg? rhs)
@@ -235,14 +235,14 @@
              (hash-set! nat-links u rhs)]
             [else
              (raise-syntax-error 'pre-racket
-                                 (format "~a: Nat index mismatch: cannot prove ~s = ~s"
+                                 (format "~a: Index mismatch: cannot prove ~s = ~s"
                                          context (lin-expr->datum l) (lin-expr->datum r))
                                  source)]))]
     [(and gamma (eq? (refine-prove gamma (pred-eq l r)) 'proved))
      (void)]
     [else
      (raise-syntax-error 'pre-racket
-                         (format "~a: Nat index mismatch: expected ~s, got ~s"
+                         (format "~a: Index mismatch: expected ~s, got ~s"
                                  context (lin-expr->datum l) (lin-expr->datum r))
                          source)]))
 

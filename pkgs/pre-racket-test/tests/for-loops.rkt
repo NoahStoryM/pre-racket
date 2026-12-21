@@ -151,8 +151,8 @@
 
   (test-case "read-only View vector iteration: direct, in-vector, sub-range, polymorphic #:length"
     (check-path-a-and-c!
-     '((: sum-poly (∀ ([n : Nat] [e : Nat] [p : Prov])
-                     (→ (View (Slice p i32 n e)) (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n))) i32)))
+     '((: sum-poly (∀ ([n : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov])
+                     (→ (View (Slice p i32 n e)) (Refine ([len : i32]) (and (s32>= len 0) (i32= len n))) i32)))
        (define (sum-poly v len)
          (for/fold ([acc 0]) #:length len ([x v])
            (i32+ acc x)))
@@ -174,9 +174,9 @@
 
   (test-case "owned Slice consumption in for/foldr (linear Box, multi-owned lockstep, polymorphic, 0-acc)"
     (check-path-a-and-c!
-     '((: consume-poly-boxes (∀ ([n : Nat] [e : Nat] [p : Prov])
+     '((: consume-poly-boxes (∀ ([n : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov])
                                (→ (Slice p (Box i32) n e)
-                                  (Refine ([len : i32]) (and (s32>= len 0) (= (u32->nat len) n)))
+                                  (Refine ([len : i32]) (and (s32>= len 0) (i32= len n)))
                                   (Values (Slice p (Box i32) 0 (+ n e)) i32))))
        (define (consume-poly-boxes v len)
          (for/foldr ([acc 0]) #:length len ([b v])
@@ -343,7 +343,7 @@
                      (define (f v) (for/foldr ([s 0]) ([x (in-vector v 0 2)]) (i32+ s x))))
                    #rx"in-vector with start/stop requires a [(]View [(]Slice")
     ;; Missing #:length on non-constant Nat vector
-    (check-reject! '((: f (∀ ([n : Nat] [e : Nat] [p : Prov]) (→ (View (Slice p i32 n e)) i32)))
+    (check-reject! '((: f (∀ ([n : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [p : Prov]) (→ (View (Slice p i32 n e)) i32)))
                      (define (f v) (for/fold ([s 0]) ([x v]) (i32+ s x))))
                    #rx"requires #:length")
     ;; Mismatched lockstep lengths

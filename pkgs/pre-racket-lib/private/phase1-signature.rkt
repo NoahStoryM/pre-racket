@@ -36,13 +36,15 @@
 ;; unsigned machine comparisons.
 (define (parse-refine-predicate source observe observation-bound? parse-static-nat
                                 #:signature? [signature? #f]
-                                #:check-projection [check-projection void])
+                                #:static-word? [static-word? (lambda (_) #f)])
   (define (fail message site)
     (raise-syntax-error 'pre-racket message source site))
   (define (word stx)
     (define d (syntax-e stx))
     (cond
       [(i32-literal? d) (signed-word d)]
+      [(and (identifier? stx) (not (observation-bound? stx)) (static-word? stx))
+       (list 'static-nat (parse-static-nat stx))]
       [(identifier? stx) (observe stx 'i32)]
       [else
        (match (syntax->list stx)
@@ -56,16 +58,11 @@
                   stx)])]))
   (define (nat stx)
     (match (syntax->list stx)
-      [(list op a) #:when (eq? (syntax-e op) 'u32->nat)
-       (unless (or (identifier? a) (i32-literal? (syntax-e a)))
-         (fail "u32->nat: expected an already evaluated i32 observation or literal" a))
-       (check-projection a)
-       (list 'u32->nat (word a))]
       [(list op a b rest ...) #:when (eq? (syntax-e op) '+)
        (for/fold ([sum (list '+ (nat a) (nat b))]) ([e (in-list rest)])
          (list '+ sum (nat e)))]
       [_ #:when (and (identifier? stx) (observation-bound? stx))
-       (fail "Refine predicate: runtime observations in Nat comparisons require u32->nat" stx)]
+       (word stx)]
       [_ (list 'static-nat (parse-static-nat stx))]))
   (define (pred stx)
     (match (syntax-e stx)
@@ -95,7 +92,8 @@
 ;; The context is a list of (identifier . position) pairs, nearest first.
 ;; The expected observation sort is checked before proof substitution.
 ;; No term can evaluate a user call.
-(define (parse-phase1-clause source env #:nat [parse-static-nat #f])
+(define (parse-phase1-clause source env #:nat [parse-static-nat #f]
+                             #:static-word? [static-word? (lambda (_) #f)])
   (define (fail message site)
     (raise-syntax-error 'pre-racket message source site))
   (define (binding-for stx)
@@ -107,7 +105,7 @@
       (fail (format "Refine predicate: unbound or non-~a observation ~a" sort (syntax-e stx)) stx))
     found)
   (clause (parse-refine-predicate source observe binding-for parse-static-nat
-                                 #:signature? #t)
+                                 #:signature? #t #:static-word? static-word?)
           source))
 
 (define (phase1-result-refine? stx)

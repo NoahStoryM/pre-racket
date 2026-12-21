@@ -475,9 +475,9 @@
 
     (define mod
       (compile-datums-wasm
-       '((: dyn-ref (∀ ([f : Nat] [e : Nat])
+       '((: dyn-ref (∀ ([f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))])
                        (→ (View (Vectorof i32 f e))
-                          (Refine ([i : i32]) (and (s32>= i 0) (< (u32->nat i) f)))
+                          (Refine ([i : i32]) (and (s32>= i 0) (s32< i f)))
                           i32)))
          (define (dyn-ref v i) (vector-ref v i))
 
@@ -535,9 +535,9 @@
          (define (split-and-rejoin-const v)
            (let-values ([(l r) (vector-split-at v 2)])
              (vector-append l r)))
-         (: split-and-rejoin-dyn (∀ ([p : Prov] [f : Nat] [e : Nat] [m : Nat])
+         (: split-and-rejoin-dyn (∀ ([p : Prov] [f : (Refine ([i : i32]) (s32>= i 0))] [e : (Refine ([i : i32]) (s32>= i 0))] [m : (Refine ([i : i32]) (s32>= i 0))])
                                     (→ (Slice p i32 f e)
-                                       (Refine ([km : i32]) (and (and (s32>= km 0) (= (u32->nat km) m)) (<= m f)))
+                                       (Refine ([km : i32]) (and (and (s32>= km 0) (i32= km m)) (<= m f)))
                                        (Slice p i32 f e))))
          (define (split-and-rejoin-dyn v km)
            (let-values ([(l r) (vector-split-at v km)])
