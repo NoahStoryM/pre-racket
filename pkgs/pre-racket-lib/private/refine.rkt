@@ -153,6 +153,7 @@
 (define (ast-pred->solver-pred ast self-binder self-lin [resolve-idx values]
                               #:truth [truth 'not-a-Boolean]
                               #:truth-var [truth-var (λ (_) (error 'refine "unbound Boolean observation"))])
+  (define self-nonnegative? (make-parameter #f))
   (define (conv-term t k)
     (define (bin a b f)
       (conv-term a (λ (x) (conv-term b (λ (y) (k (f x y)))))))
@@ -164,6 +165,9 @@
       [(? refine-nat? rn) (k (lin-var (nat-var (refine-nat-name rn))))]
       [(? refine-idx? ri) (k (resolve-idx (refine-idx-expr ri)))]
       [(? lin-expr? le) (k (resolve-idx le))]
+      [`(u32->nat ,(? refine-self?))
+       #:when (self-nonnegative?)
+       (k self-lin)]
       [`(u32->nat ,word)
        (conv-term word
                   (λ (w)
@@ -188,7 +192,19 @@
       [`(truth ,(? refine-self?)) truth]
       [`(truth ,(? refine-var? ref)) (truth-var (refine-var-key ref))]
       [`(not ,sub) (pred-not (conv-p sub))]
-      [`(and ,subs ...) (apply pred-and (map conv-p subs))]
+      [`(and ,subs ...)
+       ;; Within this conjunction the explicit sign check makes the
+       ;; unsigned projection of this same self exactly its signed value.
+       ;; Keep the guard in the obligation; do not treat a disjunction,
+       ;; an outer binding, or an unknown sign as an unconditional proof.
+       (define guarded?
+         (for/or ([sub (in-list subs)])
+           (match sub
+             [`(>= ,(? refine-self?) 0) #t]
+             [`(<= 0 ,(? refine-self?)) #t]
+             [_ #f])))
+       (parameterize ([self-nonnegative? (and self-lin (or (self-nonnegative?) guarded?))])
+         (apply pred-and (map conv-p subs)))]
       [`(or ,subs ...) (apply pred-or (map conv-p subs))]
       [`(boolean=? ,a ,b) (pred-boolean=? (conv-p a) (conv-p b))]
       [`(if ,c ,a ,b) (pred-if (conv-p c) (conv-p a) (conv-p b))]

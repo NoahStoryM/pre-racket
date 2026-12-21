@@ -50,6 +50,27 @@
       (values ((inst-at from-len 0 2) y) x))))
 
 (module+ test
+  (test-case "a signed guard simplifies only its own Nat-projection conjunction"
+    (define bounded '(and (s32>= word 0) (= (u32->nat word) 4294967295)))
+    (define high '(= (u32->nat word) 4294967295))
+    (define (probe value predicate)
+      `((: probe (-> i32))
+        (define (probe) (ann ,value (Refine ([word : i32]) ,predicate)))))
+    ;; High-half bits have an unsigned projection, but the signed guard
+    ;; is false. It must not affect a sibling disjunct, a negation or an arm.
+    (for ([predicate (in-list
+                     (list `(or ,bounded ,high)
+                           `(and (not ,bounded) ,high)
+                           `(if (s32>= word 0) ,bounded ,high)))])
+      (check-equal? (eval-pre-racket-export (checked (probe -1 predicate)) 'probe)
+                    (eval-ok '(-1))))
+    (reject #rx"refinement failed" (probe -1 bounded))
+    (reject #rx"refinement failed"
+            '((: probe (-> i32 i32))
+              (define (probe value)
+                (ann value (Refine ([word : i32])
+                             (and (s32>= word 0) (= (u32->nat word) 7))))))))
+
   (test-case "a rigid Nat parameter is not restricted to the signed word interval"
     (define high-half
       '((: identity
