@@ -11,7 +11,7 @@
 ;; A contract annotates the same fixed-arity, flattened signature understood
 ;; by all consumers of signature-parts. Positional references never survive
 ;; as lexical source names; clause source and labels are diagnostic only.
-(struct call-contract (arrow inputs outputs labels) #:transparent)
+(struct call-contract (arrow inputs outputs labels inferred-indices) #:transparent)
 (struct clause (term source) #:transparent)
 (struct position (side index sort) #:transparent)
 
