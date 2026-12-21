@@ -20,7 +20,7 @@
 ;;   - `(Vectorof ...)` is linear and not eligible for direct Wasm host export
 ;;   - Executable rejection tests: tests/vector.rkt
 ;;
-;; Nat/i32 index witnesses retain the legacy spelling; see README.md.
+;; Nat/i32 index witnesses use the explicit unsigned logical bridge.
 ;; Emit WAT: racket pkgs/pre-racket-test/examples/vectors-and-tlv.rkt
 ;; WAT snapshot: examples/wat/vectors-and-tlv.wat
 ;; Evaluated (Path A ↔ WABT): raco test pkgs/pre-racket-test/tests/examples.rkt
@@ -31,7 +31,7 @@
 ;; `for/fold` elaborates onto `named-let` with zero bounds checks and zero stores.
 (: sum-vec (∀ ([n : Nat] [e : Nat])
               (→ (View (Vectorof i32 n e))
-                 (Refine [len : i32] (= len n))
+                 (Refine ([len : i32]) (= (u32->nat len) n))
                  i32)))
 (define (sum-vec v len)
   (for/fold ([acc 0]) #:length len ([x v])
@@ -42,8 +42,8 @@
 (: decode-tlv-payload
    (∀ ([n : Nat] [e : Nat])
       (→ (View (Vectorof i32 n e))
-         (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
-         (Refine [len : i32] (= len n))
+         (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
+         (Refine ([len : i32]) (= (u32->nat len) n))
          (Refine ([rem : i32]) (s32>= rem 0))
          i32 i32 i32
          (Values i32 i32 i32))))
@@ -60,8 +60,8 @@
 (: decode-tlv
    (∀ ([n : Nat] [e : Nat])
       (→ (View (Vectorof i32 n e))
-         (Refine [pos : i32] (and (>= pos 0) (<= pos n)))
-         (Refine [len : i32] (= len n))
+         (Refine ([pos : i32]) (and (s32>= pos 0) (<= (u32->nat pos) n)))
+         (Refine ([len : i32]) (= (u32->nat len) n))
          i32 i32
          (Values i32 i32 i32))))
 (define (decode-tlv buf pos len recs total)

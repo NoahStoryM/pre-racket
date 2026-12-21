@@ -27,13 +27,14 @@
 ;; The context is a list of (identifier . position) pairs, nearest first.
 ;; The expected observation sort is checked before proof substitution.
 ;; No term can evaluate a user call.
-(define (parse-phase1-clause source env)
+(define (parse-phase1-clause source env #:nat [parse-static-nat #f])
   (define (fail message site)
     (raise-syntax-error 'pre-racket message source site))
+  (define (binding-for stx)
+    (for/or ([binding (in-list env)])
+      (and (bound-identifier=? stx (car binding)) binding)))
   (define (observe stx sort)
-    (define found
-      (for/or ([binding (in-list env)])
-        (and (bound-identifier=? stx (car binding)) (cdr binding))))
+    (define found (cond [(binding-for stx) => cdr] [else #f]))
     (unless (and found (eq? (position-sort found) sort))
       (fail (format "Refine predicate: unbound or non-~a observation ~a" sort (syntax-e stx)) stx))
     found)
@@ -49,6 +50,18 @@
          [(list op a b) #:when (memq (syntax-e op) '(i32+ i32-))
           (list (syntax-e op) (word a) (word b))]
          [_ (fail "Refine predicate: expected an i32 literal, snapshot, if, or i32+/i32- expression" stx)])]))
+  (define (nat stx)
+    (match (syntax->list stx)
+      [(list op a) #:when (eq? (syntax-e op) 'u32->nat)
+       (unless (or (identifier? a) (i32-literal? (syntax-e a)))
+         (fail "u32->nat: expected an already evaluated i32 observation or literal" a))
+       (list 'u32->nat (word a))]
+      [(list op a b rest ...) #:when (eq? (syntax-e op) '+)
+       (for/fold ([sum (list '+ (nat a) (nat b))]) ([e (in-list rest)])
+         (list '+ sum (nat e)))]
+      [_ #:when (and (identifier? stx) (binding-for stx))
+       (fail "Refine predicate: runtime observations in Nat comparisons require u32->nat" stx)]
+      [_ (list 'static-nat (parse-static-nat stx))]))
   (define (pred stx)
     (match (syntax-e stx)
       [(? boolean? b) b]
@@ -61,6 +74,8 @@
           (list 'boolean=? (pred a) (pred b))]
          [(list op a b) #:when (memq (syntax-e op) '(i32= i32!= s32< s32<= s32> s32>= u32< u32<= u32> u32>=))
           (list (syntax-e op) (word a) (word b))]
+         [(list op a b) #:when (and parse-static-nat (memq (syntax-e op) '(= < <= > >=)))
+          (list 'nat-cmp (syntax-e op) (nat a) (nat b))]
          [(list op args ...) #:when (memq (syntax-e op) '(and or))
           (cons (syntax-e op) (map pred args))]
          [(list op a) #:when (eq? (syntax-e op) 'not) (list 'not (pred a))]
@@ -97,6 +112,10 @@
       [`(if ,c ,a ,b) `(if ,(loop c) ,(loop a) ,(loop b))]
       [`(boolean=? ,a ,b) `(boolean=? ,(loop a) ,(loop b))]
       [(? symbol?) p]
+      [`(,op ,a ,b) #:when (memq op '(= < <= > >=))
+       ;; Naked comparison syntax here is Nat-sorted, not the old implicit
+       ;; word/index comparison. Keep it separate until both sides are checked.
+       `(nat-cmp ,op ,a ,b)]
       [`(,op ,a ,b) #:when (memq op '(i32= i32!= s32< s32<= s32> s32>=))
        (list (case op
                [(i32=) '=] [(i32!=) '!=] [(s32<) '<] [(s32<=) '<=] [(s32>) '>] [(s32>=) '>=])

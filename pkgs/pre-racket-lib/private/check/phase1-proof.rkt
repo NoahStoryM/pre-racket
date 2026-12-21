@@ -21,7 +21,7 @@
 (define (fresh-boolean-observation)
   (boolean-observation (fresh-Boolean-proposition)))
 
-(define (observation-clause-fact term inputs outputs gamma)
+(define (observation-clause-fact term inputs outputs gamma #:resolve-nat [resolve-nat values])
   (define (lookup ref)
     (define snapshots (if (eq? (position-side ref) 'in) inputs outputs))
     (list-ref snapshots (position-index ref)))
@@ -61,6 +61,21 @@
           [(proved? gamma (pred-cmp '>= e (lin-const 0))) e]
           [(proved? gamma (pred-cmp '< e (lin-const 0))) (lin-add e (lin-const word-mod))]
           [else #f]))
+  (define (nat t gamma k)
+    (match t
+      [`(static-nat ,e) (k (resolve-nat e) gamma)]
+      [`(+ ,a ,b)
+       (nat a gamma (λ (x g) (nat b g (λ (y gg) (k (lin-add x y) gg)))))]
+      [`(u32->nat ,a)
+       (word a gamma
+             (λ (w g)
+               (define u (unsigned w g))
+               (if u
+                   (k u g)
+                   (let ([sign (pred-cmp '< w (lin-const 0))])
+                     (split-refine-guard sign
+                                         (λ () (k (lin-add w (lin-const word-mod)) (cons sign g)))
+                                         (λ () (k w (cons (pred-not sign) g))))))))]))
   ;; Wrap a predicate in a pair: #f itself means an unsupported proof.
   (define (loop p gamma)
     (match p
@@ -82,6 +97,8 @@
        (and x y (list (pred-boolean=? (car x) (car y))))]
       [`(if ,c ,a ,b)
        (guarded c gamma (λ (g) (loop a g)) (λ (g) (loop b g)))]
+      [`(nat-cmp ,op ,a ,b)
+       (nat a gamma (λ (x g) (nat b g (λ (y _) (list (pred-cmp op x y))))))]
       [`(,op ,a ,b)
        (define unsigned? (memq op '(u32< u32<= u32> u32>=)))
        (word a gamma
@@ -99,7 +116,8 @@
   (call-with-refine-splits (λ () #f) (λ () (loop term gamma))))
 
 (define (prove-observation-clause c inputs outputs gamma context
-                          #:site [site #f] #:input-labels [labels #f])
+                          #:site [site #f] #:input-labels [labels #f]
+                          #:resolve-nat [resolve-nat values])
   (define (rename-inputs term)
     (match term
       [(position 'in i _) (list-ref labels i)]
@@ -107,7 +125,7 @@
       [_ term]))
   (define displayed
     (if labels (rename-inputs (clause-term c)) (syntax->datum (clause-source c))))
-  (define fact (observation-clause-fact (clause-term c) inputs outputs gamma))
+  (define fact (observation-clause-fact (clause-term c) inputs outputs gamma #:resolve-nat resolve-nat))
   (define result (if fact (refine-prove gamma (car fact)) 'unknown))
   ;; A model of the affine over-approximation is not necessarily a concrete
   ;; execution. Only a directly false clause justifies a definite diagnostic

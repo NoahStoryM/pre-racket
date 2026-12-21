@@ -135,12 +135,39 @@ Word and Boolean observations remain separate. The bounded Boolean logic in
 scoped clauses is still pure and only describes already evaluated values:
 it cannot invoke user functions or read or consume resources. The existing
 legacy word spellings remain valid pending the dedicated migration. This
-does not add a Nat bridge, general dependent value types, or a new word
-arithmetic fragment. Public linked libraries still accept only monomorphic
+does not add general dependent value types or a new word arithmetic
+fragment. Public linked libraries still accept only monomorphic
 i32 interfaces or their exact unary `(Box i32) → (Box i32)` witness; a library
 implementation's private scalar refinement does not cross that boundary.
 The index demonstrates this honest boundary and the rejected opaque nominal
 counterpart separately.
+
+### Explicit unsigned Nat projection
+
+In a refinement, `(u32->nat word)` observes the unsigned value of an i32
+word; it is not an instruction, runtime conversion, or Nat-index constructor.
+For example an ordinary signature under `∀ ([n : Nat])` can use a parameter
+type `(Refine ([len : i32]) (= (u32->nat len) n))`. Here `len` is the
+local binder and `n` is static; each input remains just one machine word.
+Plain `= < <= > >=` in this predicate fragment compare Nat terms; use
+explicit i32 equality or s32/u32 comparisons for words instead.
+
+In a standalone scalar refinement the projection accepts its local i32
+binder or a literal. In a fixed-arity scoped contract it can also observe
+an i32 input or result snapshot. Scoped machine expressions follow the
+existing conservative rule: closed expressions wrap before projection;
+open affine arithmetic is usable only when its translation is proved safe.
+For example the all-ones word projects to 4294967295, and adding 1 to that
+word wraps to 0 before projection. Adding 1 to 2147483647 instead gives
+unsigned 2147483648; this does not prove absence of signed overflow.
+Unknown proofs do not pass. No proof, bound check, or change in ownership
+is emitted at runtime.
+
+A fixed-arity scoped contract may combine this bridge with `∀` when its
+static parameters are only `Nat` or `Prov` and a clause explicitly uses
+the bridge. This is not general layout polymorphism or a new ABI. The
+existing signed cursor, capacity, layout and origin requirements for
+Vector and Slice still apply independently of the projection.
 
 ## Find the installed files
 
